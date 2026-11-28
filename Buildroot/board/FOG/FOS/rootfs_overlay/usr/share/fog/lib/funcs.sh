@@ -2180,6 +2180,65 @@ loadTaskInfo() {
     rm -f /tmp/hinfo.txt
     return 0
 }
+# Installs the SSH public keys the server sends for a debug task, so an
+# administrator can reach this shell over SSH (fogproject#2193). S50sshd starts
+# sshd at boot; root only lacks a credential.
+#
+# The keys come only from the stored hostinfo.php reply, never from a variable
+# a kernel argument could set: a debugsshkeys= on the kernel line is ignored.
+# The server sends debugsshkeys with every reply, empty unless the task is a
+# debug task, as the base64 of one key per line. The reply comes from the
+# server that web= names. A kernel argument can change web= too, but that
+# already gives the named server the whole boot (it can also change
+# storage=, whose postinit scripts run as root), so it adds no new access.
+# Only lines that start with an OpenSSH public key type are kept, so no
+# authorized_keys option (command=, from=) is ever written.
+#
+# Runs at the start of bin/fog.debug, before its first debugPause, so nobody
+# has to press a key at the console first. Always returns 0: a problem here
+# must not stop the debug shell.
+#
+# $1 = root's home (default /root), for tests/checks/debug-ssh-keys.sh.
+installDebugSshKeys() {
+    local hinfo="/tmp/hinfo.continue"
+    local home="${1:-/root}"
+    local encoded=""
+    local keys=""
+    local addrs=""
+    local addr=""
+    [[ -f $hinfo ]] || return 0
+    # A subshell, with the inherited value cleared first, so only the line in
+    # the file can set it.
+    encoded=$(unset debugsshkeys; . "$hinfo" >/dev/null 2>&1; printf '%s' "$debugsshkeys")
+    [[ -z $encoded ]] && return 0
+    keys=$(printf '%s' "$encoded" | base64 -d 2>/dev/null | grep -E '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ')
+    if [[ -z $keys ]]; then
+        echo " * The server sent debug SSH keys, but none could be read"
+        return 0
+    fi
+    mkdir -p "$home/.ssh"
+    # sshd refuses the keys (StrictModes) when the home or .ssh is writable by
+    # anyone but root.
+    chmod go-w "$home"
+    chmod 700 "$home/.ssh"
+    (umask 077; printf '%s\n' "$keys" > "$home/.ssh/authorized_keys")
+    chmod 600 "$home/.ssh/authorized_keys"
+    # S50sshd started it at boot. Start it again only if it is not running,
+    # for example if it failed then, so the command printed below works.
+    pidof sshd >/dev/null 2>&1 || /etc/init.d/S50sshd start >/dev/null 2>&1
+    echo " * SSH keys installed for root. Connect with:"
+    # Global addresses only: loopback and link-local cannot be reached from
+    # the administrator's machine.
+    addrs=$(ip -o addr show 2>/dev/null | awk '($3 == "inet" || $3 == "inet6") && / scope global / {split($4, a, "/"); print a[1]}')
+    if [[ -z $addrs ]]; then
+        echo "     (no global address yet; run ip addr to find one)"
+        return 0
+    fi
+    while read -r addr; do
+        echo "     ssh root@$addr"
+    done <<< "$addrs"
+    return 0
+}
 # Fetches this host's key and then its hostinfo reply into /tmp/hinfo.txt.
 #
 # Shared by the USB boot path in bin/fog and by continueIntoTask(), so the two

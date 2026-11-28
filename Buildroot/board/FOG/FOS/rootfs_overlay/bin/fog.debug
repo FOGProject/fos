@@ -5,6 +5,9 @@ displayBanner
 echo " You have entered into FOG debug"
 echo " mode.  Below is a list of common"
 echo " commands you may wish to run"
+# Before the first debugPause: a remote administrator must not need someone at
+# the console. Does nothing unless the server sent keys for this debug task.
+installDebugSshKeys
 echo -e "\nfog"
 echo "    * This is the main script that"
 echo "      is used to image a computer"
