@@ -126,6 +126,17 @@ tests/checks/empty-mac-fallback.sh
                               # distribution's ip prints -- getMACAddresses
                               # reads field 11, so a stub built from the host's
                               # format returns junk and fails correct code
+tests/checks/debug-ssh-keys.sh
+                              # installDebugSshKeys() for debug tasks
+                              # (fogproject#2193). The keys come only from the
+                              # stored hostinfo.php reply: a debugsshkeys kernel
+                              # argument is ignored when the reply sends the
+                              # field empty, sends none, or is absent. Only
+                              # public key lines are written, never an option
+                              # line. The file is 0600 in a 0700 .ssh, and the
+                              # home loses group write for sshd StrictModes.
+                              # Only global addresses are printed. The ip double
+                              # is a capture of FOS's busybox ip -o addr show
 tests/checks/server-post-reporting.sh
                               # callServer() and every script that talks to the
                               # FOG server (fogproject#1380): a connect failure,
