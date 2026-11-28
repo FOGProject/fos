@@ -137,6 +137,16 @@ tests/checks/debug-ssh-keys.sh
                               # home loses group write for sshd StrictModes.
                               # Only global addresses are printed. The ip double
                               # is a capture of FOS's busybox ip -o addr show
+tests/checks/man-reg-fields.sh
+                              # regfields= in fog.man.reg (fogproject#2189).
+                              # Without it, every y/N question is asked as
+                              # before. With it, a listed field is asked with no
+                              # y/N question, any other field is skipped, and a
+                              # group or image is picked from a whiptail list.
+                              # A listed deploy or domain still asks y/N.
+                              # The pick reaches the POST as base64. The listing
+                              # double is a capture of grouplisting.php, which
+                              # sends literal \t and \n escapes
 tests/checks/server-post-reporting.sh
                               # callServer() and every script that talks to the
                               # FOG server (fogproject#1380): a connect failure,
