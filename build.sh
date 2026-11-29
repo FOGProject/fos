@@ -5,8 +5,8 @@ source ./dependencies.sh
 # bump-package.sh and the test harness, so they live in their own file.
 source "$(dirname "${BASH_SOURCE[0]}")/package-funcs.sh"
 
-[[ -z $KERNEL_VERSION ]] && KERNEL_VERSION='6.18.59'
-[[ -z $BUILDROOT_VERSION ]] && BUILDROOT_VERSION='2026.02.1'
+[[ -z $KERNEL_VERSION ]] && KERNEL_VERSION='6.18.65'
+[[ -z $BUILDROOT_VERSION ]] && BUILDROOT_VERSION='2026.02.3'
 
 declare -ar ARCHITECTURES=("x64" "x86" "arm64")
 PIPE_JOINED_ARCHITECTURES=$(IFS="|"; echo "${ARCHITECTURES[@]}"; unset IFS)
