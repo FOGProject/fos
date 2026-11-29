@@ -175,8 +175,31 @@ jobs:
           restore-keys: |
             ccache-arm64-
 
+      - name: Hash the rootfs overlay file list
+        id: ovl
+        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # Caches the whole fssourcearm64 tree (extracted, patched, built). The key
+      # covers every input except the overlay file contents, so an overlay-only
+      # change hits and build.sh re-runs only the final Buildroot steps. There
+      # are no restore-keys on purpose: a partial match would reuse a tree built
+      # from a different config.
+      - name: Restore Buildroot tree cache
+        id: tree
+        uses: actions/cache/restore@v5
+        with:
+          path: fssourcearm64
+          key: br-tree-arm64-${{ hashFiles('build.sh', 'configs/fsarm64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+
       - name: Build arm64 initrd
         run: ./build.sh --install-dep -nfa arm64
+
+      - name: Save Buildroot tree cache
+        if: steps.tree.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: fssourcearm64
+          key: ${{ steps.tree.outputs.cache-primary-key }}
 
       - name: Run sha256 checksum
         run: |
@@ -196,7 +219,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Buildroot-logs-arm64
-          path: fssourcearm64/buildrootarm64.log
+          path: |
+            fssourcearm64/buildrootarm64.log
+            fssourcearm64/output/build/build-time.log
           retention-days: 30
 
   build_initrd_x86:
@@ -225,8 +250,31 @@ jobs:
           restore-keys: |
             ccache-x86-
 
+      - name: Hash the rootfs overlay file list
+        id: ovl
+        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # Caches the whole fssourcex86 tree (extracted, patched, built). The key
+      # covers every input except the overlay file contents, so an overlay-only
+      # change hits and build.sh re-runs only the final Buildroot steps. There
+      # are no restore-keys on purpose: a partial match would reuse a tree built
+      # from a different config.
+      - name: Restore Buildroot tree cache
+        id: tree
+        uses: actions/cache/restore@v5
+        with:
+          path: fssourcex86
+          key: br-tree-x86-${{ hashFiles('build.sh', 'configs/fsx86.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+
       - name: Build x86 initrd
         run: ./build.sh --install-dep -nfa x86
+
+      - name: Save Buildroot tree cache
+        if: steps.tree.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: fssourcex86
+          key: ${{ steps.tree.outputs.cache-primary-key }}
 
       - name: Run sha256 checksum
         run: |
@@ -246,7 +294,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Buildroot-logs-x86
-          path: fssourcex86/buildrootx86.log
+          path: |
+            fssourcex86/buildrootx86.log
+            fssourcex86/output/build/build-time.log
           retention-days: 30
 
   build_initrd_x64:
@@ -275,8 +325,31 @@ jobs:
           restore-keys: |
             ccache-x64-
 
+      - name: Hash the rootfs overlay file list
+        id: ovl
+        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # Caches the whole fssourcex64 tree (extracted, patched, built). The key
+      # covers every input except the overlay file contents, so an overlay-only
+      # change hits and build.sh re-runs only the final Buildroot steps. There
+      # are no restore-keys on purpose: a partial match would reuse a tree built
+      # from a different config.
+      - name: Restore Buildroot tree cache
+        id: tree
+        uses: actions/cache/restore@v5
+        with:
+          path: fssourcex64
+          key: br-tree-x64-${{ hashFiles('build.sh', 'configs/fsx64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+
       - name: Build x64 initrd
         run: ./build.sh --install-dep -nfa x64
+
+      - name: Save Buildroot tree cache
+        if: steps.tree.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: fssourcex64
+          key: ${{ steps.tree.outputs.cache-primary-key }}
 
       - name: Run sha256 checksum
         run: |
@@ -296,7 +369,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Buildroot-logs-x64
-          path: fssourcex64/buildrootx64.log
+          path: |
+            fssourcex64/buildrootx64.log
+            fssourcex64/output/build/build-time.log
           retention-days: 30
 
   release:
