@@ -25,7 +25,7 @@ kernel FOS builds from.
 
 --- a/drivers/pci/controller/vmd.c
 +++ b/drivers/pci/controller/vmd.c
-@@ -33,9 +33,34 @@
+@@ -34,9 +34,34 @@
  #define PCI_REG_VMLOCK		0x70
  #define MB2_SHADOW_EN(vmlock)	(vmlock & 0x2)
  
@@ -60,7 +60,7 @@ kernel FOS builds from.
  enum vmd_features {
  	/*
  	 * Device may contain registers which hint the physical location of the
-@@ -76,6 +101,12 @@
+@@ -77,6 +102,12 @@
  	 * proper power management of the SoC.
  	 */
  	VMD_FEAT_BIOS_PM_QUIRK		= (1 << 5),
@@ -73,7 +73,7 @@ kernel FOS builds from.
  };
  
  #define VMD_BIOS_PM_QUIRK_LTR	0x1003	/* 3145728 ns */
-@@ -83,7 +114,8 @@
+@@ -84,7 +115,8 @@
  #define VMD_FEATS_CLIENT	(VMD_FEAT_HAS_MEMBAR_SHADOW_VSCAP |	\
  				 VMD_FEAT_HAS_BUS_RESTRICTIONS |	\
  				 VMD_FEAT_OFFSET_FIRST_VECTOR |		\
@@ -83,7 +83,7 @@ kernel FOS builds from.
  
  static DEFINE_IDA(vmd_instance_ida);
  
-@@ -134,10 +166,10 @@
+@@ -135,10 +167,10 @@
  	struct vmd_irq_list	*irqs;
  
  	struct pci_sysdata	sysdata;
@@ -97,7 +97,7 @@ kernel FOS builds from.
  	u8			first_vec;
  	char			*name;
  	int			instance;
-@@ -366,11 +398,30 @@
+@@ -389,11 +421,30 @@
  	}
  }
  
@@ -130,7 +130,7 @@ kernel FOS builds from.
  
  	if (offset + len >= resource_size(&vmd->dev->resource[VMD_CFGBAR]))
  		return NULL;
-@@ -507,10 +558,15 @@
+@@ -520,10 +571,15 @@
  
  static void vmd_domain_reset(struct vmd_dev *vmd)
  {
@@ -147,7 +147,7 @@ kernel FOS builds from.
  	for (bus = 0; bus < max_buses; bus++) {
  		for (dev = 0; dev < 32; dev++) {
  			base = vmd->cfgbar + PCIE_ECAM_OFFSET(bus,
-@@ -555,8 +611,8 @@
+@@ -568,8 +624,8 @@
  
  static void vmd_attach_resources(struct vmd_dev *vmd)
  {
@@ -158,7 +158,7 @@ kernel FOS builds from.
  }
  
  static void vmd_detach_resources(struct vmd_dev *vmd)
-@@ -635,7 +691,7 @@
+@@ -648,7 +704,7 @@
  	return 0;
  }
  
@@ -167,7 +167,7 @@ kernel FOS builds from.
  {
  	struct pci_dev *dev = vmd->dev;
  	u16 reg;
-@@ -646,13 +702,25 @@
+@@ -661,14 +717,25 @@
  
  		switch (BUS_RESTRICT_CFG(reg)) {
  		case 0:
@@ -178,6 +178,7 @@ kernel FOS builds from.
 -			vmd->busn_start = 128;
 +			vmd->busn_start[VMD_BUS_0] = 128;
  			break;
+-		case 3:
  		case 2:
 -			vmd->busn_start = 224;
 +			vmd->busn_start[VMD_BUS_0] = 224;
@@ -196,7 +197,7 @@ kernel FOS builds from.
  			break;
  		default:
  			pci_err(dev, "Unknown Bus Offset Setting (%d)\n",
-@@ -774,17 +842,252 @@
+@@ -790,17 +857,252 @@
  	return 0;
  }
  
@@ -454,7 +455,7 @@ kernel FOS builds from.
  	int ret;
  
  	/*
-@@ -809,18 +1112,12 @@
+@@ -825,18 +1127,12 @@
  	 * limits the bus range to between 0-127, 128-255, or 224-255
  	 */
  	if (features & VMD_FEAT_HAS_BUS_RESTRICTIONS) {
@@ -475,7 +476,7 @@ kernel FOS builds from.
  
  	/*
  	 * If the window is below 4GB, clear IORESOURCE_MEM_64 so we can
-@@ -834,36 +1131,12 @@
+@@ -850,36 +1146,12 @@
  	 *
  	 * The only way we could use a 64-bit non-prefetchable MEMBAR is
  	 * if its address is <4GB so that we can convert it to a 32-bit
@@ -515,7 +516,7 @@ kernel FOS builds from.
  
  	sd->vmd_dev = vmd->dev;
  	sd->domain = vmd_find_free_domain();
-@@ -899,70 +1172,49 @@
+@@ -909,70 +1181,49 @@
  		vmd_set_msi_remapping(vmd, false);
  	}
  
@@ -596,9 +597,9 @@ kernel FOS builds from.
 -	}
 -
 -	pci_assign_unassigned_bus_resources(vmd->bus);
--
--	pci_walk_bus(vmd->bus, vmd_pm_enable_quirk, &features);
  
+-	pci_walk_bus(vmd->bus, vmd_pm_enable_quirk, &features);
+-
 -	/*
 -	 * VMD root buses are virtual and don't return true on pci_is_pcie()
 -	 * and will fail pcie_bus_configure_settings() early. It can instead be
@@ -615,7 +616,7 @@ kernel FOS builds from.
  	return 0;
  }
  
-@@ -1056,9 +1308,13 @@
+@@ -1066,9 +1317,13 @@
  {
  	struct vmd_dev *vmd = pci_get_drvdata(dev);
  
@@ -631,7 +632,7 @@ kernel FOS builds from.
  	vmd_cleanup_srcu(vmd);
  	vmd_detach_resources(vmd);
  	vmd_remove_irq_domain(vmd);
-@@ -1148,4 +1404,4 @@
+@@ -1164,4 +1419,4 @@
  MODULE_AUTHOR("Intel Corporation");
  MODULE_DESCRIPTION("Volume Management Device driver");
  MODULE_LICENSE("GPL v2");
