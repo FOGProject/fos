@@ -82,8 +82,10 @@ productKey=""
 if [[ -f /sys/firmware/acpi/tables/MSDM ]]; then
     productKey=$(tail -c+57 /sys/firmware/acpi/tables/MSDM | base64)
 fi
+# regprofile comes from the kernel command line (funcs.sh exports name=value
+# tokens). Empty means the server's global quick registration settings.
 while [[ -z $res ]]; do
-    callServer "${web}service/auto.register.php" "sysserial=${sysserial}&sysuuid=${sysuuid}&mbserial=${mbserial}&caseasset=${caseasset}&mac=$mac&productKey=${productKey}"
+    callServer "${web}service/auto.register.php" "sysserial=${sysserial}&sysuuid=${sysuuid}&mbserial=${mbserial}&caseasset=${caseasset}&mac=$mac&productKey=${productKey}&regprofile=${regprofile}"
     res="$serverBody"
     case $count in
         [0-8])
