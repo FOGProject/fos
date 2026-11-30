@@ -25,11 +25,15 @@ if [[ $mdraid == true ]]; then
     mdadm --assemble --scan
     mdadm --incremental --run --scan
 else
-    # Without mdraid=true FOS images the member disks, not the array.
+    # Without mdraid=true FOS images the member disks of a native md array.
     # Release any array the kernel's own autodetect started at boot
     # (CONFIG_MD_AUTODETECT); udev assembly is gated in
     # etc/udev/rules.d/64-md-raid-assembly.rules.
     mdadm --stop --scan >/dev/null 2>&1
+    # An Intel firmware RAID array (BIOS "RAID On", RST/VMD) is the disk the
+    # BIOS boots, so it assembles without mdraid=true. An unregistered host
+    # cannot carry that argument (fogproject#2269). mdraid=false opts out.
+    [[ $mdraid != false ]] && assembleFirmwareRaid
 fi
 [[ -n $keymap ]] && loadkeys $keymap
 case $isdebug in

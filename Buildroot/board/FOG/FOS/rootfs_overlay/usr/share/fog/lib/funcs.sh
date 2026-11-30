@@ -1634,6 +1634,49 @@ resolve_path() {
 
     echo $(readlink -f "$input" 2>/dev/null || echo "$input")
 }
+# Assembles Intel firmware RAID (IMSM) arrays without mdraid=true
+# (fogproject#2269). S99fog calls it when mdraid is not true or false.
+#
+# Only IMSM, and only when the platform has Intel RAID enabled. The BIOS
+# creates an IMSM array and boots from it, so imaging one member disk breaks
+# the array. Native Linux md stays behind mdraid=true: assembling it took
+# member partitions away from a capture (forums topic 18202). The platform
+# check keeps stale IMSM metadata on a machine switched to AHCI from being
+# assembled. DDF is left out: it has no platform check, so stale metadata on
+# a disk moved from another controller would assemble.
+#
+# --no-degraded: a degraded or incomplete volume stays stopped, and
+# getHardDisk() then refuses its member disks.
+assembleFirmwareRaid() {
+    mdadm --detail-platform -e imsm >/dev/null 2>&1 || return 0
+    local conf=/tmp/mdadm.imsm.conf
+    # Keep the IMSM containers and the volumes inside them. mdadm prints a
+    # container line before its volumes.
+    mdadm --examine --scan 2>/dev/null | awk '
+        / metadata=imsm/ {
+            for (i = 1; i <= NF; i++) if ($i ~ /^UUID=/) imsm[substr($i, 6)] = 1
+            print; next
+        }
+        {
+            for (i = 1; i <= NF; i++)
+                if ($i ~ /^container=/ && substr($i, 11) in imsm) { print; next }
+        }' > "$conf"
+    [[ -s $conf ]] || return 0
+    dots "Assembling Intel RAID array"
+    if mdadm --assemble --scan --no-degraded --config="$conf" >/dev/null 2>&1; then
+        echo "Done"
+    else
+        echo "Failed"
+    fi
+}
+# Prints the md devices that hold the disk passed, one per line.
+# A disk held by an md device is an array member, not an imaging target.
+mdHolders() {
+    local h
+    for h in /sys/block/"${1##*/}"/holders/md*; do
+        [[ -e $h ]] && echo "${h##*/}"
+    done
+}
 # Gets the hard drive on the host
 # Note: This function makes a best guess
 getHardDisk() {
@@ -1651,8 +1694,18 @@ getHardDisk() {
     # Host Primary Disk still matches them by name, so a deliberate USB
     # target keeps working, and a machine whose only disk is USB or an SD
     # card still images.
-    local internal="" removable="" kv d
+    #
+    # A whole disk held by an md array is a member, never a target. The
+    # array's own md device is in the pool instead. Before this, the first
+    # enumerated disk won even when it was a member (fogproject#2269).
+    local internal="" removable="" held="" kv d holders
     for d in $devs; do
+        holders=$(mdHolders "$d")
+        if [[ -n $holders ]]; then
+            [[ -n $isdebug ]] && echo "Skipping RAID member disk $d (held by $(xargs <<<"$holders"))"
+            held="$held$d"$'\n'
+            continue
+        fi
         kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
         if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
             removable="$removable$d"$'\n'
@@ -1660,6 +1713,27 @@ getHardDisk() {
             internal="$internal$d"$'\n'
         fi
     done
+    # Members were skipped. A running array goes to the front of the internal
+    # disks: S99fog assembles it after udev settles, so lsblk lists it after
+    # every physical disk, and the first plain disk would win. No running
+    # array means the volume did not start (degraded or incomplete). Then a
+    # capture or a deploy stops, and never falls back to a member or to some
+    # other disk, a USB stick included. Any other task (inventory,
+    # registration, wipe) still gets a disk, the members if nothing else.
+    if [[ -n $held ]]; then
+        local arrays others
+        arrays=$(grep '^/dev/md' <<<"$internal")
+        others=$(grep -v '^/dev/md' <<<"$internal")
+        if [[ -n $arrays ]]; then
+            internal="$arrays"$'\n'
+            [[ -n $others ]] && internal="$internal$others"$'\n'
+        elif [[ $type == up || $type == down ]]; then
+            handleError "These disks are members of a RAID array that is not running: $(xargs <<<"$held")\n   Repair the array in the BIOS RAID utility, or add the kernel argument mdraid=false to image the disks one at a time."
+        elif [[ -z $internal ]]; then
+            # Members before any USB stick, so a wipe never picks the stick.
+            internal="$held"
+        fi
+    fi
     devs=$(printf '%s%s' "$internal" "$removable")
     local autodevs="$internal"
     [[ -z $autodevs ]] && autodevs="$devs"
