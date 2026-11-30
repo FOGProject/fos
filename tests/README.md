@@ -367,6 +367,18 @@ tests/checks/mdraid-gate.sh
                               # fails with 'Could not find partitions'. -b also
                               # diffs the copy against the built upstream rule.
                               # See forums topic 18202
+tests/checks/firmware-raid.sh
+                              # Intel firmware RAID (IMSM) assembles without
+                              # mdraid=true: only IMSM containers and their
+                              # volumes, only when mdadm reports an Intel RAID
+                              # platform, always --no-degraded. getHardDisk()
+                              # never picks a disk an md device holds (any md
+                              # array, mdraid=true included; a dm holder such
+                              # as a whole-disk LVM PV does not count); when
+                              # every disk is a held member, a capture or a
+                              # deploy stops and other tasks still get a disk.
+                              # mdraid=false opts out.
+                              # See fogproject#2269
 tests/checks/multicast-receiver.sh
                               # writeImage() gives both udp-receiver call
                               # sites --start-timeout of max(mcastMaxWait*60,

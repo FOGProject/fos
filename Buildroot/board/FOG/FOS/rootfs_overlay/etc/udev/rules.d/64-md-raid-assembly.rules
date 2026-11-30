@@ -7,7 +7,8 @@
 # array then holds its member partitions, and a capture of those partitions
 # fails (forums topic 18202). FOS assembles arrays only when the kernel
 # command line carries mdraid=true (etc/init.d/S99fog). The gate below
-# applies the same rule to udev.
+# applies the same rule to udev. The one exception, Intel firmware RAID,
+# assembles in S99fog after udev settles, not here (fogproject#2269).
 #
 # Below the FOG gate, the text is mdadm 4.3's rule, unchanged.
 # tests/checks/mdraid-gate.sh -b compares it with the installed upstream rule.

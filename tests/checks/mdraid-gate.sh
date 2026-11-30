@@ -64,6 +64,17 @@ else
     fail "S99fog has no 'mdadm --stop --scan' in the mdraid-off branch"
 fi
 
+# 4b. Intel firmware RAID assembles in that branch, after the stop, unless
+#     mdraid=false (fogproject#2269). After, so the stop cannot release it.
+#     tests/checks/firmware-raid.sh covers what assembleFirmwareRaid does.
+if awk '/^if \[\[ \$mdraid == true \]\]/{f=1} f&&/^else/{e=1} e&&/mdadm --stop --scan/{s=1}
+        s&&/^[[:space:]]*\[\[ \$mdraid != false \]\] && assembleFirmwareRaid$/{a=1}
+        /^fi/{if(f)exit} END{exit !a}' "$S99"; then
+    pass "S99fog assembles Intel firmware RAID after the stop, unless mdraid=false"
+else
+    fail "S99fog has no '[[ \$mdraid != false ]] && assembleFirmwareRaid' after the stop"
+fi
+
 # 5. Optional: the copy below the gate matches what mdadm installs.
 if [[ $build -eq 1 ]]; then
     found=0
