@@ -25,6 +25,12 @@ ipv6Attempts=3
 ipv6Conf=/proc/sys/net/ipv6/conf
 # Seconds to wait for an old udhcpc6 to exit after its release.
 udhcpc6StopWait=3
+# Seconds a stateful udhcpc6 request may take before FOS gives up on it.
+# busybox 1.37 udhcpc6 restarts its count on every status-code reply, for
+# example NoAddrsAvail, so -n -t 2 never ends the client. A server that has
+# no address for FOS then held boot forever, and the SLAAC fallback never ran
+# (fogproject#2195). The normal -T 2 -t 2 exchange is well inside this.
+udhcpc6Limit=10
 
 # The family the PC booted over goes first, then the other one. The boot menu
 # sets ipv6boot=1 when the PC reached the server over IPv6.
@@ -124,7 +130,10 @@ getAddress() {
     stopUdhcpc6
     # udhcpc6 needs the link-local address of the interface to send its requests
     waitForIPv6Address $iface link $dadWait
-    if /usr/bin/udhcpc6 -i $iface $dhcp6Opts; then
+    # timeout ends a client stuck on NoAddrsAvail (see udhcpc6Limit). After a
+    # lease the client forks to the background and this call returns at once,
+    # so the limit never touches a held lease.
+    if timeout $udhcpc6Limit /usr/bin/udhcpc6 -i $iface $dhcp6Opts; then
         # A lease. Its client keeps running and holds the address, so never
         # stop it here. Wait for duplicate address detection to finish.
         waitForIPv6Address $iface global $((dadWait + raWait)) && return 0
@@ -137,7 +146,7 @@ getAddress() {
         return 1
     fi
     # A global address is what counts. No answer to the stateless DNS request is not fatal.
-    /usr/bin/udhcpc6 -i $iface $dhcp6Opts -l
+    timeout $udhcpc6Limit /usr/bin/udhcpc6 -i $iface $dhcp6Opts -l
     return 0
 }
 
