@@ -590,6 +590,12 @@ jobs:
           name: ${{ env.RELEASE_NAME }}
           body: ${{ env.RELEASE_BODY_TEXT }}
           tag_name: ${{ env.TAG_NAME }}
+          # Tag the commit that the build jobs checked out. Without this, the
+          # new tag goes on the branch head at release time. A merge during
+          # the build moves that head. The tag then names a commit that the
+          # assets do not contain. Example: EXP_20261201-164946 was built from
+          # 274e131 and tagged fe6bb12.
+          target_commitish: ${{ github.sha }}
           prerelease: true
           files: |
             distribution-files/*
