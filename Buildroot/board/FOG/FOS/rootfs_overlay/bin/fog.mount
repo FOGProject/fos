@@ -22,12 +22,15 @@ umount /images >/dev/null 2>&1
 # No proto= option. The kernel rejects proto=tcp with an IPv6 server address
 # (Invalid argument). Without the option, the kernel uses TCP over the family
 # of the server address. This kernel has no NFS over UDP.
+#
+# No intr option. The kernel ignores it and logs "nfs: Deprecated parameter
+# 'intr'" on every mount (fogproject#2269).
 case $type in
     up)
-        mount -t nfs -o nolock,rsize=32768,wsize=32768,intr,noatime "$storage" /images >/tmp/mount-output 2>&1
+        mount -t nfs -o nolock,rsize=32768,wsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1
         ;;
     down)
-        mount -t nfs -o nolock,rsize=32768,intr,noatime "$storage" /images >/tmp/mount-output 2>&1
+        mount -t nfs -o nolock,rsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1
         ;;
 esac
 case $? in

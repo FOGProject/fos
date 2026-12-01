@@ -5,7 +5,7 @@
 #   tests/checks/nfs-mount-type.sh
 #
 # Why this exists. FOS mounts the storage node with a hardcoded NFS option
-# list (nolock,rsize=...,intr,noatime) and, until now, no -t. That
+# list (nolock,rsize=...,noatime) and, until now, no -t. That
 # worked only because busybox mount infers NFS on its own -- and it does so
 # from the SOURCE STRING, not from the options: singlemount() in
 # util-linux/mount.c takes the NFS branch only when the source contains a ':'

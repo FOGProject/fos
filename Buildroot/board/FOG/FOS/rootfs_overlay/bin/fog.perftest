@@ -74,7 +74,7 @@ umount /images >/dev/null 2>&1
 imgroot=$(perfImageRoot "$storage")
 dots "Mounting storage read-only"
 # -t nfs is load-bearing, and proto= must stay out. See the comments in fog.mount.
-if mount -t nfs -o ro,nolock,rsize=32768,intr,noatime "$imgroot" /images >/tmp/mount-output 2>&1; then
+if mount -t nfs -o ro,nolock,rsize=32768,noatime "$imgroot" /images >/tmp/mount-output 2>&1; then
     echo "Done"
     sample=$(perfPickSample /images)
 else
