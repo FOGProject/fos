@@ -143,8 +143,34 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Kernel ccache, the same steps as create_experimental_release.yml
+      # (the reasoning is there, on build_kernel_arm64). A release restores
+      # what the experimental builds saved on master, and the reverse.
+      - name: Restore kernel ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.kernel-ccache-arm64
+          key: kernel-ccache-arm64-${{ hashFiles('build.sh', 'configs/kernelarm64.config', 'patch/kernel/**') }}
+          restore-keys: |
+            kernel-ccache-arm64-
+
+      - name: Put ccache in front of the compiler
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+          mkdir -p "$HOME/ccache-bin"
+          for c in gcc cc aarch64-linux-gnu-gcc; do ln -sf "$(command -v ccache)" "$HOME/ccache-bin/$c"; done
+          echo "$HOME/ccache-bin" >> "$GITHUB_PATH"
+          {
+            echo "CCACHE_DIR=$HOME/.kernel-ccache-arm64"
+            echo "CCACHE_MAXSIZE=1G"
+            echo "CCACHE_COMPILERCHECK=content"
+          } >> "$GITHUB_ENV"
+
       - name: Build arm64 kernel
         run: ./build.sh --install-dep -nka arm64
+
+      - name: Show kernel ccache statistics
+        run: ccache --show-stats
 
       - name: Run sha256 checksum
         run: |
@@ -168,8 +194,32 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Kernel ccache: see build_kernel_arm64.
+      - name: Restore kernel ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.kernel-ccache-x86
+          key: kernel-ccache-x86-${{ hashFiles('build.sh', 'configs/kernelx86.config', 'patch/kernel/**') }}
+          restore-keys: |
+            kernel-ccache-x86-
+
+      - name: Put ccache in front of the compiler
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+          mkdir -p "$HOME/ccache-bin"
+          for c in gcc cc; do ln -sf "$(command -v ccache)" "$HOME/ccache-bin/$c"; done
+          echo "$HOME/ccache-bin" >> "$GITHUB_PATH"
+          {
+            echo "CCACHE_DIR=$HOME/.kernel-ccache-x86"
+            echo "CCACHE_MAXSIZE=1G"
+            echo "CCACHE_COMPILERCHECK=content"
+          } >> "$GITHUB_ENV"
+
       - name: Build x86 kernel
         run: ./build.sh --install-dep -nka x86
+
+      - name: Show kernel ccache statistics
+        run: ccache --show-stats
 
       - name: Run sha256 checksum
         run: |
@@ -193,8 +243,32 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Kernel ccache: see build_kernel_arm64.
+      - name: Restore kernel ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.kernel-ccache-x64
+          key: kernel-ccache-x64-${{ hashFiles('build.sh', 'configs/kernelx64.config', 'patch/kernel/**') }}
+          restore-keys: |
+            kernel-ccache-x64-
+
+      - name: Put ccache in front of the compiler
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+          mkdir -p "$HOME/ccache-bin"
+          for c in gcc cc; do ln -sf "$(command -v ccache)" "$HOME/ccache-bin/$c"; done
+          echo "$HOME/ccache-bin" >> "$GITHUB_PATH"
+          {
+            echo "CCACHE_DIR=$HOME/.kernel-ccache-x64"
+            echo "CCACHE_MAXSIZE=1G"
+            echo "CCACHE_COMPILERCHECK=content"
+          } >> "$GITHUB_ENV"
+
       - name: Build x64 kernel
         run: ./build.sh --install-dep -nka x64
+
+      - name: Show kernel ccache statistics
+        run: ccache --show-stats
 
       - name: Run sha256 checksum
         run: |
@@ -230,9 +304,19 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.buildroot-ccache-arm64
-          key: ccache-arm64-${{ github.run_id }}
+          # Content key, not per run: see create_experimental_release.yml.
+          key: ccache-arm64-${{ hashFiles('build.sh', 'configs/fsarm64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}
           restore-keys: |
             ccache-arm64-
+
+      # Buildroot ccache cap: see create_experimental_release.yml.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-arm64/ccache.conf"
+          mkdir -p "${conf%/*}"
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
+          echo 'max_size = 1G' >> "$conf"
 
       - name: Build arm64 initrd
         run: ./build.sh --install-dep -nfa arm64
@@ -279,9 +363,19 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.buildroot-ccache-x86
-          key: ccache-x86-${{ github.run_id }}
+          # Content key, not per run: see create_experimental_release.yml.
+          key: ccache-x86-${{ hashFiles('build.sh', 'configs/fsx86.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}
           restore-keys: |
             ccache-x86-
+
+      # Buildroot ccache cap: see create_experimental_release.yml.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-x86/ccache.conf"
+          mkdir -p "${conf%/*}"
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
+          echo 'max_size = 1G' >> "$conf"
 
       - name: Build x86 initrd
         run: ./build.sh --install-dep -nfa x86
@@ -328,9 +422,19 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.buildroot-ccache-x64
-          key: ccache-x64-${{ github.run_id }}
+          # Content key, not per run: see create_experimental_release.yml.
+          key: ccache-x64-${{ hashFiles('build.sh', 'configs/fsx64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}
           restore-keys: |
             ccache-x64-
+
+      # Buildroot ccache cap: see create_experimental_release.yml.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-x64/ccache.conf"
+          mkdir -p "${conf%/*}"
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
+          echo 'max_size = 1G' >> "$conf"
 
       - name: Build x64 initrd
         run: ./build.sh --install-dep -nfa x64
