@@ -211,8 +211,7 @@ tests/checks/network-ipv6-fallback.sh  # S40network: boot family first, then the
 tests/checks/udhcpc6-resolv.sh       # default6.script: untagged nameserver/search lines; removes only its own lines; IPv4-tagged lines survive (fogproject#2152)
 tests/checks/udpcast-ipv6.sh         # udpcast comes from the FOGProject/udpcast release, hash pinned, old patches 0002-0004 gone; built udp-receiver has the IPv6 text (UDP_RECEIVER=); writeImage() strips [] from the rendezvous address
 tests/checks/mdraid-gate.sh          # md arrays auto-assemble only with mdraid=true (forums 18202)
-tests/checks/firmware-raid.sh        # Intel firmware RAID assembles without mdraid=true; getHardDisk skips held members; no disk behind a RAID-mode controller names it and AHCI (fogproject#2269)
-tests/checks/nvme-remap-patch.sh     # linux.patch carries intel-nvme-remap with the Endless fixup and the ahci hunk; -b: linked into vmlinux (ADR-0024)
+tests/checks/firmware-raid.sh        # Intel firmware RAID assembles without mdraid=true; getHardDisk skips held members (fogproject#2269)
 tests/checks/multicast-receiver.sh    # udp-receiver gets --start-timeout from mcastMaxWait; an empty stream says no sender answered (fos#48)
 
 tests/checks/fixparts-binary-present.sh  # fs.patch builds fixparts, which runFixparts() calls (fos#194)
@@ -481,20 +480,6 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `hostadpass` and `hostproductkey`. Do not loosen that filter, and do not
   call `loadTaskInfo()` from a sub-script. Guarded by
   `tests/checks/register-continue.sh`.
-- **0024 — Intel RST remapped NVMe.** On chipsets before 11th gen, BIOS "RAID
-  On" hides each NVMe inside the SATA controller, and mainline cannot see it
-  (fogproject#2269, Precision 3640). `linux.patch` carries the downstream
-  `intel-nvme-remap` driver (CachyOS 6.18 copy) plus the Endless fixup
-  `nr_res->parent = res->parent`. Without that line, some machines oops in
-  `release_resource()` and do not boot. The driver acts only when the
-  controller hides an NVMe; `ahci` binds as before otherwise. The NVMe shares
-  one legacy INTx and gets no PCI-ID quirks. Upstream rejected the driver, so
-  keep it until upstream supports remapping. The driver builds only on
-  x86_64, so the `ahci` hunk that declines the controller is guarded by
-  `CONFIG_X86_64`: the 32-bit kernel keeps mainline's `ahci` behavior. The
-  initcall is `nvme_remap_drv_init` (`module_pci_driver` names it), not
-  `nvme_remap_driver_init`. Blacklisting it hides the SATA ports behind the
-  controller too. Guarded by `tests/checks/nvme-remap-patch.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 
