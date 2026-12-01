@@ -282,11 +282,16 @@ jobs:
       # grows toward ccache's 5 GB default. The cap goes in the cache
       # directory's own ccache.conf, the file BR2_CCACHE_INITIAL_SETUP would
       # write to; changing that config instead would invalidate every cache.
+      # Buildroot's host ccache reads this file (its cache dir is hard-coded
+      # to ~/.buildroot-ccache-<arch>), so the kernel jobs' CCACHE_MAXSIZE
+      # variable is not used here. The file is absent on a cold cache, and
+      # the step shell runs with -e, hence the touch before the sed.
       - name: Cap the Buildroot ccache size
         run: |
           conf="$HOME/.buildroot-ccache-arm64/ccache.conf"
           mkdir -p "${conf%/*}"
-          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
       - name: Build arm64 initrd
@@ -370,7 +375,8 @@ jobs:
         run: |
           conf="$HOME/.buildroot-ccache-x86/ccache.conf"
           mkdir -p "${conf%/*}"
-          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
       - name: Build x86 initrd
@@ -454,7 +460,8 @@ jobs:
         run: |
           conf="$HOME/.buildroot-ccache-x64/ccache.conf"
           mkdir -p "${conf%/*}"
-          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
       - name: Build x64 initrd

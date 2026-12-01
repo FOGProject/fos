@@ -314,7 +314,8 @@ jobs:
         run: |
           conf="$HOME/.buildroot-ccache-arm64/ccache.conf"
           mkdir -p "${conf%/*}"
-          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
       - name: Build arm64 initrd
@@ -372,7 +373,8 @@ jobs:
         run: |
           conf="$HOME/.buildroot-ccache-x86/ccache.conf"
           mkdir -p "${conf%/*}"
-          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
       - name: Build x86 initrd
@@ -430,7 +432,8 @@ jobs:
         run: |
           conf="$HOME/.buildroot-ccache-x64/ccache.conf"
           mkdir -p "${conf%/*}"
-          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          touch "$conf"
+          sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
       - name: Build x64 initrd
