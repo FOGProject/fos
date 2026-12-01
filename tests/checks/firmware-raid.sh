@@ -42,7 +42,21 @@ cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#/tmp/mdadm\.imsm\.conf#$SANDBOX/mdadm.imsm.conf#" \
     -e "s#/sys/block/#$SANDBOX/sys/block/#" \
+    -e "s#/sys/bus/pci/devices/#$SANDBOX/sys/bus/pci/devices/#" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
+
+# A fake PCI tree for intelRaidControllers(). The vendor and class values are
+# the ones the Precision 3640 in fogproject#2269 reports: the Comet Lake
+# PCH-H controller 00:17.0 in RAID mode (class 0x010400) and its USB host
+# (0x0c0330). A non-Intel RAID card (0x10de) must not count.
+mkpci() { # mkpci <addr> <vendor> <class>
+    mkdir -p "$SANDBOX/sys/bus/pci/devices/$1"
+    echo "$2" > "$SANDBOX/sys/bus/pci/devices/$1/vendor"
+    echo "$3" > "$SANDBOX/sys/bus/pci/devices/$1/class"
+}
+mkpci 0000:00:14.0 0x8086 0x0c0330
+mkpci 0000:00:17.0 0x8086 0x010400
+mkpci 0000:01:00.0 0x10de 0x010400
 
 # A fake sysfs for the real mdHolders(): nvme0n1 is held by the container and
 # the volume, sda by an LVM device-mapper volume (whole-disk PV), sdb by
@@ -94,6 +108,9 @@ cat > "$STUBBIN/lsblk" <<'STUB'
 #!/bin/bash
 case "$*" in
     *KNAME,SIZE*)
+        # FAKE_NO_DISK: the 3640 in "RAID On". Only the empty SD card reader
+        # (0B) shows; the NVMe is hidden behind the controller.
+        [[ -n $FAKE_NO_DISK ]] && { printf '/dev/sda 0B\n'; exit 0; }
         [[ -n $FAKE_EXTRA_DISK ]] && printf '/dev/sda 500G\n'
         [[ -n $FAKE_USB ]] && printf '/dev/sdb 32G\n'
         printf '/dev/nvme0n1 1T\n/dev/nvme1n1 1T\n'
@@ -285,6 +302,47 @@ getHardDisk >/dev/null 2>&1
 [[ $hd == /dev/md126 && $disks != *nvme* ]] &&
     ok "Host Primary Disk /dev/md126 matches, members stay out of the pool" ||
     bad "Host Primary Disk /dev/md126 matches, members stay out of the pool" "hd=$hd disks=$disks"
+
+# ---------------------------------------------------------------------------
+# 3. No disk at all, behind an Intel controller in RAID mode (fogproject#2269)
+# ---------------------------------------------------------------------------
+got=$(intelRaidControllers | xargs)
+[[ $got == "0000:00:17.0" ]] &&
+    ok "intelRaidControllers: the Intel RAID-mode controller only, not USB or a non-Intel card" ||
+    bad "intelRaidControllers: the Intel RAID-mode controller only, not USB or a non-Intel card" "got: '$got'"
+
+for t in down up ""; do
+    got=$(FAKE_NO_DISK=1 FAKE_NO_HOLDERS=1 ghd "$t")
+    [[ $got == ABORT:*"suitable disk"*"0000:00:17.0"*"RAID mode"*AHCI* ]] &&
+        ok "no disk, RAID mode, type='$t': the error names the controller and AHCI" ||
+        bad "no disk, RAID mode, type='$t': the error names the controller and AHCI" "got: $got"
+done
+
+# Host Primary Disk set to a disk that RAID mode hides.
+fdrive="/dev/nvme0n1"; imgType="n"; type="down"; hd=""; disks=""
+got=$(FAKE_NO_DISK=1 FAKE_NO_HOLDERS=1 getHardDisk 2>&1 | grep -m1 '^ABORT')
+[[ $got == ABORT:*"Host Primary Disk"*"0000:00:17.0"*AHCI* ]] &&
+    ok "no disk, RAID mode, Host Primary Disk set: the error names the controller and AHCI" ||
+    bad "no disk, RAID mode, Host Primary Disk set: the error names the controller and AHCI" "got: $got"
+fdrive=""
+
+# Multiple partitions, all disks (mpa): getHardDisk returns no disks, and
+# findHDDInfo stops.
+imgType="mpa"; type="down"; hd=""; disks=""
+got=$(FAKE_NO_DISK=1 FAKE_NO_HOLDERS=1 findHDDInfo 2>&1 | grep -m1 '^ABORT')
+[[ $got == ABORT:*"Could not find hard disk"*"0000:00:17.0"*AHCI* ]] &&
+    ok "no disk, RAID mode, all-disks image: the error names the controller and AHCI" ||
+    bad "no disk, RAID mode, all-disks image: the error names the controller and AHCI" "got: $got"
+imgType="n"
+
+# The same machine in AHCI mode: the controller's class is 0x010601. The
+# error stays the plain one, with no RAID hint.
+echo 0x010601 > "$SANDBOX/sys/bus/pci/devices/0000:00:17.0/class"
+got=$(FAKE_NO_DISK=1 FAKE_NO_HOLDERS=1 ghd down)
+[[ $got == "ABORT: Could not determine a suitable disk automatically." ]] &&
+    ok "no disk, AHCI mode: the plain error, no RAID hint" ||
+    bad "no disk, AHCI mode: the plain error, no RAID hint" "got: $got"
+echo 0x010400 > "$SANDBOX/sys/bus/pci/devices/0000:00:17.0/class"
 
 echo
 [[ $fail -eq 0 ]] && echo "PASS" || echo "FAIL"
