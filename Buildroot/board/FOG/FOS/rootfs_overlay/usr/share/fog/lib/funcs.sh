@@ -1677,6 +1677,25 @@ mdHolders() {
         [[ -e $h ]] && echo "${h##*/}"
     done
 }
+# Prints the PCI address of each Intel controller in RAID mode (PCI class
+# 0x0104, "RAID bus controller"), one per line. Intel RST "RAID On" and VMD
+# both show this class.
+intelRaidControllers() {
+    local d
+    for d in /sys/bus/pci/devices/*; do
+        [[ -r $d/vendor && -r $d/class ]] || continue
+        [[ $(<"$d/vendor") == 0x8086 && $(<"$d/class") == 0x0104* ]] && echo "${d##*/}"
+    done
+}
+# Prints the hint a no-disk error appends, or nothing. An Intel controller
+# in RAID mode can hide every disk behind it. A Precision 3640 in "RAID On"
+# hid its NVMe (fogproject#2269). The BIOS fix is one setting away.
+raidModeHint() {
+    local raidctl
+    raidctl=$(intelRaidControllers | xargs)
+    [[ -z $raidctl ]] && return
+    printf '%s' "\n   The Intel storage controller ($raidctl) is in RAID mode, which can hide the disks behind it.\n   Set the BIOS storage mode (on Dell: SATA Operation) to AHCI, then boot again."
+}
 # Gets the hard drive on the host
 # Note: This function makes a best guess
 getHardDisk() {
@@ -1785,7 +1804,7 @@ getHardDisk() {
             [[ $matched -eq 0 ]] && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
         done
 
-        [[ $found_match -eq 0 ]] && handleError "Fatal: No valid drives found for 'Host Primary Disk'='$fdrive'."
+        [[ $found_match -eq 0 ]] && handleError "Fatal: No valid drives found for 'Host Primary Disk'='$fdrive'.$(raidModeHint)"
 
         disks=$(echo "$disks $devs" | xargs)   # add unmatched devices for completeness
 
@@ -1866,7 +1885,7 @@ getHardDisk() {
                 break
             done
         fi
-        [[ -z $hd ]] && handleError "Could not determine a suitable disk automatically."
+        [[ -z $hd ]] && handleError "Could not determine a suitable disk automatically.$(raidModeHint)"
         disks="$hd"
     fi
 
@@ -1881,7 +1900,7 @@ findHDDInfo() {
     if [[ -z $hd || -z $disks ]]; then
         echo "Failed"
         debugPause
-        handleError "Could not find hard disk ($0)\n   Args Passed: $*"
+        handleError "Could not find hard disk ($0)\n   Args Passed: $*$(raidModeHint)"
     fi
     echo "Done"
     debugPause
