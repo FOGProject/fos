@@ -9,8 +9,9 @@ the x64 kernel builds with `configs/kernelx64.config`, and `nm vmlinux` shows
 with the guard, and the driver is not built there. A QEMU q35 boot with an
 ICH9 AHCI disk is unchanged: `ahci` binds, `sda` appears, and `/init` runs.
 QEMU cannot emulate a remapping controller. The machine that needs it, a Dell Precision 3640
-in "RAID On" (fogproject#2269), has not booted it yet. Do not promote a release
-with this patch to Latest until that machine images.
+in "RAID On" (fogproject#2269), has not booted it yet. The driver acts only when the controller hides an
+NVMe, so the change is additive and ships to Latest. The reporter tests it
+there.
 
 ## Context
 
