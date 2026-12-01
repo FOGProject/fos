@@ -309,6 +309,14 @@ jobs:
           restore-keys: |
             ccache-arm64-
 
+      # Buildroot ccache cap: see create_experimental_release.yml.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-arm64/ccache.conf"
+          mkdir -p "${conf%/*}"
+          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          echo 'max_size = 1G' >> "$conf"
+
       - name: Build arm64 initrd
         run: ./build.sh --install-dep -nfa arm64
 
@@ -359,6 +367,14 @@ jobs:
           restore-keys: |
             ccache-x86-
 
+      # Buildroot ccache cap: see create_experimental_release.yml.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-x86/ccache.conf"
+          mkdir -p "${conf%/*}"
+          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          echo 'max_size = 1G' >> "$conf"
+
       - name: Build x86 initrd
         run: ./build.sh --install-dep -nfa x86
 
@@ -408,6 +424,14 @@ jobs:
           key: ccache-x64-${{ hashFiles('build.sh', 'configs/fsx64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}
           restore-keys: |
             ccache-x64-
+
+      # Buildroot ccache cap: see create_experimental_release.yml.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-x64/ccache.conf"
+          mkdir -p "${conf%/*}"
+          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          echo 'max_size = 1G' >> "$conf"
 
       - name: Build x64 initrd
         run: ./build.sh --install-dep -nfa x64

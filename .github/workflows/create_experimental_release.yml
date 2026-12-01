@@ -277,6 +277,18 @@ jobs:
           path: fssourcearm64
           key: br-tree-arm64-${{ hashFiles('build.sh', 'configs/fsarm64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
 
+      # Cap the Buildroot ccache at 1G, like the kernel ccache. A key miss
+      # restores the newest older copy and adds to it, so without a cap it
+      # grows toward ccache's 5 GB default. The cap goes in the cache
+      # directory's own ccache.conf, the file BR2_CCACHE_INITIAL_SETUP would
+      # write to; changing that config instead would invalidate every cache.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-arm64/ccache.conf"
+          mkdir -p "${conf%/*}"
+          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          echo 'max_size = 1G' >> "$conf"
+
       - name: Build arm64 initrd
         run: ./build.sh --install-dep -nfa arm64
 
@@ -353,6 +365,14 @@ jobs:
           path: fssourcex86
           key: br-tree-x86-${{ hashFiles('build.sh', 'configs/fsx86.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
 
+      # Buildroot ccache cap: see build_initrd_arm64.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-x86/ccache.conf"
+          mkdir -p "${conf%/*}"
+          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          echo 'max_size = 1G' >> "$conf"
+
       - name: Build x86 initrd
         run: ./build.sh --install-dep -nfa x86
 
@@ -428,6 +448,14 @@ jobs:
         with:
           path: fssourcex64
           key: br-tree-x64-${{ hashFiles('build.sh', 'configs/fsx64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+
+      # Buildroot ccache cap: see build_initrd_arm64.
+      - name: Cap the Buildroot ccache size
+        run: |
+          conf="$HOME/.buildroot-ccache-x64/ccache.conf"
+          mkdir -p "${conf%/*}"
+          sed -i '/^max_size/d' "$conf" 2>/dev/null
+          echo 'max_size = 1G' >> "$conf"
 
       - name: Build x64 initrd
         run: ./build.sh --install-dep -nfa x64
