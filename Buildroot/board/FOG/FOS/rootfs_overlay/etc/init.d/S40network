@@ -32,6 +32,26 @@ udhcpc6StopWait=3
 # (fogproject#2195). The normal -T 2 -t 2 exchange is well inside this.
 udhcpc6Limit=10
 
+# True when web= names its host by an IPv4 address, such as
+# http://192.168.0.1/fog/ or https://192.168.0.1:8443/fog/. A host name or an
+# IPv6 address is not an IPv4 address.
+webIsIPv4Address() {
+    local host=${web#*://}
+    host=${host%%/*}
+    [[ $host =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]+)?$ ]]
+}
+
+# An IPv6 attempt has no IPv4 address. So the check on ${web}/index.php always
+# fails when web= is an IPv4 address. After an IPv6 boot, the three IPv6
+# attempts only delay the IPv4 attempts (fogproject#2195). So that boot skips
+# them. An IPv4 boot does not change.
+skipUnreachableIPv6() {
+    [[ $ipv6boot == 1 ]] || return 0
+    webIsIPv4Address || return 0
+    echo "The FOG server address in ${web} is an IPv4 address, so FOS uses IPv4."
+    ipv6Attempts=0
+}
+
 # The family the PC booted over goes first, then the other one. The boot menu
 # sets ipv6boot=1 when the PC reached the server over IPv6.
 # The number of attempts in the first phase.
@@ -166,6 +186,8 @@ if [[ -d $ipv6Conf ]]; then
 fi
 
 sleep 10
+
+skipUnreachableIPv6
 
 # Generated a sorted list with primary interfaces first
 read p_ifaces <<< $(/sbin/ip -0 addr show | awk 'ORS=NR%2?FS:RS' | awk -F'[: ]+' 'tolower($0) ~ /link[/]?ether/ && tolower($0) ~ /'$mac'/ {print $2}' | tr '\n' ' ')

@@ -349,6 +349,47 @@ why=""
 [[ $(calls_of "$out" udhcpc6) -ne 0 ]] && why="ran DHCPv6 with no IPv6 in the kernel"
 note "kernel without IPv6: the IPv6 attempt fails at once" "$why"
 
+# 12. An IPv6 attempt has no IPv4 address, so it cannot reach a web= that is an
+# IPv4 address (fogproject#2195). After an IPv6 boot with such a web=, FOS
+# skips the IPv6 attempts and runs the three IPv4 attempts at once. A host name
+# or an IPv6 address keeps IPv6 first. An IPv4 boot does not change.
+# plan <ipv6boot> <web> prints the family of each attempt, as the main loop
+# runs them.
+plan() (
+    ipv6boot=$1
+    web=$2
+    . "$SANDBOX/funcs.sh"
+    skipUnreachableIPv6 >/dev/null
+    for attempt in $(seq $((ipv4Attempts + ipv6Attempts))); do
+        echo -n "$(attemptFamily $attempt) "
+    done
+)
+while IFS='|' read -r boot web want; do
+    got=$(plan "$boot" "$web")
+    why=""
+    [[ ${got% } != "$want" ]] && why="expected \"$want\", got \"${got% }\""
+    note "ipv6boot=${boot:-unset} web=$web: attempts $want" "$why"
+done <<'EOF'
+1|http://192.168.0.1/fog/|4 4 4
+1|https://192.168.0.1:8443/fog/|4 4 4
+1|http://[fd71:6a85:f038:1::1]/fog/|6 6 6 4 4 4
+1|http://fogmobile.test/fog/|6 6 6 4 4 4
+1|http://192.168.0.1.example/fog/|6 6 6 4 4 4
+|http://192.168.0.1/fog/|4 4 4 6 6 6
+|http://[fd71:6a85:f038:1::1]/fog/|4 4 4 6 6 6
+EOF
+
+# 12b. The main script calls skipUnreachableIPv6 before it counts the attempts.
+why=""
+skip=$(grep -n '^skipUnreachableIPv6$' "$SCRIPT" | head -n1 | cut -d: -f1)
+count=$(grep -n 'attempts=\$((ipv4Attempts' "$SCRIPT" | head -n1 | cut -d: -f1)
+if [[ -z $skip || -z $count ]]; then
+    why="the skipUnreachableIPv6 call or the attempt count is missing"
+elif [[ $skip -ge $count ]]; then
+    why="skipUnreachableIPv6 (line $skip) runs after the attempt count (line $count)"
+fi
+note "the IPv6 skip runs before the attempts are counted" "$why"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
