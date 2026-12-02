@@ -309,6 +309,23 @@ jobs:
           restore-keys: |
             ccache-arm64-
 
+      - name: Hash the rootfs overlay file list
+        id: ovl
+        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # The same tree cache as create_experimental_release.yml, same key, so
+      # the two workflows share it. Without it every official build ran the
+      # whole Buildroot build (22-36 min per initrd) although ccache hit;
+      # Experimental, with it, takes 3-13 min. The key covers every input but
+      # the overlay file contents, so a changed config or patch still builds
+      # from scratch, and the overlay is copied in fresh on every build.
+      - name: Restore Buildroot tree cache
+        id: tree
+        uses: actions/cache/restore@v5
+        with:
+          path: fssourcearm64
+          key: br-tree-arm64-${{ hashFiles('build.sh', 'configs/fsarm64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+
       # Buildroot ccache cap: see create_experimental_release.yml.
       - name: Cap the Buildroot ccache size
         run: |
@@ -320,6 +337,20 @@ jobs:
 
       - name: Build arm64 initrd
         run: ./build.sh --install-dep -nfa arm64
+
+      - name: Save Buildroot tree cache
+        if: steps.tree.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: fssourcearm64
+          key: ${{ steps.tree.outputs.cache-primary-key }}
+
+      # Whether the Buildroot ccache hit, read with Buildroot's own ccache
+      # (the runner has none). Informational, so it never fails the build.
+      - name: Show Buildroot ccache statistics
+        if: always()
+        continue-on-error: true
+        run: CCACHE_DIR="$HOME/.buildroot-ccache-arm64" fssourcearm64/output/host/bin/ccache --show-stats
 
       - name: Run sha256 checksum
         run: |
@@ -368,6 +399,18 @@ jobs:
           restore-keys: |
             ccache-x86-
 
+      - name: Hash the rootfs overlay file list
+        id: ovl
+        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # Buildroot tree cache: see build_initrd_arm64.
+      - name: Restore Buildroot tree cache
+        id: tree
+        uses: actions/cache/restore@v5
+        with:
+          path: fssourcex86
+          key: br-tree-x86-${{ hashFiles('build.sh', 'configs/fsx86.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+
       # Buildroot ccache cap: see create_experimental_release.yml.
       - name: Cap the Buildroot ccache size
         run: |
@@ -379,6 +422,19 @@ jobs:
 
       - name: Build x86 initrd
         run: ./build.sh --install-dep -nfa x86
+
+      - name: Save Buildroot tree cache
+        if: steps.tree.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: fssourcex86
+          key: ${{ steps.tree.outputs.cache-primary-key }}
+
+      # Buildroot ccache statistics: see build_initrd_arm64.
+      - name: Show Buildroot ccache statistics
+        if: always()
+        continue-on-error: true
+        run: CCACHE_DIR="$HOME/.buildroot-ccache-x86" fssourcex86/output/host/bin/ccache --show-stats
 
       - name: Run sha256 checksum
         run: |
@@ -427,6 +483,18 @@ jobs:
           restore-keys: |
             ccache-x64-
 
+      - name: Hash the rootfs overlay file list
+        id: ovl
+        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # Buildroot tree cache: see build_initrd_arm64.
+      - name: Restore Buildroot tree cache
+        id: tree
+        uses: actions/cache/restore@v5
+        with:
+          path: fssourcex64
+          key: br-tree-x64-${{ hashFiles('build.sh', 'configs/fsx64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+
       # Buildroot ccache cap: see create_experimental_release.yml.
       - name: Cap the Buildroot ccache size
         run: |
@@ -438,6 +506,19 @@ jobs:
 
       - name: Build x64 initrd
         run: ./build.sh --install-dep -nfa x64
+
+      - name: Save Buildroot tree cache
+        if: steps.tree.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: fssourcex64
+          key: ${{ steps.tree.outputs.cache-primary-key }}
+
+      # Buildroot ccache statistics: see build_initrd_arm64.
+      - name: Show Buildroot ccache statistics
+        if: always()
+        continue-on-error: true
+        run: CCACHE_DIR="$HOME/.buildroot-ccache-x64" fssourcex64/output/host/bin/ccache --show-stats
 
       - name: Run sha256 checksum
         run: |
