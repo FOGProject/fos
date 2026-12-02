@@ -257,6 +257,12 @@ putDataBack() {
     esac
 }
 findHDDInfo
+# SMART health check before anything is written; off unless the server sends diskcheck (#2354)
+if [[ $imgType == mpa ]]; then
+    diskHealthCheck $disks
+else
+    diskHealthCheck "$hd"
+fi
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
 [[ $imgPartitionType != mbr ]] && putDataBack || echo " * Skipping partition restore (MBR Only)"
 completeTasking

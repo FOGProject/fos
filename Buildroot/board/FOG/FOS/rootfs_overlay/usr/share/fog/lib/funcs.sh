@@ -1933,6 +1933,69 @@ getHardDisk() {
     hd=$(awk '{print $1}' <<< "$disks")
 }
 
+# Runs a read-only SMART health check on the disks passed, before a deploy
+# writes anything (fogproject#2354).
+#
+# The server sends diskcheck=warn or diskcheck=block on the kernel command line
+# (FOG_DISK_HEALTH_CHECK). S40network exports every key=value pair, so nothing
+# else reads it. Any other value, or none, is off: smartctl is not called.
+#
+# SATA and SAS disks use smartctl. Its exit status is a bitmask. Bit 3 (8) is
+# "disk failing" and bit 4 (16) is "a prefail attribute is at or below its
+# threshold". Both mean the disk fails now. Bits 0-2 mean smartctl could not ask
+# (no SMART, cannot open the device, command failed), which is common behind
+# Intel RST/VMD or a RAID controller. That is "Unknown": it never blocks and is
+# not reported. Bits 5-7 are history, not a current failure, so they are ignored.
+#
+# NVMe disks do not use smartctl. It sets "disk failing" on any nonzero Critical
+# Warning byte, and that includes bit 1, the temperature warning. A hot but
+# healthy drive would block. So this reads the byte from `nvme smart-log`. The
+# bits are 0 spare below threshold, 1 temperature, 2 reliability degraded,
+# 3 media read-only, 4 volatile backup failed, 5 persistent memory region
+# read-only. Bit 1 is ignored: it clears when the drive cools and says nothing
+# about the media. Any other bit fails the disk. No value is "Unknown".
+#
+# $@ is one or more disks
+diskHealthCheck() {
+    case ${diskcheck:-} in
+        warn|block) ;;
+        *) return 0 ;;
+    esac
+    local disk rc cw failing=""
+    for disk in "$@"; do
+        dots "Checking disk health ($disk)"
+        if [[ $disk == /dev/nvme* ]]; then
+            cw=$(nvme smart-log "$disk" -o json 2>/dev/null | jq -r '.critical_warning | if type == "object" then .value else . end // empty' 2>/dev/null)
+            if [[ ! $cw =~ ^[0-9]+$ ]]; then
+                echo "Unknown"
+            elif ((cw & ~2)); then
+                echo "Failing"
+                failing="$failing $disk"
+            elif ((cw & 2)); then
+                echo "Passed (hot)"
+            else
+                echo "Passed"
+            fi
+            continue
+        fi
+        smartctl -H "$disk" >/dev/null 2>&1
+        rc=$?
+        if ((rc & 24)); then
+            echo "Failing"
+            failing="$failing $disk"
+        elif ((rc & 7)); then
+            echo "Unknown"
+        else
+            echo "Passed"
+        fi
+    done
+    [[ -z $failing ]] && return 0
+    if [[ $diskcheck == block ]]; then
+        handleError "Disk health check failed: SMART reports a failing disk:$failing\n   No change was made to the disk.\n   Replace the disk, or set FOG_DISK_HEALTH_CHECK to warn or off to deploy anyway (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    handleWarning "Disk health check: SMART reports a failing disk:$failing\n   Deploying anyway because FOG_DISK_HEALTH_CHECK is warn (${FUNCNAME[0]})"
+}
+
 # Finds the hard drive info and set's up the type
 findHDDInfo() {
     dots "Looking for Hard Disk(s)"

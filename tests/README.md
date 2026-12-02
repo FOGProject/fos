@@ -90,6 +90,15 @@ tests/checks/error-report.sh  # the failure report handleError() sends to
                               # console, a failed report still lets handleError
                               # reach its reboot notice, and no $web means no
                               # attempt at all
+tests/checks/disk-health.sh   # the pre-deploy SMART check diskHealthCheck()
+                              # (fogproject#2354): off unless diskcheck is warn
+                              # or block, smartctl's failing bits (8, 16) fail a
+                              # disk and its "could not ask" bits do not, an
+                              # NVMe disk is read with nvme smart-log and
+                              # ignores the temperature bit, warn reports and
+                              # continues, block stops, only the failing disk is
+                              # named, and fog.download calls it after
+                              # findHDDInfo and before preparePartitions
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
