@@ -181,6 +181,46 @@ doInventory() {
         caseserial caseasset; do
         printf -v "${invfield}64" '%s' "$(echo ${!invfield} | base64)"
     done
+    memserials64=$(getMemSerials64)
+}
+# Prints the serial number of each SMBIOS type 17 memory device, one per
+# line, in table order (fogproject#2329). iPXE sends the same values as
+# ${smbios/N.17.24.0} and the server fingerprints them, so the order and
+# the empty slots must stay: the server counts the first 8 lines, empty
+# ones included. Placeholders are dropped by the server.
+#
+# It reads the raw structures, not dmidecode's text, because it must read
+# what iPXE reads: the string the byte at offset 0x18 points to. dmidecode
+# hides the serial of an empty slot and prints "<BAD INDEX>" for a bad
+# index, where iPXE reads the string or nothing. The kernel numbers the
+# 17-N entries in table order, as iPXE's instance N. A byte outside
+# 0x20-0x7E becomes '.', as the server maps it.
+getMemSerials() {
+    local entry
+    for entry in $(ls -d /sys/firmware/dmi/entries/17-* 2>/dev/null | sort -t- -k2 -n); do
+        od -An -v -tu1 "$entry/raw" 2>/dev/null | awk '
+            { for (i = 1; i <= NF; i++) b[n++] = $i }
+            END {
+                len = b[1]; idx = (len > 24) ? b[24] : 0; k = 1; s = ""
+                for (p = len; idx && p < n; p++) {
+                    if (b[p] == 0) {
+                        if (k == idx) { print s; exit }
+                        if (s == "") break
+                        k++; s = ""
+                    } else {
+                        s = s ((b[p] < 32 || b[p] > 126) ? "." : sprintf("%c", b[p]))
+                    }
+                }
+                print ""
+            }'
+    done
+}
+# The memory serials as one base64 line for a POST. Quoted, so the lines
+# survive (an unquoted echo would join them with spaces and change the
+# fingerprint). The tr joins base64's 76-column wrap. $(...) drops trailing
+# empty lines, which are the last slots, so no entry in the first 8 moves.
+getMemSerials64() {
+    printf '%s' "$(getMemSerials)" | base64 | tr -d '\n'
 }
 # Gets the location of the SAM registry if found
 getSAMLoc() {

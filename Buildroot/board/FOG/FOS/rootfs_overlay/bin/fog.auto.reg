@@ -75,6 +75,8 @@ mbserial=$(echo $mbserial | base64)
 caseasset=$(dmidecode -s chassis-asset-tag)
 caseasset=${caseasset,,}
 caseasset=$(echo $caseasset | base64)
+# The memory-module serials, the fifth firmware field (fogproject#2329).
+memserials=$(getMemSerials64)
 dots "Attempting to register host"
 count=0
 res=""
@@ -85,7 +87,7 @@ fi
 # regprofile comes from the kernel command line (funcs.sh exports name=value
 # tokens). Empty means the server's global quick registration settings.
 while [[ -z $res ]]; do
-    callServer "${web}service/auto.register.php" "sysserial=${sysserial}&sysuuid=${sysuuid}&mbserial=${mbserial}&caseasset=${caseasset}&mac=$mac&productKey=${productKey}&regprofile=${regprofile}"
+    callServer "${web}service/auto.register.php" "sysserial=${sysserial}&sysuuid=${sysuuid}&mbserial=${mbserial}&caseasset=${caseasset}&memserials=${memserials}&mac=$mac&productKey=${productKey}&regprofile=${regprofile}"
     res="$serverBody"
     case $count in
         [0-8])
