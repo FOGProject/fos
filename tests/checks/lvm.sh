@@ -174,8 +174,8 @@ EOF
 # curl answers the multicast capability probe with the fake server's
 # response (a version string for an old server, a token list for a new one).
 #
-# The probe goes through callServer(), which asks for -w '\n%{http_code}' and
-# reads the status off the LAST line, so the stub has to emit one. Without it
+# The probe goes through callServer(), which asks for a -w string ending in the
+# status and reads it off the LAST line, so the stub has to emit one. Without it
 # the whole reply is taken as the status, compares as 0, and every capable-server
 # case fails as an unreachable server -- which is what happened when the probe
 # was converted. FAKE_HTTPCODE lets a case drive the refusal path deliberately.
@@ -186,9 +186,12 @@ cat > "$STUBBIN/curl" <<'EOF'
 # a line that no longer starts with "curl", so assert_call could never see it.
 echo "curl ${*//$'\n'/ }" >> "$CALLS"
 printf '%s' "$FAKE_SERVERCAPS"
-printf '\n%s' "${FAKE_HTTPCODE:-200}"
-exit 0
+# The tail comes from the -w string callServer passed (tests/lib/curl-writeout.sh).
+. "$(dirname "$0")/curl-writeout.sh"
+curl_writeout "${FAKE_HTTPCODE:-200}" "" "$@"
+exit $?
 EOF
+cp "$(dirname "${BASH_SOURCE[0]}")/../lib/curl-writeout.sh" "$STUBBIN/curl-writeout.sh"
 
 # udp-receiver stands in for the multicast session: writeImage backgrounds it
 # with stdout on the /tmp/pigz1 fifo, so emitting the marker feeds the same

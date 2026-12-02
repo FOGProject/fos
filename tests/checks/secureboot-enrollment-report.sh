@@ -76,10 +76,13 @@ cat > "$STUBBIN/curl" <<'EOF'
 printf '%s\n' "$@" > "$SANDBOX/curl.argv"
 [[ ${FAKE_CURL_RC:-0} -ne 0 ]] && exit "$FAKE_CURL_RC"
 printf '%s' "${FAKE_BODY-}"
-printf '\n%s' "${FAKE_CODE:-200}"
-exit 0
+# The tail comes from the -w string callServer passed (tests/lib/curl-writeout.sh).
+. "$(dirname "$0")/curl-writeout.sh"
+curl_writeout "${FAKE_CODE:-200}" "" "$@"
+exit $?
 EOF
 chmod +x "$STUBBIN/curl"
+cp "$HERE/../lib/curl-writeout.sh" "$STUBBIN/curl-writeout.sh"
 
 PASS=0
 FAIL=0

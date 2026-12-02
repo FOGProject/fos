@@ -169,6 +169,22 @@ tests/checks/server-post-reporting.sh
                               # call site anywhere in the overlay may wrap it,
                               # and raw curl may read a reply only in the
                               # exceptions named in the check
+tests/checks/shutdown-at-checkout.sh
+                              # the shutdown flag at task end (fogproject#2286).
+                              # callServer() reads the X-FOG-Shutdown response
+                              # header into serverShutdown: 0 and 1 are kept,
+                              # absent or any other value is empty, and a
+                              # multi-line body or a body ending in "1" is not
+                              # mistaken for it. fog.imgcomplete writes 0 or 1
+                              # to /tmp/shutdown.fog once the server says "##",
+                              # writes nothing without the header, and removes a
+                              # stale file. resolveShutdown() lets the file win
+                              # over shutdown= unless shutdownforced=1 (the full
+                              # truth table). S99fog calls it before it powers
+                              # off or reboots, and a failed poweroff still ends
+                              # in reboot -f. The curl doubles build their reply
+                              # from the -w string callServer passes
+                              # (tests/lib/curl-writeout.sh)
 tests/checks/tls-trust.sh
                               # fog.curl, the TLS trust decision on every FOS
                               # call to the FOG server (fos#102, ADR-0020). Runs
@@ -472,3 +488,14 @@ post-`oldconfig` `.config` in any `kernelsource<arch>/` present. That mode is
 the one that proves anything, because `make oldconfig` silently drops symbols
 whose dependencies are unmet — a config can look correct in git and still build
 a kernel without the feature.
+
+## lib/ — shared test helpers
+
+Sourced by the scripts in `checks/`, never run on their own.
+
+- `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
+  the tail of a curl reply from the `-w` string the caller really passed. The
+  curl doubles in `checks/` use it, so a change to callServer's `-w` string
+  changes what every double prints. A write-out variable it does not know makes
+  the double exit 99, which callServer reports as a transport failure, so the
+  test fails instead of passing on a literal.

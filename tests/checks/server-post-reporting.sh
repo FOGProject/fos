@@ -65,19 +65,24 @@ chmod +x "$STUBBIN/fog.curl"
 echo verified > "$SANDBOX/fog.tls"
 
 # curl double. Emulates exactly the one thing callServer depends on: with
-# -w '\n%{http_code}' the status arrives on its own trailing line after the
-# body. FAKE_BODY may be empty or multi-line; FAKE_CURL_RC drives the transport
-# arm, in which case nothing is written at all, as real curl does on a connect
+# -w '\n%header{x-fog-shutdown}\n%{http_code}' the header value (empty here) and
+# then the status arrive on their own trailing lines after the body. The tail is
+# built from the -w string callServer passes, by tests/lib/curl-writeout.sh.
+# FAKE_BODY may be empty or multi-line; FAKE_CURL_RC drives the transport arm,
+# in which case nothing is written at all, as real curl does on a connect
 # failure.
 cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" > "$SANDBOX/curl.argv"
 [[ ${FAKE_CURL_RC:-0} -ne 0 ]] && exit "$FAKE_CURL_RC"
 printf '%s' "${FAKE_BODY-}"
-printf '\n%s' "${FAKE_CODE:-200}"
-exit 0
+# The tail comes from the -w string callServer passed (tests/lib/curl-writeout.sh).
+. "$(dirname "$0")/curl-writeout.sh"
+curl_writeout "${FAKE_CODE:-200}" "" "$@"
+exit $?
 EOF
 chmod +x "$STUBBIN/curl"
+cp "$HERE/../lib/curl-writeout.sh" "$STUBBIN/curl-writeout.sh"
 printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/usleep"
 chmod +x "$STUBBIN/usleep"
 

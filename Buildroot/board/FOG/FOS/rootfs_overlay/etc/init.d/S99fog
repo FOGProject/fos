@@ -42,7 +42,17 @@ case $isdebug in
         ;;
     *)
         fog
-        echo " * Rebooting system as task is complete"
-        [[ $shutdown -eq 1 ]] && poweroff || reboot -f
+        # fog.imgcomplete leaves the task's current shutdown flag in
+        # /tmp/shutdown.fog, so a change made while the task ran counts
+        # (fogproject#2286). shutdown=1 from a forced source stands.
+        resolveShutdown
+        if [[ $shutdown -eq 1 ]]; then
+            echo " * Powering off system as task is complete"
+            # A failed poweroff falls back to a reboot, as it always has.
+            poweroff || reboot -f
+        else
+            echo " * Rebooting system as task is complete"
+            reboot -f
+        fi
         ;;
 esac

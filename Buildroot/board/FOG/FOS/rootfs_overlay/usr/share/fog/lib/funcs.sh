@@ -2091,6 +2091,8 @@ reportToServer() {
 #   serverBody    the response body, empty if there was none
 #   serverStatus  the HTTP status, 000 when curl never connected
 #   serverReason  a human-readable description, empty only on return 0
+#   serverShutdown  0 or 1 from the X-FOG-Shutdown response header, "" when the
+#                   header is absent or not 0/1 (fogproject#2286)
 #
 # GET when $2 is omitted or empty, POST otherwise -- the two are the same
 # exchange and splitting them would duplicate all of the parsing below.
@@ -2110,10 +2112,17 @@ callServer() {
     serverBody=""
     serverStatus="000"
     serverReason=""
+    # The task's CURRENT shutdown flag, from the X-FOG-Shutdown response header
+    # (fogproject#2286). "" when the server sent none (an old server) or sent
+    # anything but 0 or 1. fog.imgcomplete hands it to S99fog.
+    serverShutdown=""
+    # The write-out appends two lines after the body: the header value, then the
+    # status. %header{} prints nothing when the header is absent, so the line is
+    # still there, empty, and the status stays the last field.
     if [[ -n $data ]]; then
-        raw=$(fog.curl -Ls -w $'\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl -Ls -w $'\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     else
-        raw=$(fog.curl -Ls -w $'\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl -Ls -w $'\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     if [[ $rc -eq 90 ]]; then
@@ -2127,6 +2136,13 @@ callServer() {
     fi
     serverStatus="${raw##*$'\n'}"
     serverBody="${raw%$'\n'*}"
+    # The header value is the last line left of the body; the body itself may
+    # hold newlines, so peel from the end only.
+    serverShutdown="${serverBody##*$'\n'}"
+    serverBody="${serverBody%$'\n'*}"
+    # Only 0 and 1 mean anything. Whitespace or a CR from the header is dropped
+    # by the match failing, which leaves "" (no change to the shutdown choice).
+    [[ $serverShutdown == [01] ]] || serverShutdown=""
     # Trailing newlines are stripped to match what every caller had before, when
     # the body came straight out of `res=$(curl ...)` -- command substitution
     # strips them, and the callers compare the result against a bare sentinel
@@ -2144,6 +2160,28 @@ callServer() {
     if [[ -z ${serverBody//[[:space:]]/} ]]; then
         serverReason="HTTP $serverStatus from $url with an EMPTY body -- the server accepted the request and answered with nothing. That is what a PHP fatal error looks like from here; the reason is in the web server's PHP error log, not on this screen."
         return 2
+    fi
+    return 0
+}
+# Decides whether the host powers off or reboots when the task ends, and sets
+# $shutdown to 1 or 0 (fogproject#2286).
+#
+# shutdown= on the kernel command line is fixed at PXE boot, so a change made
+# in the web UI while the task runs never reached FOS. fog.imgcomplete now
+# writes the task's current flag, from the server's completion reply, to
+# /tmp/shutdown.fog. That file wins, unless shutdownforced=1 is on the command
+# line: the server sets it when something other than the task flag (the task
+# type's, a menu's, FOG_KERNEL_ARGS or the host's kernel args) asked for the
+# shutdown, and the task flag cannot cancel those. With no file (an old server,
+# a task that is not a capture or deploy) shutdown= stands, as it always did.
+#
+# $1 is the file to read, /tmp/shutdown.fog when omitted
+resolveShutdown() {
+    local file="${1:-/tmp/shutdown.fog}"
+    local fromserver=""
+    [[ -f $file ]] && read -r fromserver < "$file"
+    if [[ $fromserver == [01] && $shutdownforced != 1 ]]; then
+        shutdown=$fromserver
     fi
     return 0
 }

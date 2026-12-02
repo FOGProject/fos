@@ -1,5 +1,7 @@
 #!/bin/bash
 echo " * Task Complete"
+# A leftover from an earlier run must not decide this one (fogproject#2286).
+rm -f /tmp/shutdown.fog
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
 case $type in
@@ -27,7 +29,13 @@ while [[ $res != "##" ]]; do
     # diagnose from here -- see fogproject GH-1380.
     callServer "${web}service/$php_post" "$poststring"
     res="$serverBody"
-    [[ $res == "##" ]] && break
+    if [[ $res == "##" ]]; then
+        # The server's current shutdown flag for this task, which S99fog reads
+        # at the end (fogproject#2286). No header (an old server) writes
+        # nothing, so the kernel command line's shutdown= stands.
+        [[ $serverShutdown == [01] ]] && echo "$serverShutdown" > /tmp/shutdown.fog
+        break
+    fi
     echo "Failed"
     debugPause
     printf " * Error returned: %s" "${serverReason:-$res}"
