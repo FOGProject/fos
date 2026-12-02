@@ -1,0 +1,29 @@
+# Shared by the curl doubles in tests/checks/. Sourced, never run.
+#
+# callServer() asks curl for a write-out string (-w) after the body, and reads
+# the header value and the status off the end of it. A double that hardcodes
+# that shape keeps passing when the string changes. This builds the tail from
+# the -w string callServer really passed, so a change to it changes the double.
+#
+#   curl_writeout <http_code> <x-fog-shutdown value> <curl argv...>
+#
+# Prints the -w string with its variables expanded, and nothing when there is no
+# -w. Returns 99 when the string uses a variable the double does not know. The
+# stub exits with it, callServer sees a transport failure (its curl stderr goes
+# to /dev/null, so the message below is for a direct run), and the test fails
+# instead of passing on a literal.
+curl_writeout() {
+    local code="$1" shut="$2" fmt="" out
+    shift 2
+    while [[ $# -gt 0 ]]; do
+        [[ $1 == -w ]] && { fmt="$2"; shift; }
+        shift
+    done
+    out="${fmt//'%header{x-fog-shutdown}'/$shut}"
+    out="${out//'%{http_code}'/$code}"
+    if [[ $out == *'%{'* || $out == *'%header{'* ]]; then
+        echo "curl double: unknown write-out variable in: $fmt" >&2
+        return 99
+    fi
+    printf '%s' "$out"
+}
