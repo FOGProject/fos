@@ -41,7 +41,10 @@ sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.
     "$FUNCS" > "$SANDBOX/funcs.sh"
 # What a task needs from the machine: no lsblk, no screen, no key press.
 cat >> "$SANDBOX/funcs.sh" <<'EOF'
-mdHolders() { grep -qxF -- "$1" <<< "${FAKE_MD//[[:space:]]/$'\n'}" && echo md0; return 0; }
+# FAKE_MD is "disk=array" pairs (a bare disk is a member of md0), the members of
+# a host's arrays. FAKE_MDM is "array=disk,disk" pairs, what sysfs slaves/ holds.
+mdHolders() { local p; for p in $FAKE_MD; do [[ ${p%%=*} == "$1" ]] && { [[ $p == *=* ]] && echo "${p#*=}" || echo md0; }; done; return 0; }
+mdMembers() { local p; for p in $FAKE_MDM; do [[ ${p%%=*} == "${1##*/}" ]] && tr , '\n' <<< "${p#*=}"; done; return 0; }
 clearScreen() { :; }
 displayBanner() { :; }
 debugPause() { :; }
@@ -133,6 +136,11 @@ case "$*" in
     "-dpno KNAME,SIZE "*)
         for d in $FAKE_DISKS; do echo "$d 100G"; done
         for d in $FAKE_ZERO; do echo "$d 0B"; done ;;
+    "-pdPno SERIAL,WWN "*) echo 'SERIAL="" WWN=""' ;;
+    # FAKE_PK is "partition=disk" pairs: the parent disk of a partition.
+    "-dno PKNAME "*)
+        d="${@: -1}"; d="${d##*/}"
+        for p in $FAKE_PK; do [[ ${p%%=*} == "$d" ]] && echo "${p#*=}"; done ;;
     "-dPno TRAN,RM "*)
         d="${@: -1}"
         if grep -qxF -- "$d" <<< "${FAKE_USB//[[:space:]]/$'\n'}"; then
@@ -144,6 +152,10 @@ esac
 exit 0
 EOF
 chmod +x "$STUBBIN/lsblk"
+# getHardDisk() reads a size and a UUID of each disk to match Host Primary Disk.
+printf '#!/bin/bash\necho 1000000000\n' > "$STUBBIN/blockdev"
+printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/blkid"
+chmod +x "$STUBBIN/blockdev" "$STUBBIN/blkid"
 
 cat > "$STUBBIN/nvme" <<'EOF'
 #!/bin/bash
@@ -191,7 +203,7 @@ reset() {
     rm -f "$SANDBOX"/curl.log "$SANDBOX"/curl.args "$SANDBOX"/smartctl.calls "$SANDBOX"/usleep.calls \
           "$SANDBOX"/timeout.calls "$SANDBOX"/nvme.calls "$SANDBOX"/complete.marker "$SANDBOX"/st.*
     FAKE_RC="" FAKE_A_RC="" FAKE_T_RC="" FAKE_ST="" FAKE_CW=0 FAKE_DH=ok FAKE_DISKS=""
-    FAKE_MD="" FAKE_USB="" FAKE_ZERO="" FAKE_TIMEOUT=""
+    FAKE_MD="" FAKE_MDM="" FAKE_USB="" FAKE_ZERO="" FAKE_TIMEOUT=""
     DISKDIAG_SELFTEST_CAP="" DISKDIAG_POLL_SECS="" DC="" TOKEN=""
 }
 
@@ -201,7 +213,7 @@ env_run() {
     OUT="$(
         set +u
         export PATH="$STUBBIN:$PATH"
-        export SANDBOX FIX FAKE_RC FAKE_A_RC FAKE_T_RC FAKE_ST FAKE_CW FAKE_DH FAKE_DISKS FAKE_TIMEOUT FAKE_MD FAKE_USB FAKE_ZERO \
+        export SANDBOX FIX FAKE_RC FAKE_A_RC FAKE_T_RC FAKE_ST FAKE_CW FAKE_DH FAKE_DISKS FAKE_TIMEOUT FAKE_MD FAKE_MDM FAKE_USB FAKE_ZERO \
                DISKDIAG_SELFTEST_CAP DISKDIAG_POLL_SECS
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug=""
         [[ -n $TOKEN ]] && export fogtoken="$TOKEN"
@@ -578,6 +590,109 @@ why=""
 [[ $(post 1 selftest) == failed ]] || why="NVMe code 7: '$(post 1 selftest)'"
 [[ $(grep -c -- '-j -c -l selftest' "$SANDBOX/smartctl.calls") -eq 1 ]] || why="${why:+$why; }NVMe failed kept polling"
 note "NVMe failed result (code 7) is failed after one poll" "$why"
+
+# 30. Host Primary Disk: a task that checks disks checks the disks it names, in
+# its order, and every disk when it names none. getHardDisk() itself still
+# returns the named disks first and then the rest, as imaging needs.
+reset
+FAKE_DISKS="/dev/sdu /dev/sdv /dev/sdy"
+why=""
+fdrive_disks() { call_funcs "fdrive='$1'; getAllHardDisks; echo \"\$disks|\$hd\""; }
+fdrive_disks "/dev/sdv"
+[[ $OUT == "/dev/sdv|/dev/sdv" ]] || why="one named disk: '$OUT'"
+fdrive_disks "/dev/sdy,/dev/sdu"
+[[ $OUT == "/dev/sdy /dev/sdu|/dev/sdy" ]] || why="${why:+$why; }two named disks, in fdrive order: '$OUT'"
+fdrive_disks ""
+[[ $OUT == "/dev/sdu /dev/sdv /dev/sdy|/dev/sdu" ]] || why="${why:+$why; }fdrive unset: '$OUT'"
+call_funcs "fdrive='/dev/sdv'; getHardDisk; echo \"\$disks|\$hd\""
+[[ $OUT == "/dev/sdv /dev/sdu /dev/sdy|/dev/sdv" ]] || why="${why:+$why; }getHardDisk changed: '$OUT'"
+note "getAllHardDisks: fdrive names the disks checked (one, two in order), none named means all" "$why"
+
+# 31. The tasks that work on every disk use getAllHardDisks, never getHardDisk
+# "true" (getHardDisk ignores its arguments and returns one disk). TASK_DIR lets
+# the red-proof point at modified copies.
+why=""
+TD="${TASK_DIR:-$OVERLAY/bin}"
+for s in fog.surfacetest fog.testdisk fog.photorec fog.diskdiag; do
+    grep -q 'getHardDisk "true"' "$TD/$s" && why="${why:+$why; }$s still calls getHardDisk \"true\""
+done
+# testdisk and photorec read partitions, which are on the md array: logical pool.
+# surfacetest and diskdiag read each physical disk: the physical pool.
+for s in fog.testdisk fog.photorec; do
+    grep -q '^getAllHardDisks logical$' "$TD/$s" || why="${why:+$why; }$s does not call getAllHardDisks logical"
+done
+for s in fog.surfacetest fog.diskdiag; do
+    grep -q '^getAllHardDisks$' "$TD/$s" || why="${why:+$why; }$s does not call getAllHardDisks without an argument"
+done
+note "testdisk and photorec use the logical pool; surfacetest and diskdiag the physical one" "$why"
+
+# 32. The logical pool: an md array in (and first), its running members out;
+# a member whose array is not running stays in. That last rule differs from
+# getHardDisk() ON PURPOSE: getHardDisk() falls back to such members only when no
+# other internal disk exists, a check task wants every disk it can check. The
+# physical pool is unchanged.
+reset
+FAKE_DISKS="/dev/sdu /dev/sdv /dev/sdy /dev/md0 /dev/sdx" FAKE_MD="/dev/sdu /dev/sdv" FAKE_USB="/dev/sdx"
+why=""
+call_funcs 'getAllHardDisks logical; echo "$disks|$hd"'
+[[ $OUT == "/dev/md0 /dev/sdy /dev/sdx|/dev/md0" ]] || why="logical with a running array: '$OUT'"
+call_funcs 'getAllHardDisks; echo "$disks|$hd"'
+[[ $OUT == "/dev/sdu /dev/sdv /dev/sdy /dev/sdx|/dev/sdu" ]] || why="${why:+$why; }physical pool changed: '$OUT'"
+FAKE_DISKS="/dev/sdu /dev/sdv /dev/sdy"
+call_funcs 'getAllHardDisks logical; echo "$disks|$hd"'
+[[ $OUT == "/dev/sdu /dev/sdv /dev/sdy|/dev/sdu" ]] || why="${why:+$why; }members of an array that is not running: '$OUT'"
+note "getAllHardDisks logical: md array in, running members out; physical pool unchanged" "$why"
+
+# 32b. Two arrays, one running (md0) and one not (md1, absent from lsblk). The
+# members of md1 stay in the logical pool although other internal disks exist,
+# which getHardDisk() would not do. That is the intended difference.
+reset
+FAKE_DISKS="/dev/sdu /dev/sdv /dev/sdt /dev/sdr /dev/md0 /dev/sdy" FAKE_MD="/dev/sdu=md0 /dev/sdv=md0 /dev/sdt=md1 /dev/sdr=md1"
+why=""
+call_funcs 'getAllHardDisks logical; echo "$disks|$hd"'
+[[ $OUT == "/dev/md0 /dev/sdt /dev/sdr /dev/sdy|/dev/md0" ]] || why="logical, one array running: '$OUT'"
+call_funcs 'getAllHardDisks; echo "$disks|$hd"'
+[[ $OUT == "/dev/sdu /dev/sdv /dev/sdt /dev/sdr /dev/sdy|/dev/sdu" ]] || why="${why:+$why; }physical, two arrays: '$OUT'"
+note "logical pool: members of a running array out, of a non-running array in (differs from getHardDisk on purpose)" "$why"
+
+# 33. Host Primary Disk on an md host. fdrive is matched against every disk,
+# members and arrays included. The physical pool turns a named array into its
+# members, each disk once; the logical pool keeps what was named.
+reset
+FAKE_DISKS="/dev/sdu /dev/sdv /dev/sdy /dev/md0" FAKE_MD="/dev/sdu /dev/sdv" FAKE_MDM="md0=/dev/sdu,/dev/sdv"
+why=""
+check_fd() { # <fdrive> <logical|physical> <expected disks>
+    local arg=""; [[ $2 == logical ]] && arg=logical
+    call_funcs "fdrive='$1'; getAllHardDisks $arg; echo \"\$disks|\$hd\""
+    [[ $OUT == "$3|${3%% *}" ]] || why="${why:+$why; }fdrive=$1 ($2): '$OUT', expected '$3'"
+}
+check_fd /dev/sdv physical "/dev/sdv"
+check_fd /dev/sdv logical "/dev/sdv"
+check_fd /dev/md0 physical "/dev/sdu /dev/sdv"
+check_fd /dev/md0 logical "/dev/md0"
+check_fd "/dev/md0,/dev/sdu" physical "/dev/sdu /dev/sdv"
+check_fd "/dev/sdy,/dev/md0" physical "/dev/sdy /dev/sdu /dev/sdv"
+call_funcs "fdrive='/dev/nothing'; getAllHardDisks; echo RETURNED"
+[[ $OUT == *"No valid drives found for 'Host Primary Disk'='/dev/nothing'"* && $OUT != *RETURNED* ]] || why="${why:+$why; }no match did not raise the getHardDisk error: '$OUT'"
+note "fdrive on an md host: a member by itself, an array as its members (physical) or as named (logical), no match is an error" "$why"
+
+# 34. The real mdMembers(), against a fake sysfs tree (the other cases stub it).
+# md0 is built from two partitions and one whole disk: sda1 and sda2 both map to
+# sda, which is printed once, in slave order.
+reset
+sys="$SANDBOX/sys"
+rm -rf "$sys"
+mkdir -p "$sys/block/md0/slaves/sda1" "$sys/block/md0/slaves/sda2" "$sys/block/md0/slaves/sdb" \
+         "$sys/block/md0/slaves/nvme0n1p2"
+sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    "$FUNCS" > "$SANDBOX/funcs-real.sh"
+FAKE_PK="sda1=sda sda2=sda nvme0n1p2=nvme0n1" \
+    env_run bash -c "export FAKE_PK; . '$SANDBOX/funcs-real.sh' >/dev/null 2>&1; SYSFS_ROOT='$sys' mdMembers /dev/md0 | xargs"
+why=""
+got=$(tail -1 <<< "$OUT")
+# The glob lists slaves in name order: nvme0n1p2, sda1, sda2, sdb.
+[[ $got == "/dev/nvme0n1 /dev/sda /dev/sdb" ]] || why="got '$got'"
+note "mdMembers maps partition slaves to their disks, once each (real function, fake sysfs)" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

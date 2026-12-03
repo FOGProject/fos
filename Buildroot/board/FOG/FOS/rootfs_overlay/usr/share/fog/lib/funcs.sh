@@ -1709,6 +1709,20 @@ assembleFirmwareRaid() {
         echo "Failed"
     fi
 }
+# Prints the member disks of an md array, one /dev name per line. A member can be
+# a partition (sda1); it is printed as its whole disk (sda), each disk once.
+#
+# $1 is the array, /dev/md0. SYSFS_ROOT (default /sys) lets a test supply its
+# own sysfs tree.
+mdMembers() {
+    local s p
+    for s in "${SYSFS_ROOT:-/sys}"/block/"${1##*/}"/slaves/*; do
+        [[ -e $s ]] || continue
+        s="${s##*/}"
+        p=$(lsblk -dno PKNAME "/dev/$s" 2>/dev/null | head -1)
+        echo "/dev/${p:-$s}"
+    done | awk '!seen[$0]++'
+}
 # Prints the md devices that hold the disk passed, one per line.
 # A disk held by an md device is an array member, not an imaging target.
 mdHolders() {
@@ -1735,6 +1749,68 @@ raidModeHint() {
     raidctl=$(intelRaidControllers | xargs)
     [[ -z $raidctl ]] && return
     printf '%s' "\n   The Intel storage controller ($raidctl) is in RAID mode, which can hide the disks behind it.\n   Set the BIOS storage mode (on Dell: SATA Operation) to AHCI, then boot again."
+}
+# Matches each Host Primary Disk spec ($fdrive, comma separated) against a pool
+# of disks. A spec matches a device by its path, size, WWN, serial or UUID. The
+# first device that matches a spec wins and leaves the pool, so no disk is named
+# twice (fogproject #743). A spec that matches nothing is warned about.
+#
+# Sets $matchedDisks (the matches, in spec order, one line of words) and
+# $unmatchedDisks (the rest of the pool, one disk per line). Returns 1 when no
+# spec matched anything. The caller raises the error: getHardDisk() and
+# getAllHardDisks() each do, with the same text.
+#
+# $1 is the pool, one disk per line. It also reads $fdrive (the specs) and
+# $isdebug.
+matchDiskSpecs() {
+    local devs="$1" spec dev found_match=0 matched
+    local spec_resolved spec_normalized size uuid serial wwn kv serial_raw wwn_raw
+    matchedDisks=""
+    unmatchedDisks=""
+    for spec in ${fdrive//,/ }; do
+        spec_resolved=$(resolve_path "$spec")
+        spec_normalized=$(normalize "$spec")
+        matched=0
+
+        for dev in $devs; do
+            size=$(blockdev --getsize64 "$dev" | normalize)
+            uuid=$(blkid -s UUID -o value "$dev" 2>/dev/null | normalize)
+            # Grab SERIAL and WWN safely (handles blanks and spacing)
+            kv="$(lsblk -pdPno SERIAL,WWN "$dev" 2>/dev/null)" || kv=""
+            serial_raw="$(sed -n 's/.*SERIAL="\([^"]*\)".*/\1/p' <<<"$kv")"
+            wwn_raw="$(sed -n 's/.*WWN="\([^"]*\)".*/\1/p' <<<"$kv")"
+
+            serial="$(normalize "$serial_raw")"
+            wwn="$(normalize "$wwn_raw")"
+
+            [[ -n $isdebug ]] && {
+                echo "Comparing spec='$spec' (resolved: '$spec_resolved') with dev=$dev"
+                echo "  size=$size serial=$serial wwn=$wwn uuid=$uuid"
+            }
+            if [[ "x$spec_resolved" == "x$dev" || \
+                  "x$spec_normalized" == "x$size" || \
+                  "x$spec_normalized" == "x$wwn" || \
+                  "x$spec_normalized" == "x$serial" || \
+                  "x$spec_normalized" == "x$uuid" ]]; then
+                [[ -n $isdebug ]] && echo "Matched spec '$spec' to device '$dev' (size=$size, serial=$serial, wwn=$wwn, uuid=$uuid)"
+                matched=1
+                found_match=1
+                matchedDisks="$matchedDisks $dev"
+                # Remove the matched dev from the pool. $devs is one
+                # device per LINE, so match whole lines -- a space-padded
+                # sed never matched, the device stayed in the pool, and
+                # the "add unmatched devices" step appended it a
+                # second time (fogproject #743: /dev/sda captured twice).
+                devs="$(grep -vx -- "$dev" <<<"$devs")"
+                break
+            fi
+        done
+
+        [[ $matched -eq 0 ]] && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
+    done
+    unmatchedDisks="$devs"
+    matchedDisks=$(echo "$matchedDisks" | xargs)
+    [[ $found_match -eq 1 ]]
 }
 # Gets the hard drive on the host
 # Note: This function makes a best guess
@@ -1798,55 +1874,8 @@ getHardDisk() {
     [[ -z $autodevs ]] && autodevs="$devs"
 
     if [[ -n $fdrive ]]; then
-        local found_match=0
-        for spec in ${fdrive//,/ }; do
-            local spec_resolved spec_norm spec_normalized matched
-            spec_resolved=$(resolve_path "$spec")
-            spec_normalized=$(normalize "$spec")
-            matched=0
-
-            for dev in $devs; do
-                local size uuid serial wwn
-                size=$(blockdev --getsize64 "$dev" | normalize)
-                uuid=$(blkid -s UUID -o value "$dev" 2>/dev/null | normalize)
-                # Grab SERIAL and WWN safely (handles blanks and spacing)
-                local kv serial_raw wwn_raw
-                kv="$(lsblk -pdPno SERIAL,WWN "$dev" 2>/dev/null)" || kv=""
-                serial_raw="$(sed -n 's/.*SERIAL="\([^"]*\)".*/\1/p' <<<"$kv")"
-                wwn_raw="$(sed -n 's/.*WWN="\([^"]*\)".*/\1/p' <<<"$kv")"
-
-                serial="$(normalize "$serial_raw")"
-                wwn="$(normalize "$wwn_raw")"
-
-                [[ -n $isdebug ]] && {
-                    echo "Comparing spec='$spec' (resolved: '$spec_resolved') with dev=$dev"
-                    echo "  size=$size serial=$serial wwn=$wwn uuid=$uuid"
-                }
-                if [[ "x$spec_resolved" == "x$dev" || \
-                      "x$spec_normalized" == "x$size" || \
-                      "x$spec_normalized" == "x$wwn" || \
-                      "x$spec_normalized" == "x$serial" || \
-                      "x$spec_normalized" == "x$uuid" ]]; then
-                    [[ -n $isdebug ]] && echo "Matched spec '$spec' to device '$dev' (size=$size, serial=$serial, wwn=$wwn, uuid=$uuid)"
-                    matched=1
-                    found_match=1
-                    disks="$disks $dev"
-                    # Remove the matched dev from the pool. $devs is one
-                    # device per LINE, so match whole lines -- a space-padded
-                    # sed never matched, the device stayed in the pool, and
-                    # the "add unmatched devices" step below appended it a
-                    # second time (fogproject #743: /dev/sda captured twice).
-                    devs="$(grep -vx -- "$dev" <<<"$devs")"
-                    break
-                fi
-            done
-
-            [[ $matched -eq 0 ]] && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
-        done
-
-        [[ $found_match -eq 0 ]] && handleError "Fatal: No valid drives found for 'Host Primary Disk'='$fdrive'.$(raidModeHint)"
-
-        disks=$(echo "$disks $devs" | xargs)   # add unmatched devices for completeness
+        matchDiskSpecs "$devs" || handleError "Fatal: No valid drives found for 'Host Primary Disk'='$fdrive'.$(raidModeHint)"
+        disks=$(echo "$matchedDisks $unmatchedDisks" | xargs)   # add unmatched devices for completeness
 
     elif [[ "x$imgType" == "xmpa" ]]; then
         # Multi-disk image: keep enumeration order
@@ -1933,24 +1962,72 @@ getHardDisk() {
     hd=$(awk '{print $1}' <<< "$disks")
 }
 
-# Sets $disks to every disk on the host, and $hd to the first one. This is the
-# candidate pool that getHardDisk() builds before it narrows to one disk: the
-# same lsblk majors and 0B filter, internal disks first and USB or removable
-# ones after. It does not apply Host Primary Disk, largesize, smallsize or the
-# single-disk choice, and it never raises an error.
+# Sets $disks to the disks a whole-host task works on, and $hd to the first one:
+# the disks Host Primary Disk (fdrive) names, else every disk the pool holds.
+# $1 is "logical" for the logical pool, and nothing for the physical one.
 #
-# It differs from getHardDisk() on md arrays, on purpose. Imaging wants one
-# target, so getHardDisk() skips a member disk and picks the array device.
-# Diagnostics wants every physical disk, because SMART lives on the members and
-# an md device always reads unknown. So the members stay in and the /dev/md*
-# devices are left out. The Disk Diagnostics task uses it. Keep the rest of the
-# pool rules in step with getHardDisk().
+# With fdrive set, the named disks are matched against every disk lsblk lists
+# (0B disks left out), md members and /dev/md* arrays included, with the matcher
+# getHardDisk() uses (matchDiskSpecs). So fdrive overrides the pool rules below,
+# with one exception: the physical pool replaces a named /dev/mdN with its member
+# disks. No match raises the error getHardDisk() raises.
+#
+# Without fdrive it builds the candidate pool that getHardDisk() builds before it
+# narrows to one disk: the same lsblk majors and 0B filter, internal disks first
+# and USB or removable ones after. It does not apply largesize, smallsize or the
+# single-disk choice. Without fdrive it never raises an error.
+#
+# Two pools, because the tasks need different things on a host with md software
+# RAID:
+#   physical  members in, /dev/md* out. SMART lives on the member disks, and an
+#             md device always reads unknown. The Disk Diagnostics task and
+#             fog.surfacetest (a surface scan of each physical disk) use it.
+#   logical   /dev/md* arrays in and first, the member disks of a running array
+#             out. fog.testdisk and fog.photorec use it, because they read the
+#             partitions (getPartitions), and those are on the array.
+# The logical pool differs from getHardDisk() on purpose, for a member whose
+# array is not running. getHardDisk() then falls back to the members only when no
+# other internal disk exists. This pool keeps every such member in, because a
+# check task should check all the disks it can. The rest of the pool rules stay
+# in step with getHardDisk().
 getAllHardDisks() {
+    if [[ -n ${fdrive:-} ]]; then
+        local pool d m named=""
+        pool=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ { print $1 }')
+        matchDiskSpecs "$pool" || handleError "Fatal: No valid drives found for 'Host Primary Disk'='$fdrive'.$(raidModeHint)"
+        for d in $matchedDisks; do
+            if [[ $d == /dev/md* && ${1:-} != logical ]]; then
+                named="$named $(mdMembers "$d" | xargs)"
+            else
+                named="$named $d"
+            fi
+        done
+        # Each disk once, in the order named.
+        disks=""
+        for m in $named; do
+            [[ " $disks " == *" $m "* ]] || disks="$disks $m"
+        done
+        disks=$(echo "$disks" | xargs)
+        hd="${disks%% *}"
+        return 0
+    fi
     hd=""
     disks=""
-    local devs d kv internal="" removable=""
-    devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ && $1 !~ /^\/dev\/md/ { print $1 }')
+    local devs d kv h internal="" removable="" arrays="" running
+    devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ { print $1 }')
     for d in $devs; do
+        if [[ $d == /dev/md* ]]; then
+            [[ ${1:-} == logical ]] && arrays="$arrays$d"$'\n'
+            continue
+        fi
+        if [[ ${1:-} == logical ]]; then
+            # Out when a holder of this disk is a running array in the pool.
+            running=""
+            for h in $(mdHolders "$d"); do
+                grep -qx "/dev/$h" <<< "$devs" && running=1
+            done
+            [[ -n $running ]] && continue
+        fi
         kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
         if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
             removable="$removable$d"$'\n'
@@ -1958,7 +2035,7 @@ getAllHardDisks() {
             internal="$internal$d"$'\n'
         fi
     done
-    disks=$(printf '%s%s' "$internal" "$removable" | xargs)
+    disks=$(printf '%s%s%s' "$arrays" "$internal" "$removable" | xargs)
     hd="${disks%% *}"
 }
 # Runs a command under coreutils timeout, so a disk that hangs smartctl or nvme

@@ -113,9 +113,18 @@ tests/checks/disk-diagnostics.sh
                               # source=deploy record per disk before a block
                               # stops, fog.diskdiag posts source=diagnostics for
                               # every disk with a self-test of passed, failed,
-                              # timeout or unsupported, a failed POST never stops
-                              # either flow, bin/fog has the diskdiag arm, and
-                              # the task holds no writing command
+                              # aborted, timeout or unsupported, a failed POST
+                              # never stops either flow, bin/fog has the diskdiag
+                              # arm, and the task holds no writing command.
+                              # getAllHardDisks() is covered too: the physical
+                              # pool (md members in, arrays out) and the logical
+                              # pool (arrays in, members of a running array out,
+                              # members of a stopped array kept), Host Primary
+                              # Disk naming one disk, a member, or two disks in
+                              # its order, an array expanded to its members in the
+                              # physical pool, no match as an error, and each
+                              # caller pinned to its pool (testdisk and photorec
+                              # logical; surfacetest and diskdiag physical)
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
