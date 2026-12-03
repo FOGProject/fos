@@ -1,0 +1,10 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 5], "exit_status": 0},
+  "nvme_self_test_log": {
+    "nsid": -1,
+    "current_self_test_operation": {"value": 1, "string": "Short self-test in progress"},
+    "current_self_test_completion_percent": 40,
+    "table": []
+  }
+}

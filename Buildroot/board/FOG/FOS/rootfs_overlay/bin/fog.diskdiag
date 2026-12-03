@@ -1,0 +1,78 @@
+#!/bin/bash
+#
+# Disk Diagnostics task (fogproject#2354): reads the SMART health of every disk,
+# runs a short SMART self-test where the disk supports one, shows a summary and
+# reports each disk to the server so it stays on the host's record. It never
+# writes to a disk: it only asks smartctl and nvme to report and to run the
+# disk's own short self-test. It runs whatever $diskcheck says, and a failing
+# disk is a result, not an error: the task completes.
+. /usr/share/fog/lib/funcs.sh
+clearScreen
+displayBanner
+dots "Locating disks"
+disks=""
+disk=""
+hd=""
+# getHardDisk() narrows to one disk, and it ignores its arguments. This task
+# checks every disk.
+getAllHardDisks
+if [[ -z $disks ]]; then
+    echo "Failed"
+    debugPause
+    handleError "No hard disks found! ($0)\n   Args Passed: $*"
+fi
+echo "Done"
+debugPause
+
+dots "Attempting to checkin"
+res=""
+count=0
+sysuuid=$(dmidecode -s system-uuid)
+sysuuid=${sysuuid,,}
+while [[ $res != "##@GO" ]]; do
+    callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
+    res="$serverBody"
+    if [[ $count -ge 10 ]]; then
+        echo "Failed"
+        debugPause
+        handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
+    fi
+    let count+=1
+    usleep 5000000
+done
+echo "Done"
+debugPause
+
+summary=""
+for disk in $disks; do
+    echo
+    echo " * Disk $disk"
+    verdict=$(diskHealthVerdict "$disk")
+    diskHealthDetail "$disk"
+    dots "   Running a short self-test"
+    selftest=$(diskSelfTest "$disk" "$dh_protocol")
+    echo "$selftest"
+    # One record per disk, sent as soon as the disk is done.
+    reportDiskHealth "$disk" diagnostics "$verdict" "$selftest"
+    line=$(printf '   %-14s %-8s selftest: %-11s %s %s' "$disk" "$verdict" "$selftest" "${dh_model:-unknown model}" "${dh_serial:+(${dh_serial})}")
+    detail=""
+    [[ -n $dh_tempc ]] && detail+=" temp ${dh_tempc}C;"
+    [[ -n $dh_wearpct ]] && detail+=" worn ${dh_wearpct}%;"
+    [[ -n $dh_poweronhours ]] && detail+=" ${dh_poweronhours} h on;"
+    [[ -n $dh_reallocated ]] && detail+=" reallocated ${dh_reallocated};"
+    [[ -n $dh_pending ]] && detail+=" pending ${dh_pending};"
+    [[ -n $dh_mediaerrors ]] && detail+=" media errors ${dh_mediaerrors};"
+    summary+="$line"$'\n'
+    [[ -n $detail ]] && summary+="     ${detail# }"$'\n'
+    debugPause
+done
+
+echo
+echo "   +-----------------------------------------+"
+echo "   |            Disk Diagnostics             |"
+echo "   +-----------------------------------------+"
+printf '%s' "$summary"
+echo
+echo " * Press [Enter] key to continue"
+read -t 300 -p ""
+. /bin/fog.nonimgcomplete

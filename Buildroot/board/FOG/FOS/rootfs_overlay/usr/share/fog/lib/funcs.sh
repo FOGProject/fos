@@ -1933,19 +1933,60 @@ getHardDisk() {
     hd=$(awk '{print $1}' <<< "$disks")
 }
 
-# Runs a read-only SMART health check on the disks passed, before a deploy
-# writes anything (fogproject#2354).
+# Sets $disks to every disk on the host, and $hd to the first one. This is the
+# candidate pool that getHardDisk() builds before it narrows to one disk: the
+# same lsblk majors and 0B filter, internal disks first and USB or removable
+# ones after. It does not apply Host Primary Disk, largesize, smallsize or the
+# single-disk choice, and it never raises an error.
 #
-# The server sends diskcheck=warn or diskcheck=block on the kernel command line
-# (FOG_DISK_HEALTH_CHECK). S40network exports every key=value pair, so nothing
-# else reads it. Any other value, or none, is off: smartctl is not called.
+# It differs from getHardDisk() on md arrays, on purpose. Imaging wants one
+# target, so getHardDisk() skips a member disk and picks the array device.
+# Diagnostics wants every physical disk, because SMART lives on the members and
+# an md device always reads unknown. So the members stay in and the /dev/md*
+# devices are left out. The Disk Diagnostics task uses it. Keep the rest of the
+# pool rules in step with getHardDisk().
+getAllHardDisks() {
+    hd=""
+    disks=""
+    local devs d kv internal="" removable=""
+    devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ && $1 !~ /^\/dev\/md/ { print $1 }')
+    for d in $devs; do
+        kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
+        if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
+            removable="$removable$d"$'\n'
+        else
+            internal="$internal$d"$'\n'
+        fi
+    done
+    disks=$(printf '%s%s' "$internal" "$removable" | xargs)
+    hd="${disks%% *}"
+}
+# Runs a command under coreutils timeout, so a disk that hangs smartctl or nvme
+# cannot hang the caller. It sends TERM at the limit and KILL 2 seconds later,
+# and the status is then 124 or 137. Without timeout the command runs unbounded.
+#
+# $1 is the limit in seconds, the rest is the command
+diskTimeout() {
+    local secs="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout -k 2 "$secs" "$@"
+    else
+        "$@"
+    fi
+}
+# The SMART verdict for one disk (fogproject#2354). It prints one word: passed,
+# hot (NVMe, only the temperature bit set), failing or unknown. diskHealthCheck()
+# and the Disk Diagnostics task both call it, so the two cannot disagree. Each
+# call to smartctl or nvme is limited to 15 seconds; a call that hits the limit
+# is unknown.
 #
 # SATA and SAS disks use smartctl. Its exit status is a bitmask. Bit 3 (8) is
 # "disk failing" and bit 4 (16) is "a prefail attribute is at or below its
 # threshold". Both mean the disk fails now. Bits 0-2 mean smartctl could not ask
 # (no SMART, cannot open the device, command failed), which is common behind
-# Intel RST/VMD or a RAID controller. That is "Unknown": it never blocks and is
-# not reported. Bits 5-7 are history, not a current failure, so they are ignored.
+# Intel RST/VMD or a RAID controller. That is "Unknown": it never blocks and
+# raises no warning. Bits 5-7 are history, not a current failure, so they are ignored.
 #
 # NVMe disks do not use smartctl. It sets "disk failing" on any nonzero Critical
 # Warning byte, and that includes bit 1, the temperature warning. A hot but
@@ -1955,39 +1996,277 @@ getHardDisk() {
 # read-only. Bit 1 is ignored: it clears when the drive cools and says nothing
 # about the media. Any other bit fails the disk. No value is "Unknown".
 #
+# $1 is the disk
+diskHealthVerdict() {
+    local disk="$1" rc cw
+    if [[ $disk == /dev/nvme* ]]; then
+        cw=$(diskTimeout 15 nvme smart-log "$disk" -o json 2>/dev/null | jq -r '.critical_warning | if type == "object" then .value else . end // empty' 2>/dev/null)
+        if [[ ! $cw =~ ^[0-9]+$ ]]; then
+            echo "unknown"
+        elif ((cw & ~2)); then
+            echo "failing"
+        elif ((cw & 2)); then
+            echo "hot"
+        else
+            echo "passed"
+        fi
+        return 0
+    fi
+    diskTimeout 15 smartctl -H "$disk" >/dev/null 2>&1
+    rc=$?
+    # The limit was hit. 124 and 137 would read as failing bits below.
+    if ((rc == 124 || rc == 137)); then
+        echo "unknown"
+    elif ((rc & 24)); then
+        echo "failing"
+    elif ((rc & 7)); then
+        echo "unknown"
+    else
+        echo "passed"
+    fi
+    return 0
+}
+# Percent-encodes $1 for a form body, byte by byte (jq's @uri works on UTF-8).
+urlEncode() {
+    jq -rn --arg v "$1" '$v | @uri' 2>/dev/null
+}
+# Reads the detail fields of one disk from `smartctl -j -a` (fogproject#2354)
+# and sets them in globals, because a caller needs all of them and a subshell
+# would lose them. Everything is empty when smartctl cannot read the disk or the
+# disk does not have the field. Values are plain: control characters are removed.
+#
+#   dh_disk dh_model dh_serial dh_firmware dh_wwn dh_protocol dh_sizebytes
+#   dh_tempc dh_wearpct dh_mediaerrors dh_reallocated dh_pending dh_poweronhours
+#
+# The key names are the ones smartctl 7.x writes (ataprint.cpp, nvmeprint.cpp,
+# scsiprint.cpp, smartctl.cpp in smartmontools). Wear is the NVMe
+# percentage_used, or for ATA the "Percentage Used Endurance Indicator" of the
+# device statistics log. An ATA vendor attribute (231, 233) is not read: its
+# meaning is not the same on every drive.
+#
+# $1 is the disk
+diskHealthDetail() {
+    local disk="$1" json rc devstat="" naa oui wid
+    local -a f=()
+    dh_disk="$disk"
+    dh_model="" dh_serial="" dh_firmware="" dh_wwn="" dh_protocol="" dh_sizebytes=""
+    dh_tempc="" dh_wearpct="" dh_mediaerrors="" dh_reallocated="" dh_pending="" dh_poweronhours=""
+    # Bounded: a disk that hangs smartctl must not hang a deploy. Each call is
+    # limited to 15 seconds (diskTimeout).
+    json=$(diskTimeout 15 smartctl -j -a "$disk" 2>/dev/null)
+    rc=$?
+    # 124 and 137: timeout gave up on smartctl, so whatever it printed is partial.
+    ((rc == 124 || rc == 137)) && return 0
+    # Bits 0 and 1: the command line was bad or the device could not be opened.
+    ((rc & 3)) && return 0
+    mapfile -t f < <(jq -r '
+        def clean: if type == "string" then (explode | map(select(. >= 32 and . != 127)) | implode) else "" end;
+        def num: if type == "number" and . >= 0 then (tostring | if (explode | all(. >= 48 and . <= 57)) then . else "" end) else "" end;
+        def attr($id): ((.ata_smart_attributes.table // []) | map(select(.id == $id)) | first | .raw.value) | num;
+        (.model_name | clean),
+        (.serial_number | clean),
+        (.firmware_version | clean),
+        (.wwn.naa | num), (.wwn.oui | num), (.wwn.id | num),
+        (.device.protocol | if . == "ATA" or . == "NVMe" or . == "SCSI" then . else "" end),
+        ([.user_capacity.bytes, .nvme_total_capacity, .nvme_namespaces[0].size.bytes]
+            | map(select(type == "number" and . > 0)) | first | num),
+        (.temperature.current | num),
+        (.power_on_time.hours | num),
+        (.nvme_smart_health_information_log.percentage_used | num),
+        (.nvme_smart_health_information_log.media_errors | num),
+        attr(5),
+        attr(197)' <<< "$json" 2>/dev/null)
+    # The jq program above prints one value per line, in this order:
+    #   f[0] model, f[1] serial, f[2] firmware, f[3] wwn naa, f[4] wwn oui,
+    #   f[5] wwn id, f[6] protocol, f[7] size in bytes, f[8] temperature,
+    #   f[9] power-on hours, f[10] NVMe percentage used, f[11] NVMe media errors,
+    #   f[12] ATA attribute 5 raw, f[13] ATA attribute 197 raw.
+    # An empty line is an empty field, so the indexes never shift.
+    dh_model="${f[0]}" dh_serial="${f[1]}" dh_firmware="${f[2]}"
+    naa="${f[3]}" oui="${f[4]}" wid="${f[5]}"
+    if [[ -n $naa && -n $oui && -n $wid ]]; then
+        dh_wwn=$(printf '%x.%06x.%09x' "$naa" "$oui" "$wid" 2>/dev/null)
+    fi
+    dh_protocol="${f[6]}" dh_sizebytes="${f[7]}" dh_tempc="${f[8]}" dh_poweronhours="${f[9]}"
+    dh_wearpct="${f[10]}" dh_mediaerrors="${f[11]}" dh_reallocated="${f[12]}" dh_pending="${f[13]}"
+    if [[ $dh_protocol == ATA && -z $dh_wearpct ]]; then
+        devstat=$(diskTimeout 15 smartctl -j -l devstat "$disk" 2>/dev/null)
+        dh_wearpct=$(jq -r '
+            [.ata_device_statistics.pages[]?.table[]?
+                | select(.name == "Percentage Used Endurance Indicator" and (.flags.valid // true) != false)
+                | .value] | first
+            | if type == "number" and . >= 0 then tostring else "" end' <<< "$devstat" 2>/dev/null)
+    fi
+    return 0
+}
+# Runs a short SMART self-test on one disk and prints one word: passed, failed,
+# aborted, unsupported or timeout. It reads only: smartctl -t short writes
+# nothing to the disk's data. Only ATA and NVMe are driven (the protocol that
+# diskHealthDetail found); anything else is unsupported, because its self-test
+# log has another shape.
+#
+# The wait is bounded. DISKDIAG_SELFTEST_CAP seconds (600) in steps of
+# DISKDIAG_POLL_SECS (10), and every smartctl call is limited to 30 seconds.
+#
+# An NVMe disk is asked first whether it has the self-test command
+# (nvme_optional_admin_commands.self_test, nvmeprint.cpp:281, the OACS bit 4). If
+# not, the answer is unsupported and no test starts. An NVMe result counts only
+# when it is new: the log keeps old results, so a log that is the same as before
+# the start, with no "running" seen, is no result. The whole log is compared, not
+# its newest entry: a test that passes twice in the same hour writes an entry
+# identical to the last one, but the log still gains a line, or rotates one once
+# it holds its 20 entries. Only a log of 20 identical entries cannot show a new
+# one; that needs 20 short tests in one power-on hour. Three polls in a
+# row with no readable result also end as unsupported, not as a ten minute wait.
+#
+# The result codes are from smartmontools, nvmeprint.cpp:711-720 (NVMe,
+# self_test_result.value: 0 passed, 5-7 failed, 1-4 and 8-9 aborted) and
+# ataprint.cpp:962-989 (ATA, high nibble of ata_smart_data.self_test.status.value:
+# 0 passed, 1-3 aborted, 4-8 failed, 15 in progress). smartctl itself gives
+# 1-3 no pass or fail (ataprint.cpp:984); 3 is "a fatal or unknown error", which
+# does not say the disk is bad. A code outside those is aborted.
+#
+# $1 is the disk. $2 is its protocol, from diskHealthDetail
+diskSelfTest() {
+    local disk="$1" proto="$2"
+    local cap="${DISKDIAG_SELFTEST_CAP:-600}" step="${DISKDIAG_POLL_SECS:-10}"
+    local polls i sup before="null" seen=0 none=0
+    local -a r=()
+    [[ $proto == ATA || $proto == NVMe ]] || { echo "unsupported"; return 0; }
+    [[ $step =~ ^[1-9][0-9]*$ ]] || step=10
+    [[ $cap =~ ^[0-9]+$ ]] || cap=600
+    if [[ $proto == NVMe ]]; then
+        sup=$(diskTimeout 30 smartctl -j -c "$disk" 2>/dev/null | jq -r '.nvme_optional_admin_commands.self_test // false' 2>/dev/null)
+        [[ $sup == true ]] || { echo "unsupported"; return 0; }
+        before=$(diskTimeout 30 smartctl -j -l selftest "$disk" 2>/dev/null | jq -c '.nvme_self_test_log.table // null' 2>/dev/null)
+        [[ -n $before ]] || before="null"
+    fi
+    diskTimeout 30 smartctl -t short "$disk" >/dev/null 2>&1
+    # Bits 0-2: the command was refused or could not be sent. 124 is the limit.
+    (($? & 7)) && { echo "unsupported"; return 0; }
+    polls=$((cap / step))
+    for ((i = 0; i < polls; i++)); do
+        usleep $((step * 1000000))
+        # Line 1 is the state, line 2 the whole NVMe log (null for ATA).
+        mapfile -t r < <(diskTimeout 30 smartctl -j -c -l selftest "$disk" 2>/dev/null | jq -r '
+            if (.nvme_self_test_log | type) == "object" then
+                .nvme_self_test_log as $l | ($l.table[0] // null) as $e
+                | ((if ($l.current_self_test_operation.value // 0) != 0 then "running"
+                    elif ($e.self_test_result.value | type) == "number" then
+                        ($e.self_test_result.value as $v
+                         | if $v == 0 then "passed"
+                           elif $v == 5 or $v == 6 or $v == 7 then "failed"
+                           else "aborted" end)
+                    else "none" end), ($l.table // null | tojson))
+            elif (.ata_smart_data.self_test.status | type) == "object" then
+                .ata_smart_data.self_test.status as $s
+                | ((if ($s.remaining_percent | type) == "number" then "running"
+                    elif ($s.value | type) == "number" then
+                        (($s.value / 16 | floor) as $h
+                         | if $h == 0 then "passed"
+                           elif $h == 15 then "running"
+                           elif $h >= 4 and $h <= 8 then "failed"
+                           else "aborted" end)
+                    else "none" end), "null")
+            else ("none", "null") end' 2>/dev/null)
+        case ${r[0]} in
+            running) seen=1 none=0 ;;
+            passed|failed|aborted)
+                # An NVMe entry that is the old one is not this test's result.
+                if [[ $proto == NVMe && $seen -eq 0 && ${r[1]} == "$before" ]]; then
+                    let none+=1
+                else
+                    echo "${r[0]}"
+                    return 0
+                fi
+                ;;
+            *) let none+=1 ;;
+        esac
+        ((none >= 3)) && { echo "unsupported"; return 0; }
+    done
+    echo "timeout"
+    return 0
+}
+# Sends one disk's record to service/diskhealth.php (fogproject#2354), one POST
+# per disk. The detail comes from the dh_* globals when diskHealthDetail ran for
+# this same disk, and is empty otherwise. This never stops the caller.
+#
+# The deploy source tries once, and the POST has --max-time 5 (the same limit as
+# reportToServer): a deploy must not wait for a report. Worst case on the deploy
+# path, per disk: 17 s for the verdict (15 s limit plus 2 s to kill), 17 s for
+# smartctl -j -a, 17 s more for the ATA statistics log, and 5 s for the POST, so
+# 56 s for an ATA disk and 39 s for an NVMe disk. Normally it is under 2 s.
+# The diagnostics source has no one waiting on it: --max-time 10 on each POST,
+# and up to three tries, 2 s apart. A 404 (a server older than the endpoint)
+# is never retried. A one-line note says what failed.
+#
+# $1 is the disk, $2 the source (deploy or diagnostics), $3 the verdict
+# (passed, hot, failing, unknown), $4 the self-test result, when there is one
+reportDiskHealth() {
+    local disk="$1" source="$2" verdict="$3" selftest="${4-}"
+    local have_detail="" body="" tries=0 maxtries=3 maxtime=10 raw="" status="" reply="" why=""
+    [[ -z $web ]] && return 0
+    [[ $source == deploy ]] && { maxtries=1; maxtime=5; }
+    [[ ${dh_disk-} == "$disk" ]] && have_detail=1
+    body="mac=$(urlEncode "$mac")"
+    [[ -n ${fogtoken-} ]] && body+="&fogtoken=$(urlEncode "$fogtoken")"
+    body+="&disk=$(urlEncode "$disk")&source=$(urlEncode "$source")&result=$(urlEncode "$verdict")"
+    body+="&model=$(urlEncode "${have_detail:+$dh_model}")&serial=$(urlEncode "${have_detail:+$dh_serial}")"
+    body+="&firmware=$(urlEncode "${have_detail:+$dh_firmware}")&wwn=$(urlEncode "${have_detail:+$dh_wwn}")"
+    body+="&protocol=$(urlEncode "${have_detail:+$dh_protocol}")&sizebytes=${have_detail:+$dh_sizebytes}"
+    body+="&tempc=${have_detail:+$dh_tempc}&wearpct=${have_detail:+$dh_wearpct}&mediaerrors=${have_detail:+$dh_mediaerrors}"
+    body+="&reallocated=${have_detail:+$dh_reallocated}&pending=${have_detail:+$dh_pending}&poweronhours=${have_detail:+$dh_poweronhours}"
+    body+="&selftest=$(urlEncode "$selftest")"
+    while ((tries < maxtries)); do
+        # Not callServer: it sets no time limit on the request.
+        raw=$(fog.curl -Ls --max-time "$maxtime" -w $'\n%{http_code}' --data "$body" "${web}service/diskhealth.php" 2>/dev/null)
+        status="${raw##*$'\n'}"
+        reply="${raw%$'\n'*}"
+        while [[ $reply == *$'\n' ]]; do reply="${reply%$'\n'}"; done
+        [[ $reply == "##" ]] && return 0
+        why="HTTP ${status:-000}, reply \"${reply:0:60}\""
+        # A 404 will not change in two seconds. The server is older than the endpoint.
+        [[ $status == 404 ]] && break
+        let tries+=1
+        ((tries < maxtries)) && usleep 2000000
+    done
+    echo " * Could not send the disk health record for $disk: $why"
+    return 0
+}
+
+# Checks the SMART health of the disks passed before a deploy writes anything
+# (fogproject#2354). The rules for one disk are on diskHealthVerdict().
+#
+# The server sends diskcheck=warn or diskcheck=block on the kernel command line
+# (FOG_DISK_HEALTH_CHECK). S40network exports every key=value pair, so nothing
+# else reads it. Any other value, or none, is off: no tool is called and nothing
+# is sent.
+#
+# For every disk it also sends a source=deploy record to service/diskhealth.php,
+# Unknown and passed disks included, with the disk's detail (diskHealthDetail).
+# The record goes out before handleError or handleWarning, so a disk that blocks
+# the deploy still has its record. A failed report never changes the outcome.
+# Failing disks then warn (diskcheck=warn) or stop the deploy (diskcheck=block).
+#
 # $@ is one or more disks
 diskHealthCheck() {
     case ${diskcheck:-} in
         warn|block) ;;
         *) return 0 ;;
     esac
-    local disk rc cw failing=""
+    local disk verdict failing=""
     for disk in "$@"; do
         dots "Checking disk health ($disk)"
-        if [[ $disk == /dev/nvme* ]]; then
-            cw=$(nvme smart-log "$disk" -o json 2>/dev/null | jq -r '.critical_warning | if type == "object" then .value else . end // empty' 2>/dev/null)
-            if [[ ! $cw =~ ^[0-9]+$ ]]; then
-                echo "Unknown"
-            elif ((cw & ~2)); then
-                echo "Failing"
-                failing="$failing $disk"
-            elif ((cw & 2)); then
-                echo "Passed (hot)"
-            else
-                echo "Passed"
-            fi
-            continue
-        fi
-        smartctl -H "$disk" >/dev/null 2>&1
-        rc=$?
-        if ((rc & 24)); then
-            echo "Failing"
-            failing="$failing $disk"
-        elif ((rc & 7)); then
-            echo "Unknown"
-        else
-            echo "Passed"
-        fi
+        verdict=$(diskHealthVerdict "$disk")
+        case $verdict in
+            failing) echo "Failing"; failing="$failing $disk" ;;
+            hot) echo "Passed (hot)" ;;
+            passed) echo "Passed" ;;
+            *) echo "Unknown" ;;
+        esac
+        # Reported before handleError below, so a blocked disk still has its record.
+        diskHealthDetail "$disk"
+        reportDiskHealth "$disk" deploy "$verdict"
     done
     [[ -z $failing ]] && return 0
     if [[ $diskcheck == block ]]; then

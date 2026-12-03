@@ -99,6 +99,18 @@ tests/checks/disk-health.sh   # the pre-deploy SMART check diskHealthCheck()
                               # continues, block stops, only the failing disk is
                               # named, and fog.download calls it after
                               # findHDDInfo and before preparePartitions
+tests/checks/disk-diagnostics.sh
+                              # the disk health record and the Disk Diagnostics
+                              # task (fogproject#2354): diskHealthVerdict() is
+                              # the one verdict, diskHealthDetail() maps smartctl
+                              # -j JSON (ATA and NVMe fixtures) and is empty for
+                              # an unreadable disk, the deploy path posts one
+                              # source=deploy record per disk before a block
+                              # stops, fog.diskdiag posts source=diagnostics for
+                              # every disk with a self-test of passed, failed,
+                              # timeout or unsupported, a failed POST never stops
+                              # either flow, bin/fog has the diskdiag arm, and
+                              # the task holds no writing command
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first

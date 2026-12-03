@@ -1,0 +1,24 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 5], "exit_status": 0},
+  "ata_device_statistics": {
+    "pages": [
+      {
+        "number": 1,
+        "name": "General Statistics",
+        "revision": 1,
+        "table": [
+          {"offset": 8, "name": "Lifetime Power-On Resets", "size": 4, "value": 310, "flags": {"value": 192, "string": "V---", "valid": true}}
+        ]
+      },
+      {
+        "number": 7,
+        "name": "Solid State Device Statistics",
+        "revision": 1,
+        "table": [
+          {"offset": 8, "name": "Percentage Used Endurance Indicator", "size": 1, "value": 9, "flags": {"value": 192, "string": "N---", "valid": true}}
+        ]
+      }
+    ]
+  }
+}

@@ -109,7 +109,10 @@ run_check() {
     )" 2>&1
 }
 
-calls() { [[ -f $SANDBOX/smartctl.calls ]] && grep -c . "$SANDBOX/smartctl.calls" || echo 0; }
+# Counts `smartctl -H` calls only, the health verdict. The detail record the
+# deploy path sends also runs `smartctl -j -a` / `-j -l devstat`; those do not
+# decide pass or fail, so they are not counted here.
+calls() { local n; n=$(grep -c -- '^-H ' "$SANDBOX/smartctl.calls" 2>/dev/null); echo "${n:-0}"; }
 report_type() { grep -Fx -e 'type=error' -e 'type=warning' "$SANDBOX/curl.argv" 2>/dev/null; }
 
 # 1. Off: unset, empty-equivalent and unknown values never call smartctl.
@@ -193,9 +196,9 @@ run_check block /dev/nvme0n1
 why=""
 [[ -n $(report_type) ]] && why="a report was sent for a healthy NVMe disk"
 [[ $OUT != *RETURNED* ]] && why="${why:+$why; }did not return"
-[[ $(calls) -ne 0 ]] && why="${why:+$why; }smartctl was called for an NVMe disk"
+[[ $(calls) -ne 0 ]] && why="${why:+$why; }smartctl -H was called for an NVMe disk"
 [[ -f $SANDBOX/nvme.calls ]] || why="${why:+$why; }nvme smart-log was not called"
-note "nvme critical_warning 0: pass, smartctl not called" "$why"
+note "nvme critical_warning 0: pass, smartctl -H not called" "$why"
 
 # 10. Temperature alone (2) is not a failure.
 FAKE_CW=2
