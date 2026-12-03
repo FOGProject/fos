@@ -4,8 +4,9 @@
 # checks (the disks Host Primary Disk names, else every disk), runs a short SMART
 # self-test where the disk supports one, shows a summary and reports each disk to
 # the server so it stays on the host's record. It never writes to a disk: it only
-# asks smartctl and nvme to report and to run the disk's own short self-test. It runs whatever $diskcheck says, and a failing
-# disk is a result, not an error: the task completes.
+# asks smartctl and nvme to report and to run the disk's own short self-test. It
+# runs whatever $diskcheck says, and a failing disk is a result, not an error:
+# the task completes.
 . /usr/share/fog/lib/funcs.sh
 clearScreen
 displayBanner
