@@ -5,7 +5,9 @@
 #
 #   tests/checks/disk-health.sh   # run all cases, exit non-zero on any failure
 #
-# The server sends diskcheck=warn or diskcheck=block. smartctl's exit status is
+# Every disk is recorded on a deploy and a capture. The server sends
+# diskcheck=warn or diskcheck=block, and only on a deploy does that make a
+# failing disk warn or stop it. smartctl's exit status is
 # a bitmask: bits 3 and 4 (8, 16) mean the disk is failing now, bits 0-2 mean
 # smartctl could not ask (common behind Intel RST/VMD or RAID) and must never
 # block a deploy.
@@ -37,6 +39,9 @@ echo verified > "$SANDBOX/fog.tls"
 cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" > "$SANDBOX/curl.argv"
+# Every call, one line each: the disk health POSTs and the error report both
+# go through here, and curl.argv keeps only the last one.
+echo "$*" >> "$SANDBOX/curl.all"
 exit 0
 EOF
 chmod +x "$STUBBIN/curl"
@@ -93,7 +98,7 @@ note() {
 run_check() {
     local dc="$1"
     shift
-    rm -f "$SANDBOX/curl.argv" "$SANDBOX/smartctl.calls" "$SANDBOX/nvme.calls"
+    rm -f "$SANDBOX/curl.argv" "$SANDBOX/curl.all" "$SANDBOX/smartctl.calls" "$SANDBOX/nvme.calls"
     OUT="$(
         set +u
         export PATH="$STUBBIN:$PATH"
@@ -104,24 +109,34 @@ run_check() {
         sysuuid="4c4c4544-0044-0000-8000-000000000000"
         isdebug=""
         if [[ -n $dc ]]; then diskcheck="$dc"; else unset diskcheck; fi
+        # RUN_TYPE is the task type: down (deploy) unless a case says up (capture).
+        type="${RUN_TYPE:-down}"
         diskHealthCheck "$@"
         echo "RETURNED"
     )" 2>&1
 }
 
-calls() { [[ -f $SANDBOX/smartctl.calls ]] && grep -c . "$SANDBOX/smartctl.calls" || echo 0; }
+# Counts `smartctl -H` calls only, the health verdict. The detail record the
+# deploy path sends also runs `smartctl -j -a` / `-j -l devstat`; those do not
+# decide pass or fail, so they are not counted here.
+calls() { local n; n=$(grep -c -- '^-H ' "$SANDBOX/smartctl.calls" 2>/dev/null); echo "${n:-0}"; }
 report_type() { grep -Fx -e 'type=error' -e 'type=warning' "$SANDBOX/curl.argv" 2>/dev/null; }
 
-# 1. Off: unset, empty-equivalent and unknown values never call smartctl.
+# posts <source> : how many disk health records with that source were sent.
+posts() { local n; n=$(grep -F 'service/diskhealth.php' "$SANDBOX/curl.all" 2>/dev/null | grep -c -- "source=$1"); echo "${n:-0}"; }
+
+# 1. Off: unset, empty-equivalent and unknown values record every disk and never
+#    warn or block, even for a failing disk.
 why=""
-FAKE_RC="/dev/sda=8"
+FAKE_RC="/dev/sda=8 /dev/sdb=0"
 for v in "" off yes; do
-    run_check "$v" /dev/sda
-    [[ $(calls) -ne 0 ]] && why="${why:+$why; }smartctl called with diskcheck='$v'"
-    [[ -n $(report_type) ]] && why="${why:+$why; }report sent with diskcheck='$v'"
+    run_check "$v" /dev/sda /dev/sdb
+    [[ $(posts deploy) -eq 2 ]] || why="${why:+$why; }diskcheck='$v': expected 2 deploy records, got $(posts deploy)"
+    [[ -n $(report_type) ]] && why="${why:+$why; }error or warning report sent with diskcheck='$v'"
+    [[ $OUT == *"warning has been detected"* || $OUT == *"error has been detected"* ]] && why="${why:+$why; }warned or blocked with diskcheck='$v'"
     [[ $OUT != *RETURNED* ]] && why="${why:+$why; }did not return with diskcheck='$v'"
 done
-note "off or unknown value: smartctl never called, nothing reported" "$why"
+note "off or unknown value: every disk recorded, a failing disk never warns or blocks" "$why"
 
 # 2. Passing disk under block.
 FAKE_RC="/dev/sda=0"
@@ -193,9 +208,9 @@ run_check block /dev/nvme0n1
 why=""
 [[ -n $(report_type) ]] && why="a report was sent for a healthy NVMe disk"
 [[ $OUT != *RETURNED* ]] && why="${why:+$why; }did not return"
-[[ $(calls) -ne 0 ]] && why="${why:+$why; }smartctl was called for an NVMe disk"
+[[ $(calls) -ne 0 ]] && why="${why:+$why; }smartctl -H was called for an NVMe disk"
 [[ -f $SANDBOX/nvme.calls ]] || why="${why:+$why; }nvme smart-log was not called"
-note "nvme critical_warning 0: pass, smartctl not called" "$why"
+note "nvme critical_warning 0: pass, smartctl -H not called" "$why"
 
 # 10. Temperature alone (2) is not a failure.
 FAKE_CW=2
@@ -259,6 +274,45 @@ else
     sed -n "$((l_mpa - 1))p" "$DL" | grep -q 'imgType == mpa' || why="${why:+$why; }the \$disks call is not under the mpa test"
 fi
 note "fog.download calls diskHealthCheck after findHDDInfo, before preparePartitions" "$why"
+
+# 15. A capture records every disk with source=capture, and never warns or
+#     blocks, whatever diskcheck says.
+why=""
+for v in "" warn block; do
+    FAKE_RC="/dev/sda=8 /dev/sdb=0"
+    RUN_TYPE=up run_check "$v" /dev/sda /dev/sdb
+    [[ $(posts capture) -eq 2 ]] || why="${why:+$why; }diskcheck='$v': expected 2 capture records, got $(posts capture)"
+    [[ $(posts deploy) -eq 0 ]] || why="${why:+$why; }diskcheck='$v': a capture sent a deploy record"
+    [[ -n $(report_type) ]] && why="${why:+$why; }diskcheck='$v': a capture sent an error or warning report"
+    [[ $OUT == *"warning has been detected"* || $OUT == *"error has been detected"* ]] && why="${why:+$why; }diskcheck='$v': a capture warned or blocked"
+    [[ $OUT != *RETURNED* ]] && why="${why:+$why; }diskcheck='$v': a capture did not return"
+done
+note "capture: source=capture for every disk; a failing disk never warns or blocks (off, warn, block)" "$why"
+
+# 16. The deploy keeps its decision: block still stops, with the record sent first.
+FAKE_RC="/dev/sda=8"
+run_check block /dev/sda
+why=""
+[[ $(posts deploy) -eq 1 ]] || why="no deploy record before the block"
+[[ $OUT == *RETURNED* ]] && why="${why:+$why; }block did not stop a deploy"
+note "deploy under block still stops, record sent first" "$why"
+
+# 17. The call site in fog.upload: after findHDDInfo, the same shape as
+#     fog.download. UPLOAD_SCRIPT lets the red-proof point it at a modified copy.
+UL="${UPLOAD_SCRIPT:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/bin/fog.upload}"
+l_find="$(grep -n -x 'findHDDInfo' "$UL" | tail -1 | cut -d: -f1)"
+l_mpa="$(grep -n -m1 'diskHealthCheck \$disks' "$UL" | cut -d: -f1)"
+l_one="$(grep -n -m1 'diskHealthCheck "\$hd"' "$UL" | cut -d: -f1)"
+l_begin="$(grep -n -x 'beginUpload' "$UL" | tail -1 | cut -d: -f1)"
+why=""
+if [[ -z $l_find || -z $l_mpa || -z $l_one || -z $l_begin ]]; then
+    why="could not locate findHDDInfo ($l_find), the mpa call ($l_mpa), the single call ($l_one) or beginUpload ($l_begin)"
+else
+    ((l_mpa > l_find && l_one > l_find)) || why="the check runs before findHDDInfo, so \$hd and \$disks are empty"
+    ((l_mpa < l_begin && l_one < l_begin)) || why="${why:+$why; }the check runs after the capture started"
+    sed -n "$((l_mpa - 1))p" "$UL" | grep -q 'imgType == mpa' || why="${why:+$why; }the \$disks call is not under the mpa test"
+fi
+note "fog.upload calls diskHealthCheck after findHDDInfo, before beginUpload" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

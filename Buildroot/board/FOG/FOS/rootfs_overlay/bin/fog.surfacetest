@@ -6,7 +6,7 @@ dots "Location disks"
 disks=""
 disk=""
 hd=""
-getHardDisk "true"
+getAllHardDisks
 if [[ -z $disks ]]; then
     echo "Failed"
     debugPause

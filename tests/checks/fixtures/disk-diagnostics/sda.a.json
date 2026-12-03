@@ -1,0 +1,23 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 5], "exit_status": 0},
+  "device": {"name": "/dev/sda", "info_name": "/dev/sda [SAT]", "type": "sat", "protocol": "ATA"},
+  "model_name": "Samsung SSD 860 EVO 500GB",
+  "serial_number": "S0000FAKE0002",
+  "wwn": {"naa": 5, "oui": 9528, "id": 5264273920},
+  "firmware_version": "RVT04B6Q",
+  "user_capacity": {"blocks": 976773168, "bytes": 500107862016},
+  "logical_block_size": 512,
+  "smart_status": {"passed": true},
+  "ata_smart_attributes": {
+    "revision": 1,
+    "table": [
+      {"id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "worst": 100, "thresh": 10, "raw": {"value": 2, "string": "2"}},
+      {"id": 9, "name": "Power_On_Hours", "value": 95, "worst": 95, "thresh": 0, "raw": {"value": 21050, "string": "21050"}},
+      {"id": 177, "name": "Wear_Leveling_Count", "value": 91, "worst": 91, "thresh": 0, "raw": {"value": 90, "string": "90"}},
+      {"id": 197, "name": "Current_Pending_Sector", "value": 100, "worst": 100, "thresh": 0, "raw": {"value": 1, "string": "1"}}
+    ]
+  },
+  "power_on_time": {"hours": 21050},
+  "temperature": {"current": 34}
+}

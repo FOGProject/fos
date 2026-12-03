@@ -7,7 +7,7 @@ disk=""
 hd=""
 parts=""
 part=""
-getHardDisk "true"
+getAllHardDisks logical
 [[ -z $disks ]] && handleError "No Hard disks not found! ($0)\n   Args Passed: $*"
 for disk in $disks; do
     echo " Starting TestDisk on $disk"

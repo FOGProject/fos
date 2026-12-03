@@ -1,0 +1,12 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 5], "exit_status": 0},
+  "device": {"name": "/dev/nvme1n1", "info_name": "/dev/nvme1n1", "type": "nvme", "protocol": "NVMe"},
+  "model_name": "Old NVMe Without Self-test",
+  "serial_number": "S0000FAKE0003",
+  "firmware_version": "1.0",
+  "user_capacity": {"blocks": 500118192, "bytes": 256060514304},
+  "nvme_smart_health_information_log": {"critical_warning": 0, "percentage_used": 1, "media_errors": 0},
+  "temperature": {"current": 30},
+  "power_on_time": {"hours": 99}
+}

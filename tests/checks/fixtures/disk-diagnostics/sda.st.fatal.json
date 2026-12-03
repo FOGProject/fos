@@ -1,0 +1,9 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 5], "exit_status": 0},
+  "ata_smart_data": {
+    "self_test": {
+      "status": {"value": 48, "string": "could not complete due to a fatal or unknown error"}
+    }
+  }
+}

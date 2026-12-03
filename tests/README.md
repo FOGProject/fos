@@ -90,15 +90,41 @@ tests/checks/error-report.sh  # the failure report handleError() sends to
                               # console, a failed report still lets handleError
                               # reach its reboot notice, and no $web means no
                               # attempt at all
-tests/checks/disk-health.sh   # the pre-deploy SMART check diskHealthCheck()
-                              # (fogproject#2354): off unless diskcheck is warn
-                              # or block, smartctl's failing bits (8, 16) fail a
+tests/checks/disk-health.sh   # the SMART check on deploy and capture, diskHealthCheck()
+                              # (fogproject#2354): every disk is recorded whatever
+                              # diskcheck says, and only warn or block on a
+                              # deploy acts on a failing disk (a capture never
+                              # does, and sends source=capture),
+                              # smartctl's failing bits (8, 16) fail a
                               # disk and its "could not ask" bits do not, an
                               # NVMe disk is read with nvme smart-log and
                               # ignores the temperature bit, warn reports and
                               # continues, block stops, only the failing disk is
                               # named, and fog.download calls it after
-                              # findHDDInfo and before preparePartitions
+                              # findHDDInfo and before preparePartitions, and
+                              # fog.upload calls it after findHDDInfo and
+                              # before beginUpload
+tests/checks/disk-diagnostics.sh
+                              # the disk health record and the Disk Diagnostics
+                              # task (fogproject#2354): diskHealthVerdict() is
+                              # the one verdict, diskHealthDetail() maps smartctl
+                              # -j JSON (ATA and NVMe fixtures) and is empty for
+                              # an unreadable disk, the deploy path posts one
+                              # source=deploy record per disk before a block
+                              # stops, fog.diskdiag posts source=diagnostics for
+                              # every disk with a self-test of passed, failed,
+                              # aborted, timeout or unsupported, a failed POST
+                              # never stops either flow, bin/fog has the diskdiag
+                              # arm, and the task holds no writing command.
+                              # getAllHardDisks() is covered too: the physical
+                              # pool (md members in, arrays out) and the logical
+                              # pool (arrays in, members of a running array out,
+                              # members of a stopped array kept), Host Primary
+                              # Disk naming one disk, a member, or two disks in
+                              # its order, an array expanded to its members in the
+                              # physical pool, no match as an error, and each
+                              # caller pinned to its pool (testdisk and photorec
+                              # logical; surfacetest and diskdiag physical)
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
