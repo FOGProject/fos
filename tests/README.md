@@ -90,15 +90,20 @@ tests/checks/error-report.sh  # the failure report handleError() sends to
                               # console, a failed report still lets handleError
                               # reach its reboot notice, and no $web means no
                               # attempt at all
-tests/checks/disk-health.sh   # the pre-deploy SMART check diskHealthCheck()
-                              # (fogproject#2354): off unless diskcheck is warn
-                              # or block, smartctl's failing bits (8, 16) fail a
+tests/checks/disk-health.sh   # the SMART check on deploy and capture, diskHealthCheck()
+                              # (fogproject#2354): every disk is recorded whatever
+                              # diskcheck says, and only warn or block on a
+                              # deploy acts on a failing disk (a capture never
+                              # does, and sends source=capture),
+                              # smartctl's failing bits (8, 16) fail a
                               # disk and its "could not ask" bits do not, an
                               # NVMe disk is read with nvme smart-log and
                               # ignores the temperature bit, warn reports and
                               # continues, block stops, only the failing disk is
                               # named, and fog.download calls it after
-                              # findHDDInfo and before preparePartitions
+                              # findHDDInfo and before preparePartitions, and
+                              # fog.upload calls it after findHDDInfo and
+                              # before beginUpload
 tests/checks/disk-diagnostics.sh
                               # the disk health record and the Disk Diagnostics
                               # task (fogproject#2354): diskHealthVerdict() is

@@ -243,6 +243,12 @@ beginUpload() {
     esac
 }
 findHDDInfo
+# Record the SMART health of the disks this capture reads. Never warns or stops a capture (#2354)
+if [[ $imgType == mpa ]]; then
+    diskHealthCheck $disks
+else
+    diskHealthCheck "$hd"
+fi
 echo " * Now FOG will attempt to capture the image using Partclone"
 debugPause
 beginUpload

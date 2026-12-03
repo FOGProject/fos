@@ -333,11 +333,14 @@ TOKEN='tok&en=1 2' run_deploy /dev/sda
 TOKEN=""
 note "deploy record: mac, fogtoken only when set and URL-encoded" "$why"
 
-# 10. Off: nothing is posted.
+# 10. Off: the disk is still recorded, and a failing disk neither warns nor blocks.
 reset
 DC="" FAKE_RC="/dev/sda=8"
 run_deploy /dev/sda
-note "diskcheck off: no record posted" "$([[ $(nposts) -eq 0 ]] || echo "$(nposts) posts")"
+why=""
+[[ $(nposts) -eq 1 && $(post 1 result) == failing && $(post 1 source) == deploy ]] || why="expected 1 deploy record with result failing, got $(nposts)"
+[[ $OUT == *RETURNED* && $OUT != *"has been detected"* ]] || why="${why:+$why; }it warned or blocked"
+note "diskcheck off: the disk is recorded, nothing warns or blocks" "$why"
 
 # 11. A failed POST never stops the deploy check.
 why=""

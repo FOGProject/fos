@@ -2191,22 +2191,23 @@ diskSelfTest() {
 # per disk. The detail comes from the dh_* globals when diskHealthDetail ran for
 # this same disk, and is empty otherwise. This never stops the caller.
 #
-# The deploy source tries once, and the POST has --max-time 5 (the same limit as
-# reportToServer): a deploy must not wait for a report. Worst case on the deploy
-# path, per disk: 17 s for the verdict (15 s limit plus 2 s to kill), 17 s for
-# smartctl -j -a, 17 s more for the ATA statistics log, and 5 s for the POST, so
+# The deploy and capture sources try once, and the POST has --max-time 5 (the
+# same limit as reportToServer): a deploy or capture must not wait for a report.
+# Worst case on the deploy or capture path, per disk: 17 s for the verdict
+# (15 s limit plus 2 s to kill), 17 s for smartctl -j -a, 17 s more for the ATA
+# statistics log, and 5 s for the POST, so
 # 56 s for an ATA disk and 39 s for an NVMe disk. Normally it is under 2 s.
 # The diagnostics source has no one waiting on it: --max-time 10 on each POST,
 # and up to three tries, 2 s apart. A 404 (a server older than the endpoint)
 # is never retried. A one-line note says what failed.
 #
-# $1 is the disk, $2 the source (deploy or diagnostics), $3 the verdict
+# $1 is the disk, $2 the source (deploy, capture or diagnostics), $3 the verdict
 # (passed, hot, failing, unknown), $4 the self-test result, when there is one
 reportDiskHealth() {
     local disk="$1" source="$2" verdict="$3" selftest="${4-}"
     local have_detail="" body="" tries=0 maxtries=3 maxtime=10 raw="" status="" reply="" why=""
     [[ -z $web ]] && return 0
-    [[ $source == deploy ]] && { maxtries=1; maxtime=5; }
+    [[ $source == deploy || $source == capture ]] && { maxtries=1; maxtime=5; }
     [[ ${dh_disk-} == "$disk" ]] && have_detail=1
     body="mac=$(urlEncode "$mac")"
     [[ -n ${fogtoken-} ]] && body+="&fogtoken=$(urlEncode "$fogtoken")"
@@ -2234,27 +2235,27 @@ reportDiskHealth() {
     return 0
 }
 
-# Checks the SMART health of the disks passed before a deploy writes anything
-# (fogproject#2354). The rules for one disk are on diskHealthVerdict().
+# Records the SMART health of the disks passed, before a deploy writes anything
+# or a capture reads them (fogproject#2354). The rules for one disk are on diskHealthVerdict().
+#
+# It always runs, whatever diskcheck says. For every disk it reads the verdict
+# and the detail (diskHealthDetail) and sends a record to
+# service/diskhealth.php, Unknown and passed disks included. The source is
+# capture when $type is up, and deploy otherwise. The record goes out before
+# handleError or handleWarning, so a disk that blocks the deploy still has its
+# record. A failed report never changes the outcome.
 #
 # The server sends diskcheck=warn or diskcheck=block on the kernel command line
 # (FOG_DISK_HEALTH_CHECK). S40network exports every key=value pair, so nothing
-# else reads it. Any other value, or none, is off: no tool is called and nothing
-# is sent.
-#
-# For every disk it also sends a source=deploy record to service/diskhealth.php,
-# Unknown and passed disks included, with the disk's detail (diskHealthDetail).
-# The record goes out before handleError or handleWarning, so a disk that blocks
-# the deploy still has its record. A failed report never changes the outcome.
-# Failing disks then warn (diskcheck=warn) or stop the deploy (diskcheck=block).
+# else reads it. Only on a deploy, and only for warn or block, do failing disks
+# then warn (warn) or stop the deploy (block). Any other value, or none, is off:
+# the disks are reported and nothing warns or blocks. A capture never warns and
+# never blocks, whatever diskcheck says.
 #
 # $@ is one or more disks
 diskHealthCheck() {
-    case ${diskcheck:-} in
-        warn|block) ;;
-        *) return 0 ;;
-    esac
-    local disk verdict failing=""
+    local disk verdict failing="" source=deploy
+    [[ ${type:-} == up ]] && source=capture
     for disk in "$@"; do
         dots "Checking disk health ($disk)"
         verdict=$(diskHealthVerdict "$disk")
@@ -2266,9 +2267,13 @@ diskHealthCheck() {
         esac
         # Reported before handleError below, so a blocked disk still has its record.
         diskHealthDetail "$disk"
-        reportDiskHealth "$disk" deploy "$verdict"
+        reportDiskHealth "$disk" "$source" "$verdict"
     done
-    [[ -z $failing ]] && return 0
+    [[ -z $failing || $source == capture ]] && return 0
+    case ${diskcheck:-} in
+        warn|block) ;;
+        *) return 0 ;;
+    esac
     if [[ $diskcheck == block ]]; then
         handleError "Disk health check failed: SMART reports a failing disk:$failing\n   No change was made to the disk.\n   Replace the disk, or set FOG_DISK_HEALTH_CHECK to warn or off to deploy anyway (${FUNCNAME[0]})\n   Args Passed: $*"
     fi

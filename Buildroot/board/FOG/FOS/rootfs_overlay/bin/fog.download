@@ -257,7 +257,7 @@ putDataBack() {
     esac
 }
 findHDDInfo
-# SMART health check before anything is written; off unless the server sends diskcheck (#2354)
+# SMART health before anything is written. Always recorded; warns or stops only when the server sends diskcheck (#2354)
 if [[ $imgType == mpa ]]; then
     diskHealthCheck $disks
 else
