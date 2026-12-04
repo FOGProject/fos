@@ -38,16 +38,19 @@ why=""
 if ! command -v fwupdtool >/dev/null 2>&1; then
     why="this FOS build has no fwupdtool"
 else
-    # --json prints the device list on stdout and every warning on stderr, so
-    # the JSON stays clean. timeout stops a plugin that waits on a device that
-    # never answers (exit 124).
+    # --json prints the device list on stdout and most warnings on stderr.
+    # Not all of them: on a machine without UEFI capsule support, fwupd 2.0.4
+    # prints a "See https://github.com/fwupd/fwupd/wiki/PluginFlag:..." line
+    # on stdout before the JSON. So jq reads from the first line that opens
+    # the object. timeout stops a plugin that waits on a device that never
+    # answers (exit 124).
     fw=$(timeout 90 fwupdtool get-devices --json 2>/tmp/fwupdtool.err)
     rc=$?
     if [[ $rc -eq 124 ]]; then
         why="fwupdtool did not finish in 90 seconds"
     elif [[ $rc -ne 0 ]]; then
         why="fwupdtool exited with status $rc: $(tail -n 1 /tmp/fwupdtool.err 2>/dev/null)"
-    elif ! fw=$(printf '%s' "$fw" | jq -ce '.Devices | arrays | {Devices: .}' 2>/dev/null) || [[ -z $fw ]]; then
+    elif ! fw=$(printf '%s\n' "$fw" | sed -n '/^{/,$p' | jq -ce '.Devices | arrays | {Devices: .}' 2>/dev/null) || [[ -z $fw ]]; then
         # jq -c also drops the pretty-print whitespace, which keeps the POST body small.
         why="fwupdtool did not return a device list"
         fw=""
@@ -60,7 +63,12 @@ if [[ -n $why ]]; then
 else
     echo "Done"
     debugPause
-    devcount=$(printf '%s' "$fw" | jq -r '.Devices | length')
+    # The summary lists only the devices the server can store: the server
+    # skips a device with no Name or DeviceId (HostFirmware::parse() in
+    # fogproject). fwupd also reports devices with neither, and listing them
+    # here showed more devices than the host's Firmware tab. The post still
+    # sends the whole list; the server decides what it keeps.
+    devcount=$(printf '%s' "$fw" | jq -r '[.Devices[] | select(.Name and .DeviceId)] | length')
     echo
     echo "   +-----------------------------------------+"
     echo "   |           Firmware Inventory            |"
@@ -68,7 +76,7 @@ else
     if [[ $devcount -eq 0 ]]; then
         echo "   No device reported firmware."
     else
-        printf '%s' "$fw" | jq -r '.Devices[] | "\(.Name // "unknown device")\t\(.Version // "no version")"' | while IFS=$'\t' read -r devname devversion; do
+        printf '%s' "$fw" | jq -r '.Devices[] | select(.Name and .DeviceId) | "\(.Name)\t\(.Version // "no version")"' | while IFS=$'\t' read -r devname devversion; do
             printf '   %-44s %s\n' "${devname//[[:cntrl:]]/}" "${devversion//[[:cntrl:]]/}"
         done
     fi

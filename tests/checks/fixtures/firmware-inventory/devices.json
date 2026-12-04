@@ -17,6 +17,16 @@
     {
       "Name" : "Core™ i7 ??? >>> ~~~ ¿é?",
       "DeviceId" : "4bde70ba4e39b28f9eab1628f9dd6e6244c03027"
+    },
+    {
+      "Name" : "Battery",
+      "Plugin" : "upower"
+    },
+    {
+      "Plugin" : "cpu",
+      "Flags" : [
+        "internal"
+      ]
     }
   ]
 }

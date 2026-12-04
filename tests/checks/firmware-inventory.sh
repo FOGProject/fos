@@ -35,6 +35,12 @@ cp "$HERE"/fixtures/firmware-inventory/*.json "$FIX/"
 echo '{"Devices":[]}' > "$FIX/empty.json"
 echo '{}' > "$FIX/nodevices.json"
 echo 'No hardware detected with firmware update capability' > "$FIX/text.txt"
+# What fwupd 2.0.4 really printed on stdout in a QEMU lab boot: a notice line
+# before the JSON, on a machine without UEFI capsule support (#2457 lab run).
+{
+    echo 'See https://github.com/fwupd/fwupd/wiki/PluginFlag:capsules-unsupported for more information.'
+    cat "$FIX/devices.json"
+} > "$FIX/leadingline.txt"
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 cp "$REPO_LIB/ipv6-funcs.sh" "$SANDBOX/ipv6-funcs.sh"
@@ -226,6 +232,12 @@ why=""
 [[ $OUT == *"System Firmware"*"1.2.3"* ]] || why="${why:+$why; }no System Firmware line"
 [[ $OUT == *"KXG60ZNV512G NVMe KIOXIA 512GB"*"AGGA4102"* ]] || why="${why:+$why; }no NVMe line"
 [[ $OUT == *"no version"* ]] || why="${why:+$why; }a device with no Version is not shown as 'no version'"
+# The fixture has five devices; three have both a Name and a DeviceId. One
+# has a Name and no DeviceId, and one has neither, so a filter on only one of
+# the two fields lists four or five. A
+# summary line is indented three spaces and is not part of the box.
+devlines=$(grep -c '^   [^+| ]' <<< "$OUT")
+[[ $devlines -eq 3 ]] || why="${why:+$why; }$devlines device lines, want 3 (a device with no Name or DeviceId is listed)"
 [[ $OUT == *"Sending firmware inventory... Done"* ]] || why="${why:+$why; }no Done"
 why="${why:+$why; }$(needs_complete)"
 note "normal run: scan flags, one line per device, Done" "${why%; }"
@@ -279,6 +291,22 @@ why=""
 grep -A1 -E '^\s+firmware\)' "$OVERLAY/bin/fog" | grep -q 'fog.firmware' || why="bin/fog has no firmware arm"
 [[ -x $OVERLAY/bin/fog.firmware ]] || why="${why:+$why; }fog.firmware is not executable"
 note "bin/fog dispatches mode=firmware to an executable fog.firmware" "$why"
+
+# A notice line on stdout before the JSON, as fwupd 2.0.4 prints it on a
+# machine without capsule support. The scan still reads the device list, and
+# the server gets the same compact JSON as from clean output.
+reset
+FAKE_FW_OUT=leadingline.txt
+run_fw
+why=""
+[[ $OUT == *"Collecting firmware inventory... Done"* ]] || why="the scan did not report Done"
+[[ $OUT == *"System Firmware"*"1.2.3"* ]] || why="${why:+$why; }no System Firmware line"
+post="$SANDBOX/tmp/fog.firmware.post"
+enc=$(cat "$post" 2>/dev/null); enc=${enc#*firmware=}
+dec=$(printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null)
+[[ $dec == "$(jq -c . < "$FIX/devices.json")" ]] || why="${why:+$why; }the posted JSON differs from the clean device list"
+why="${why:+$why; }$(needs_complete)"
+note "a notice line before the JSON on stdout: scan Done, same JSON posted" "${why%; }"
 
 echo
 echo "$PASS passed, $FAIL failed"
