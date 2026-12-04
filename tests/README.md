@@ -125,6 +125,19 @@ tests/checks/disk-diagnostics.sh
                               # physical pool, no match as an error, and each
                               # caller pinned to its pool (testdisk and photorec
                               # logical; surfacetest and diskdiag physical)
+tests/checks/firmware-inventory.sh
+                              # the Firmware Inventory task (fogproject#2457),
+                              # all of bin/fog.firmware with the real funcs.sh
+                              # and doubles for fwupdtool, timeout and curl. No
+                              # fwupdtool, a timeout (124), a non-zero exit, and
+                              # output that is not a device list each skip with
+                              # one reason line and still complete the task. An
+                              # empty Devices list posts. A normal run posts
+                              # once, the data argument is "@<file>", the file
+                              # is one line, and urldecode then base64 -d gives
+                              # the compact JSON byte for byte. A reply other
+                              # than ## or a 404 prints Skipped with the reason,
+                              # with one attempt. bin/fog has the firmware arm
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
