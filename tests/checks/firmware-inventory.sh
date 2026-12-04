@@ -234,8 +234,8 @@ why=""
 [[ $OUT == *"no version"* ]] || why="${why:+$why; }a device with no Version is not shown as 'no version'"
 # The fixture has five devices; three have both a Name and a DeviceId. One
 # has a Name and no DeviceId, and one has neither, so a filter on only one of
-# the two fields lists four or five. A
-# summary line is indented three spaces and is not part of the box.
+# the two fields lists four or five. A summary line is indented three spaces
+# and is not part of the box.
 devlines=$(grep -c '^   [^+| ]' <<< "$OUT")
 [[ $devlines -eq 3 ]] || why="${why:+$why; }$devlines device lines, want 3 (a device with no Name or DeviceId is listed)"
 [[ $OUT == *"Sending firmware inventory... Done"* ]] || why="${why:+$why; }no Done"
