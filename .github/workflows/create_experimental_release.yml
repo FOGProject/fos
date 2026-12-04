@@ -266,8 +266,8 @@ jobs:
         run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       # Caches the whole fssourcearm64 tree (extracted, patched, built). The key
-      # covers every input and the overlay file list, so an overlay-only edit
-      # hits and build.sh re-runs only the final Buildroot steps. The restore
+      # covers every input and the overlay file list. An edit to an overlay
+      # file hits, and build.sh re-runs only the final Buildroot steps. The restore
       # key is the key without the file list, so a different config never
       # matches. Three cases. An exact hit has the same file list: use the tree
       # as is. A prefix hit with only added overlay files keeps the tree,
@@ -376,8 +376,8 @@ jobs:
         run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       # Caches the whole fssourcex86 tree (extracted, patched, built). The key
-      # covers every input and the overlay file list, so an overlay-only edit
-      # hits and build.sh re-runs only the final Buildroot steps. The restore
+      # covers every input and the overlay file list. An edit to an overlay
+      # file hits, and build.sh re-runs only the final Buildroot steps. The restore
       # key is the key without the file list, so a different config never
       # matches. Three cases. An exact hit has the same file list: use the tree
       # as is. A prefix hit with only added overlay files keeps the tree,
@@ -476,8 +476,8 @@ jobs:
         run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       # Caches the whole fssourcex64 tree (extracted, patched, built). The key
-      # covers every input and the overlay file list, so an overlay-only edit
-      # hits and build.sh re-runs only the final Buildroot steps. The restore
+      # covers every input and the overlay file list. An edit to an overlay
+      # file hits, and build.sh re-runs only the final Buildroot steps. The restore
       # key is the key without the file list, so a different config never
       # matches. Three cases. An exact hit has the same file list: use the tree
       # as is. A prefix hit with only added overlay files keeps the tree,

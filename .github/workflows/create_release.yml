@@ -317,8 +317,8 @@ jobs:
       # the two workflows share it. Without it every official build ran the
       # whole Buildroot build (22-36 min per initrd) although ccache hit;
       # Experimental, with it, takes 3-13 min. The key covers every input and
-      # the overlay file list, so a changed config or patch still builds from
-      # scratch, and the overlay is copied in fresh on every build.
+      # the overlay file list. A changed config or patch still builds from
+      # scratch. The overlay is copied in fresh on every build.
       # Three cases. An exact hit has the same file list: use the tree as is.
       # A prefix hit with only added overlay files keeps the tree, because the
       # build copies them in. A prefix hit with a removed file, or with no
