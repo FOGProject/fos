@@ -1813,6 +1813,114 @@ matchDiskSpecs() {
     matchedDisks=$(echo "$matchedDisks" | xargs)
     [[ $found_match -eq 1 ]]
 }
+# Prints one field from a line that lsblk -P printed, for example
+# lsblkValue WWN "$kv". Prints nothing when the field is empty or absent.
+# Surrounding blanks are trimmed, so the same disk always gives the same text
+# (fogproject#2419). $1 is the field name. $2 is the line.
+lsblkValue() {
+    trim "$(sed -n "s/.* $1=\"\([^\"]*\)\".*/\1/p" <<<" $2")"
+}
+# Prints the identity of a disk: its WWN, else its serial, else its path. The
+# identity names one disk even when the device path changes between boots, so
+# selectTargetDisk() and verifySelectedDisk() both use it (fogproject#2419).
+# $1 is the device.
+diskIdentity() {
+    local kv id
+    kv=$(lsblk -dPno WWN,SERIAL "$1" 2>/dev/null) || kv=""
+    id=$(lsblkValue WWN "$kv")
+    [[ -z $id ]] && id=$(lsblkValue SERIAL "$kv")
+    echo "${id:-$1}"
+}
+# Lets the person at the client choose the disk to deploy to (fogproject#2419).
+# The server sends diskselect=1 when the admin ticked "Choose the target disk
+# at the client" on the deploy task. Nothing is written to any disk or to the
+# server here: the choice lives in memory for this boot only.
+#
+# Shows a numbered menu of the pool, reads the number (5 minute timeout) and
+# asks for a typed "yes" when the disk is USB or removable. A timeout, a
+# cancel, or three invalid answers stop the task before any write. The choice
+# sets $fdrive to the disk's identity, so getHardDisk() resolves it with the
+# same matchDiskSpecs() as Host Primary Disk. It also sets $diskselectid and
+# $diskselectdev, which verifySelectedDisk() checks again before the first
+# write.
+#
+# $1 is the pool, one device per line.
+selectTargetDisk() {
+    local pool="$1" dev n=0 choice tries=0 ext confirm
+    local -a devlist=() extlist=()
+    local size model serial wwn tran removed kv label
+    echo
+    echo "Select the target disk for this deploy"
+    [[ -n $img ]] && echo "Image: $img"
+    echo
+    for dev in $pool; do
+        n=$((n+1))
+        kv=$(lsblk -dPno SIZE,MODEL,SERIAL,WWN,TRAN,RM "$dev" 2>/dev/null) || kv=""
+        size=$(lsblkValue SIZE "$kv")
+        model=$(lsblkValue MODEL "$kv")
+        serial=$(lsblkValue SERIAL "$kv")
+        wwn=$(lsblkValue WWN "$kv")
+        tran=$(lsblkValue TRAN "$kv")
+        removed=$(lsblkValue RM "$kv")
+        ext=0
+        label="${tran^^}"
+        if [[ $tran == usb ]]; then
+            ext=1
+            label="External USB"
+        elif [[ $removed == 1 ]]; then
+            ext=1
+            label="Removable"
+        fi
+        devlist[n]="$dev"
+        extlist[n]="$ext"
+        printf '  %d) %s  %s  %s  %s  %s\n' "$n" "$dev" "${size:--}" "${model:--}" "${serial:-${wwn:--}}" "${label:--}"
+    done
+    echo
+    echo "WARNING: Everything on the selected disk will be erased."
+    while :; do
+        printf 'Type the number of the disk, or c to cancel (5 minute timeout): '
+        if ! read -r -t 300 choice; then
+            echo
+            handleError "No target disk was selected (timeout)\n   No change was made to any disk."
+        fi
+        if [[ $choice == c || $choice == C ]]; then
+            handleError "Target disk selection canceled\n   No change was made to any disk."
+        fi
+        # Digits only, no leading zero, within the menu. Anything else asks again.
+        if [[ $choice =~ ^[1-9][0-9]*$ ]] && (( choice <= n )); then
+            break
+        fi
+        tries=$((tries+1))
+        if (( tries >= 3 )); then
+            handleError "Invalid selection: '$choice'\n   No change was made to any disk."
+        fi
+        echo "Invalid selection: '$choice'"
+    done
+    dev="${devlist[choice]}"
+    if [[ ${extlist[choice]} == 1 ]]; then
+        printf 'This is an external/removable disk. Type yes to deploy to it: '
+        if ! read -r -t 300 confirm || [[ $confirm != yes ]]; then
+            echo
+            handleError "Deploy to external disk not confirmed\n   No change was made to any disk."
+        fi
+    fi
+    diskselectdev="$dev"
+    diskselectid=$(diskIdentity "$dev")
+    # In memory only. getHardDisk() resolves it with matchDiskSpecs().
+    fdrive="$diskselectid"
+    echo " * Target disk selected: $dev ($diskselectid)"
+}
+# Confirms, just before the first write, that the disk chosen with
+# selectTargetDisk() is still the disk in $hd (fogproject#2419). A no-op when no
+# disk was chosen. A device path can move if a disk drops out or a USB device
+# enumerates late, so the WWN or serial is read again. $hd is the target.
+verifySelectedDisk() {
+    [[ -z $diskselectid ]] && return 0
+    if [[ ! -b $hd ]] || [[ $(diskIdentity "$hd") != "$diskselectid" ]]; then
+        handleError "The selected disk changed or disappeared before the deploy: expected $diskselectid on $diskselectdev\n   No change was made to any disk."
+    fi
+    echo " * Target disk confirmed: $hd ($diskselectid)"
+}
 # Gets the hard drive on the host
 # Note: This function makes a best guess
 getHardDisk() {
@@ -1874,8 +1982,20 @@ getHardDisk() {
     local autodevs="$internal"
     [[ -z $autodevs ]] && autodevs="$devs"
 
+    # The admin asked to choose the disk at the client (fogproject#2419). It
+    # sets $fdrive, so the branch below resolves the choice. Once per boot:
+    # getHardDisk() can run again, and $diskselectid is set after the first.
+    if [[ $diskselect == 1 && $type == down && $imgType != mpa && -z $diskselectid ]]; then
+        selectTargetDisk "$devs"
+    fi
+
     if [[ -n $fdrive ]]; then
         matchDiskSpecs "$devs" || handleError "Fatal: No valid drives found for 'Host Primary Disk'='$fdrive'.$(raidModeHint)"
+        # Two disks can share a serial. The choice must resolve to the disk
+        # the person picked, never to its twin (fogproject#2419).
+        if [[ -n $diskselectid && ${matchedDisks%% *} != "$diskselectdev" ]]; then
+            handleError "The selected disk could not be identified unambiguously\n   No change was made to any disk."
+        fi
         disks=$(echo "$matchedDisks $unmatchedDisks" | xargs)   # add unmatched devices for completeness
 
     elif [[ "x$imgType" == "xmpa" ]]; then

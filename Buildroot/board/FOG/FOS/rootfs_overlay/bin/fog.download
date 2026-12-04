@@ -263,6 +263,8 @@ if [[ $imgType == mpa ]]; then
 else
     diskHealthCheck "$hd"
 fi
+# The disk chosen at the client must still be the disk in $hd before the first write (#2419)
+verifySelectedDisk
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
 [[ $imgPartitionType != mbr ]] && putDataBack || echo " * Skipping partition restore (MBR Only)"
 completeTasking
