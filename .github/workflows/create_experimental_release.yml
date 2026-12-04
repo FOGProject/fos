@@ -261,13 +261,11 @@ jobs:
           restore-keys: |
             ccache-arm64-
 
-      - name: Hash the rootfs overlay file list
-        id: ovl
-        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
       # Caches the whole fssourcearm64 tree (extracted, patched, built). The key
-      # covers every input except the overlay file contents, so an overlay-only
-      # change hits and build.sh re-runs only the final Buildroot steps. There
+      # covers every input except the overlay files, so an overlay-only change
+      # hits and build.sh re-runs only the final Buildroot steps. The overlay
+      # file list is not in the key, so adding a file keeps the tree. The prune
+      # step deletes the files that a removed overlay path left behind. There
       # are no restore-keys on purpose: a partial match would reuse a tree built
       # from a different config.
       - name: Restore Buildroot tree cache
@@ -275,7 +273,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: fssourcearm64
-          key: br-tree-arm64-${{ hashFiles('build.sh', 'configs/fsarm64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+          key: br-tree-arm64-${{ hashFiles('build.sh', 'configs/fsarm64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}
 
       # Cap the Buildroot ccache at 1G, like the kernel ccache. A key miss
       # restores the newest older copy and adds to it, so without a cap it
@@ -294,8 +292,18 @@ jobs:
           sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
+      # Delete overlay files that this checkout no longer ships (cache hit only).
+      - name: Prune removed overlay files from the tree cache
+        if: steps.tree.outputs.cache-hit == 'true'
+        run: .github/scripts/prune-overlay.sh arm64 prune
+
       - name: Build arm64 initrd
         run: ./build.sh --install-dep -nfa arm64
+
+      # The saved tree carries the overlay file list, for the prune step.
+      - name: Record the overlay file list in the tree
+        if: steps.tree.outputs.cache-hit != 'true'
+        run: .github/scripts/prune-overlay.sh arm64 record
 
       - name: Save Buildroot tree cache
         if: steps.tree.outputs.cache-hit != 'true'
@@ -354,13 +362,11 @@ jobs:
           restore-keys: |
             ccache-x86-
 
-      - name: Hash the rootfs overlay file list
-        id: ovl
-        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
       # Caches the whole fssourcex86 tree (extracted, patched, built). The key
-      # covers every input except the overlay file contents, so an overlay-only
-      # change hits and build.sh re-runs only the final Buildroot steps. There
+      # covers every input except the overlay files, so an overlay-only change
+      # hits and build.sh re-runs only the final Buildroot steps. The overlay
+      # file list is not in the key, so adding a file keeps the tree. The prune
+      # step deletes the files that a removed overlay path left behind. There
       # are no restore-keys on purpose: a partial match would reuse a tree built
       # from a different config.
       - name: Restore Buildroot tree cache
@@ -368,7 +374,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: fssourcex86
-          key: br-tree-x86-${{ hashFiles('build.sh', 'configs/fsx86.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+          key: br-tree-x86-${{ hashFiles('build.sh', 'configs/fsx86.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}
 
       # Buildroot ccache cap: see build_initrd_arm64.
       - name: Cap the Buildroot ccache size
@@ -379,8 +385,17 @@ jobs:
           sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
+      # Delete overlay files that this checkout no longer ships (cache hit only).
+      - name: Prune removed overlay files from the tree cache
+        if: steps.tree.outputs.cache-hit == 'true'
+        run: .github/scripts/prune-overlay.sh x86 prune
+
       - name: Build x86 initrd
         run: ./build.sh --install-dep -nfa x86
+
+      - name: Record the overlay file list in the tree
+        if: steps.tree.outputs.cache-hit != 'true'
+        run: .github/scripts/prune-overlay.sh x86 record
 
       - name: Save Buildroot tree cache
         if: steps.tree.outputs.cache-hit != 'true'
@@ -439,13 +454,11 @@ jobs:
           restore-keys: |
             ccache-x64-
 
-      - name: Hash the rootfs overlay file list
-        id: ovl
-        run: echo "hash=$(git ls-files Buildroot/board/FOG/FOS/rootfs_overlay | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
       # Caches the whole fssourcex64 tree (extracted, patched, built). The key
-      # covers every input except the overlay file contents, so an overlay-only
-      # change hits and build.sh re-runs only the final Buildroot steps. There
+      # covers every input except the overlay files, so an overlay-only change
+      # hits and build.sh re-runs only the final Buildroot steps. The overlay
+      # file list is not in the key, so adding a file keeps the tree. The prune
+      # step deletes the files that a removed overlay path left behind. There
       # are no restore-keys on purpose: a partial match would reuse a tree built
       # from a different config.
       - name: Restore Buildroot tree cache
@@ -453,7 +466,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: fssourcex64
-          key: br-tree-x64-${{ hashFiles('build.sh', 'configs/fsx64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}-${{ steps.ovl.outputs.hash }}
+          key: br-tree-x64-${{ hashFiles('build.sh', 'configs/fsx64.config', 'patch/filesystem/**', 'Buildroot/**', '!Buildroot/board/FOG/FOS/rootfs_overlay/**') }}
 
       # Buildroot ccache cap: see build_initrd_arm64.
       - name: Cap the Buildroot ccache size
@@ -464,8 +477,17 @@ jobs:
           sed -i '/^max_size/d' "$conf"
           echo 'max_size = 1G' >> "$conf"
 
+      # Delete overlay files that this checkout no longer ships (cache hit only).
+      - name: Prune removed overlay files from the tree cache
+        if: steps.tree.outputs.cache-hit == 'true'
+        run: .github/scripts/prune-overlay.sh x64 prune
+
       - name: Build x64 initrd
         run: ./build.sh --install-dep -nfa x64
+
+      - name: Record the overlay file list in the tree
+        if: steps.tree.outputs.cache-hit != 'true'
+        run: .github/scripts/prune-overlay.sh x64 record
 
       - name: Save Buildroot tree cache
         if: steps.tree.outputs.cache-hit != 'true'
