@@ -1,0 +1,22 @@
+{
+  "Devices" : [
+    {
+      "Name" : "System Firmware",
+      "DeviceId" : "0352a8acc949c7df21fec16e566ba9a74e797a97",
+      "Version" : "1.2.3",
+      "Flags" : [
+        "internal",
+        "updatable"
+      ]
+    },
+    {
+      "Name" : "KXG60ZNV512G NVMe KIOXIA 512GB",
+      "DeviceId" : "aec1a869eb0df71b7cea6b3ac71d39b830faf164",
+      "Version" : "AGGA4102"
+    },
+    {
+      "Name" : "Core™ i7 ??? >>> ~~~ ¿é?",
+      "DeviceId" : "4bde70ba4e39b28f9eab1628f9dd6e6244c03027"
+    }
+  ]
+}
