@@ -514,6 +514,12 @@ tests/checks/package-mirrors.sh
                               # drops the superseded lines, a failed download
                               # restores the .mk rather than leaving a half-bump,
                               # and --dry-run writes nothing
+tests/checks/check-overlay-list.sh   # the release workflows restore the Buildroot
+                              # tree cache by a key prefix, so a tree built from
+                              # an older rootfs overlay file list can come back.
+                              # An added file keeps the tree. A removed file, or
+                              # a tree with no manifest, removes it for a full
+                              # build. A bad arch name is refused before any rm
 tests/checks/us-spelling.sh   # FOS's own source carries US spellings. A
                               # whole-tree scan rather than a diff, because a
                               # diff-scoped check needs a base ref a shallow
