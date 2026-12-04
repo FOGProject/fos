@@ -18,6 +18,7 @@ fi
 echo "Done"
 debugPause
 dots "Mounting File System"
+ensureStorageFamily
 # -t nfs is load-bearing, see the comment in fog.mount.
 mount -t nfs -o nolock $storage /images >/tmp/mount-output 2>&1
 case $? in

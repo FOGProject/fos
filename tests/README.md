@@ -134,6 +134,22 @@ tests/checks/network-ipv6-fallback.sh
                               # each count as success. An IPv4 attempt stops
                               # udhcpc6 first, so its DNS lines go. ip, udhcpc
                               # and udhcpc6 are stubs, so no network is touched
+tests/checks/network-ipv6-storage-v4boot.sh
+                              # ensureStorageFamily() in funcs.sh, called before
+                              # each NFS mount. A PC that booted over IPv4 has
+                              # IPv6 off. When storage= is the bracketed IPv6
+                              # form, IPv6 comes up on the interface with the
+                              # IPv4 default route, and IPv4 stays. This holds
+                              # for storage= on the kernel line and for storage=
+                              # from loadTaskInfo. An IPv4 address, a host name,
+                              # no storage=, and a PC with a global IPv6 address
+                              # (ipv6boot=1) get no bring-up. A failed bring-up
+                              # prints one line, and the mount still runs. With
+                              # no IPv4 default route, the interface with a
+                              # global IPv4 address is used. With no IPv4
+                              # interface, one line says so. The real
+                              # bin/fog.mount runs. ip, udhcpc6 and mount are
+                              # stubs
 tests/checks/udhcpc6-resolv.sh
                               # the resolv.conf lines of default6.script. They
                               # carry no "# <interface>" tag, because busybox

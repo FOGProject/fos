@@ -12,6 +12,7 @@ if [[ ! -d /images ]]; then
     fi
 fi
 umount /images >/dev/null 2>&1
+ensureStorageFamily
 # The filesystem type is not optional here. busybox mount only infers NFS when
 # the source parses as host:/path; for anything else it walks every block-backed
 # filesystem in /proc/filesystems and tries each one, and every one of them
