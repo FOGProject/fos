@@ -144,9 +144,12 @@ tests/checks/network-ipv6-storage-v4boot.sh
                               # from loadTaskInfo. An IPv4 address, a host name,
                               # no storage=, and a PC with a global IPv6 address
                               # (ipv6boot=1) get no bring-up. A failed bring-up
-                              # prints one line, and the mount still runs. The
-                              # real bin/fog.mount runs. ip, udhcpc6 and mount
-                              # are stubs
+                              # prints one line, and the mount still runs. With
+                              # no IPv4 default route, the interface with a
+                              # global IPv4 address is used. With no IPv4
+                              # interface, one line says so. The real
+                              # bin/fog.mount runs. ip, udhcpc6 and mount are
+                              # stubs
 tests/checks/udhcpc6-resolv.sh
                               # the resolv.conf lines of default6.script. They
                               # carry no "# <interface>" tag, because busybox

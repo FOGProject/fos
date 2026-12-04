@@ -12,6 +12,7 @@ if [[ ! -d /images ]]; then
     fi
 fi
 umount /images >/dev/null 2>&1
+ensureStorageFamily
 # The filesystem type is not optional here. busybox mount only infers NFS when
 # the source parses as host:/path; for anything else it walks every block-backed
 # filesystem in /proc/filesystems and tries each one, and every one of them
@@ -25,7 +26,6 @@ umount /images >/dev/null 2>&1
 #
 # No intr option. The kernel ignores it and logs "nfs: Deprecated parameter
 # 'intr'" on every mount (fogproject#2269).
-ensureStorageFamily
 case $type in
     up)
         mount -t nfs -o nolock,rsize=32768,wsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1
