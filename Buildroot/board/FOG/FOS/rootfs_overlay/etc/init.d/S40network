@@ -110,17 +110,9 @@ stopUdhcpc6() {
 # Get an address and the DNS servers on one interface.
 # $1 = interface, $2 = the attempt number. attemptFamily picks the family.
 # An IPv4 attempt is the IPv4 DHCP request, as it always was.
-# An IPv6 attempt turns IPv6 on for the interface. It runs stateful udhcpc6
-# first, with a short time limit, then waits for SLAAC. Busybox cannot read
-# the router's M flag, so the stateful request is how a DHCPv6-only network
-# is found.
+# An IPv6 attempt is getIPv6Address.
 getAddress() {
     local iface=$1 attempt=$2
-    local raWait=10     # seconds to wait for the router advertisement
-    local dadWait=5     # seconds to wait for duplicate address detection
-    # -n: give up when the server does not answer. -R: release the lease on exit.
-    # -T 2 -t 2: send two requests, two seconds apart.
-    local dhcp6Opts="-n -R -T 2 -t 2"
     if [[ $(attemptFamily $attempt) == 4 ]]; then
         # After failed IPv6 attempts, stop their client first. Its exit
         # releases the lease and removes its address and its DNS servers.
@@ -140,6 +132,21 @@ getAddress() {
         /sbin/udhcpc -i $iface --now
         return $?
     fi
+    getIPv6Address $iface
+}
+
+# Get an IPv6 address and the DNS servers on one interface. $1 = interface.
+# This turns IPv6 on for the interface. It runs stateful udhcpc6
+# first, with a short time limit, then waits for SLAAC. Busybox cannot read
+# the router's M flag, so the stateful request is how a DHCPv6-only network
+# is found.
+getIPv6Address() {
+    local iface=$1
+    local raWait=10     # seconds to wait for the router advertisement
+    local dadWait=5     # seconds to wait for duplicate address detection
+    # -n: give up when the server does not answer. -R: release the lease on exit.
+    # -T 2 -t 2: send two requests, two seconds apart.
+    local dhcp6Opts="-n -R -T 2 -t 2"
     # A kernel without IPv6 (ipv6.disable=1) has no switch, and no IPv6.
     if [[ ! -e $ipv6Conf/$iface/disable_ipv6 ]]; then
         echo "IPv6 is not available in this kernel."
@@ -167,6 +174,22 @@ getAddress() {
     fi
     # A global address is what counts. No answer to the stateless DNS request is not fatal.
     timeout $udhcpc6Limit /usr/bin/udhcpc6 -i $iface $dhcp6Opts -l
+    return 0
+}
+
+# A PC that booted over IPv4 has IPv6 off. The server can still send
+# storage=[<IPv6 address>]:/images/..., when a dual-stack storage node serves
+# the task over IPv6. The NFS mount then fails with "Network is unreachable".
+# So after an IPv4 address, bring IPv6 up on the same interface too. IPv4 stays
+# configured. Run this after the last getAddress, because an IPv4 attempt turns
+# IPv6 off again. $1 = interface, $2 = the attempt number. A storage value that
+# is an IPv4 address or a host name, and an ipv6boot=1 boot, change nothing.
+# A failure here is not fatal. The mount reports its own error.
+ipv6ForStorage() {
+    [[ $ipv6boot == 1 || $(attemptFamily $2) != 4 ]] && return 0
+    [[ $storage == \[*\]* ]] || return 0
+    echo "The storage address in ${storage} is an IPv6 address, so FOS turns IPv6 on for $1."
+    getIPv6Address $1 || echo "No IPv6 address on $1. The storage mount can fail."
     return 0
 }
 
@@ -239,10 +262,16 @@ for iface in $ifaces; do
                     ustat="$?"
                     fog.curl -Ifso /dev/null "${web}"/index.php --connect-timeout 5
                     cstat="$?"
-                    [[ $ustat -eq 0 && $cstat -eq 0 ]] && exit 0
+                    if [[ $ustat -eq 0 && $cstat -eq 0 ]]; then
+                        ipv6ForStorage $iface $attempt
+                        exit 0
+                    fi
                 fi
             fi
-            [[ $ustat -eq 0 && $cstat -eq 0 ]] && exit 0
+            if [[ $ustat -eq 0 && $cstat -eq 0 ]]; then
+                ipv6ForStorage $iface $attempt
+                exit 0
+            fi
         fi
         echo "Either DHCP failed or we were unable to access ${web}/index.php for connection testing."
         # Geo-If we are on the 2nd loop, lets check to see if
