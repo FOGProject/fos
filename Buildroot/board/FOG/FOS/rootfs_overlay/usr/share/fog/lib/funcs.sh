@@ -2775,6 +2775,30 @@ loadTaskInfo() {
     rm -f /tmp/hinfo.txt
     return 0
 }
+# True when storage= is the bracketed IPv6 form, [<address>]:/images/...
+storageIsIPv6() {
+    [[ $storage == \[*\]* ]]
+}
+# Give the PC an IPv6 address when the NFS server is an IPv6 address.
+# A PC that booted over IPv4 has IPv6 off. The server can still send
+# storage=[<IPv6 address>]:/images/..., because a dual-stack storage node
+# serves the task over IPv6. The kernel line, loadTaskInfo and continueIntoTask
+# all set storage, so each NFS mount calls this just before it mounts.
+# IPv6 comes up on the interface that holds the IPv4 default route. IPv4 stays.
+# A PC with a global IPv6 address, or a storage value that is an IPv4 address
+# or a host name, changes nothing. A failure prints one line and returns 0.
+# The mount then reports its own error.
+ensureStorageFamily() {
+    storageIsIPv6 || return 0
+    . /usr/share/fog/lib/ipv6-funcs.sh
+    local iface
+    iface=$(/sbin/ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+    [[ -z $iface ]] && return 0
+    hasIPv6Address $iface global && return 0
+    getIPv6Address $iface >/dev/null 2>&1 \
+        || echo "IPv6 is not available for the IPv6 storage address on $iface."
+    return 0
+}
 # Installs the SSH public keys the server sends for a debug task, so an
 # administrator can reach this shell over SSH (fogproject#2193). S50sshd starts
 # sshd at boot; root only lacks a credential.

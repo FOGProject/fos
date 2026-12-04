@@ -25,6 +25,7 @@ umount /images >/dev/null 2>&1
 #
 # No intr option. The kernel ignores it and logs "nfs: Deprecated parameter
 # 'intr'" on every mount (fogproject#2269).
+ensureStorageFamily
 case $type in
     up)
         mount -t nfs -o nolock,rsize=32768,wsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1

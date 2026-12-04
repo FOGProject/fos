@@ -27,7 +27,13 @@ SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/bin"
 
-awk '/^# Enable loopback interface/ {exit} {print}' "$SCRIPT" \
+# S40network sources the IPv6 bring-up from ipv6-funcs.sh. The awk puts that
+# file in place of the source line, so the sandbox copy stands alone.
+LIB="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib/ipv6-funcs.sh"
+[[ -f $LIB ]] || { echo "ERROR: cannot find ipv6-funcs.sh at $LIB" >&2; exit 2; }
+awk -v lib="$LIB" '/^# Enable loopback interface/ {exit}
+    /^\. \/usr\/share\/fog\/lib\/ipv6-funcs\.sh$/ {while ((getline l < lib) > 0) print l; next}
+    {print}' "$SCRIPT" \
     | sed -e "s#/sbin/ip #$SANDBOX/bin/ip #g" \
           -e "s#/sbin/udhcpc #$SANDBOX/bin/udhcpc #g" \
           -e "s#/usr/bin/udhcpc6 #$SANDBOX/bin/udhcpc6 #g" \

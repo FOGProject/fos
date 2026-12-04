@@ -13,6 +13,7 @@ dots "Running post init scripts"
 [[ ! -d /imagesinit ]] && mkdir /imagesinit >/dev/null 2>&1
 umount /imagesinit >/dev/null 2>&1
 # -t nfs is load-bearing, and proto= must stay out. See the comments in fog.mount.
+ensureStorageFamily
 mount -t nfs -o nolock,rsize=32768,wsize=32768,noatime "$storage" /imagesinit >/tmp/mount-output 2>&1
 if [[ $? -eq 0 ]]; then
     if [[ -f /imagesinit/.mntcheck ]]; then
