@@ -456,6 +456,19 @@ tests/checks/firmware-raid.sh
                               # deploy stops and other tasks still get a disk.
                               # mdraid=false opts out.
                               # See fogproject#2269
+tests/checks/disk-select.sh   # choosing the target disk at the client
+                              # (fogproject#2419). With diskselect=1 on a
+                              # unicast deploy, getHardDisk() shows a numbered
+                              # menu once per boot and the pick becomes fdrive
+                              # (WWN, else serial, else path), in memory only.
+                              # A timeout, a cancel, or three invalid answers
+                              # stop the task before any write. A USB or
+                              # removable pick needs a typed yes. No prompt
+                              # without diskselect, for a capture, or for an
+                              # all-disks image. A twin identity is refused.
+                              # verifySelectedDisk() stops the deploy when the
+                              # disk's WWN or serial changed or the device is
+                              # gone
 tests/checks/multicast-receiver.sh
                               # writeImage() gives both udp-receiver call
                               # sites --start-timeout of max(mcastMaxWait*60,
