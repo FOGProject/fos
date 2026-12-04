@@ -1,8 +1,6 @@
 #!/bin/bash
 #
-# The IPv6 bring-up of FOS. Two scripts source this file:
-#   etc/init.d/S40network   an IPv6 attempt at boot
-#   usr/share/fog/lib/funcs.sh   ensureStorageFamily, before an NFS mount
+# The IPv6 bring-up of FOS. S40network and funcs.sh both source this file.
 #
 # The kernel's per-interface IPv6 switches.
 ipv6Conf=/proc/sys/net/ipv6/conf

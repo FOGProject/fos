@@ -62,7 +62,9 @@ cat > "$STUBBIN/ip" <<EOF
 echo "ip \$*" >> "$SANDBOX/calls"
 case "\$*" in
     "-4 route show default")
-        [[ -f "$SANDBOX/ipv4" ]] && echo 'default via 192.168.0.1 dev eth0' ;;
+        [[ -f "$SANDBOX/ipv4" && ! -f "$SANDBOX/noroute" ]] && echo 'default via 192.168.0.1 dev eth0' ;;
+    "-4 -o addr show scope global")
+        [[ -f "$SANDBOX/ipv4" ]] && echo '2: eth0    inet 192.168.0.5/24 brd 192.168.0.255 scope global eth0' ;;
     *"addr del"*|*"addr flush"*|*"link set"*" down"*) rm -f "$SANDBOX/ipv4" ;;
     *"scope link"*)
         echo '2: eth0    inet6 fe80::1/64 scope link \\       valid_lft forever preferred_lft forever' ;;
@@ -122,10 +124,12 @@ note() {
 # words: global (the interface has a global IPv6 address), lease (udhcpc6 gives
 # one).
 setup() {
-    rm -rf "$SANDBOX/calls" "$SANDBOX/global" "$SANDBOX/lease" "$SANDBOX/conf" "$SANDBOX/hinfo."*
+    rm -rf "$SANDBOX/calls" "$SANDBOX/global" "$SANDBOX/lease" "$SANDBOX/noroute" "$SANDBOX/conf" "$SANDBOX/hinfo."*
     mkdir -p "$SANDBOX/conf/eth0"
     echo 1 > "$SANDBOX/conf/eth0/disable_ipv6"
     touch "$SANDBOX/ipv4"
+    [[ $2 == *noroute* ]] && touch "$SANDBOX/noroute"
+    [[ $2 == *noipv4* ]] && rm -f "$SANDBOX/ipv4"
     [[ $2 == *global* ]] && touch "$SANDBOX/global"
     [[ $2 == *lease* ]] && touch "$SANDBOX/lease"
     echo "loglevel=3 web=http://fog.example/fog/ mac=$MAC type=down $1" > "$SANDBOX/cmdline"
@@ -207,6 +211,25 @@ why=""
 [[ $(calls_of "mount ") -ne 1 ]] && why="$why; the mount did not run"
 ipv4_kept || why="$why; IPv4 was removed"
 note "IPv6 fails: one line, the mount runs, IPv4 stays" "$why"
+
+# 8. An IPv4 lease with no router option: no default route. IPv6 comes up on
+# the interface that holds the global IPv4 address.
+setup "storage=[2001:db8::10]:/images/dev/" "noroute lease"
+out="$(mount_site)"
+why=""
+[[ $(calls_of "udhcpc6 -i eth0") -lt 1 ]] && why="no IPv6 bring-up on eth0: $out"
+[[ $(calls_of "mount ") -ne 1 ]] && why="$why; the mount did not run"
+note "no IPv4 default route: IPv6 comes up on the IPv4 interface" "$why"
+
+# 9. No IPv4 interface at all: one line says why, and the mount still runs.
+setup "storage=[2001:db8::10]:/images/dev/" "noroute noipv4"
+out="$(mount_site)"
+why=""
+[[ $(grep -c 'IPv6' <<<"$out") -ne 1 ]] && why="expected one IPv6 line, got: $out"
+[[ $out != *"no network interface is up."* ]] && why="$why; wrong line: $out"
+[[ $(calls_of udhcpc6) -ne 0 ]] && why="$why; ran DHCPv6 with no interface"
+[[ $(calls_of "mount ") -ne 1 ]] && why="$why; the mount did not run"
+note "no IPv4 interface: one line, the mount runs" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

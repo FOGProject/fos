@@ -1,6 +1,7 @@
 #!/bin/bash
 export initversion=19800101
 . /usr/share/fog/lib/partition-funcs.sh
+. /usr/share/fog/lib/ipv6-funcs.sh
 REG_LOCAL_MACHINE_XP="/ntfs/WINDOWS/system32/config/system"
 REG_LOCAL_MACHINE_7="/ntfs/Windows/System32/config/SYSTEM"
 # 1 to turn on massive debugging of partition table restoration
@@ -2780,20 +2781,26 @@ storageIsIPv6() {
     [[ $storage == \[*\]* ]]
 }
 # Give the PC an IPv6 address when the NFS server is an IPv6 address.
-# A PC that booted over IPv4 has IPv6 off. The server can still send
-# storage=[<IPv6 address>]:/images/..., because a dual-stack storage node
-# serves the task over IPv6. The kernel line, loadTaskInfo and continueIntoTask
-# all set storage, so each NFS mount calls this just before it mounts.
-# IPv6 comes up on the interface that holds the IPv4 default route. IPv4 stays.
-# A PC with a global IPv6 address, or a storage value that is an IPv4 address
-# or a host name, changes nothing. A failure prints one line and returns 0.
-# The mount then reports its own error.
+# A PC that booted over IPv4 has IPv6 off.
+# A dual-stack storage node can still serve the task over IPv6.
+# Then the server sends storage=[<IPv6 address>]:/images/...
+# The kernel line, loadTaskInfo and continueIntoTask can each set storage.
+# So each NFS mount calls this function just before it mounts.
+# IPv6 comes up on the interface of the IPv4 default route. IPv4 stays.
+# With no default route, the interface with a global IPv4 address is used.
+# An IPv4 or host name storage value changes nothing.
+# A PC that already has a global IPv6 address changes nothing.
+# A failure prints one line and returns 0. The mount then reports its own error.
 ensureStorageFamily() {
     storageIsIPv6 || return 0
-    . /usr/share/fog/lib/ipv6-funcs.sh
     local iface
     iface=$(/sbin/ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
-    [[ -z $iface ]] && return 0
+    # An IPv4 lease with no router option gives no default route.
+    [[ -z $iface ]] && iface=$(/sbin/ip -4 -o addr show scope global 2>/dev/null | awk '{print $2; exit}')
+    if [[ -z $iface ]]; then
+        echo "IPv6 is not available for the IPv6 storage address: no network interface is up."
+        return 0
+    fi
     hasIPv6Address $iface global && return 0
     getIPv6Address $iface >/dev/null 2>&1 \
         || echo "IPv6 is not available for the IPv6 storage address on $iface."
