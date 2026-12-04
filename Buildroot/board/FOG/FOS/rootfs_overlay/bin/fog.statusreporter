@@ -21,7 +21,8 @@
 #   bpm@elapsed@remaining@copied@total@percent@totalsize
 #
 # The server needs the first six of those fields; it discards a payload that
-# carries fewer (see the $strArrsSet guard in service/progress.php).
+# carries fewer (see the $strArrsSet guard in service/progress.php). When the
+# NIC link speed is known, postStatus() adds it as an optional eighth field.
 #
 # Three things this script used to do that it no longer does, all of them
 # consequences of treating the file as a stream when it is a snapshot:
@@ -74,6 +75,38 @@ sysuuid=${sysuuid,,}
 lastsent=""
 lastpost=0
 
+# Where the kernel lists network interfaces. A variable so the test can point it
+# at a fake tree.
+netsys="/sys/class/net"
+
+# The link speed, in Mb/s, of the interface that carries <mac>, or nothing.
+# Read once at startup: the server stores it with the task so a slow imaging
+# rate can be told apart from a slow link (fogproject#2391). The interface is
+# found by its MAC, which is how the rest of FOS names this host. The kernel
+# reports -1 when it does not know the speed (a down link, a virtual NIC), and
+# a read of a down link fails outright; both leave the answer empty, so the
+# status line goes out as it always did.
+findLinkSpeed() {
+    local addrfile dir addr speed want
+    [[ -z $mac ]] && return 0
+    # $mac may list several MACs joined by '|' (funcs.sh getMACAddresses, used
+    # when the kernel line carries none); any one of them names this host.
+    want="|${mac,,}|"
+    for addrfile in "$netsys"/*/address; do
+        [[ -r $addrfile ]] || continue
+        addr=$(cat "$addrfile" 2>/dev/null)
+        [[ -n $addr && $want == *"|${addr,,}|"* ]] || continue
+        dir=${addrfile%/address}
+        speed=$(cat "$dir/speed" 2>/dev/null)
+        if [[ $speed =~ ^[0-9]+$ ]] && ((10#$speed > 0)); then
+            printf '%s' "$((10#$speed))"
+            return 0
+        fi
+    done
+    return 0
+}
+linkmbps=$(findLinkSpeed)
+
 # The current line, or nothing. The file is rewritten whole on every tick, so
 # the last line IS the current state; a read that lands mid-write returns a
 # partial line and is rejected by validStatus below rather than sent.
@@ -96,13 +129,23 @@ validStatus() {
 
 postStatus() {
     local line="$1"
+    local out="$1"
     local tokenArg=()
+    local fields
+    local IFS='@'
     [[ -z $mac || -z $web ]] && return 0
     [[ -n $fogtoken ]] && tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+    # Append the link speed as an eighth field, but only to a line that has
+    # exactly the seven partclone writes. A line in any other format is sent as
+    # it is. The server reads fields 1-6 and, when present, field 8; an older
+    # server ignores the extra field. lastsent below keeps the unmodified line,
+    # so the change and keepalive checks in the loop are not affected.
+    read -ra fields <<< "$line"
+    [[ -n $linkmbps && ${#fields[@]} -eq 7 ]] && out="$line@$linkmbps"
     fog.curl -Ls --max-time 5 \
         --data-urlencode "sysuuid=$sysuuid" \
         --data-urlencode "mac=$mac" \
-        --data-urlencode "status=$(printf '%s' "$line" | base64 | tr -d '\n')" \
+        --data-urlencode "status=$(printf '%s' "$out" | base64 | tr -d '\n')" \
         "${tokenArg[@]}" \
         "${web}service/progress.php" >/dev/null 2>&1 || :
     lastsent="$line"

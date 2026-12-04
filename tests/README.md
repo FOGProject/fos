@@ -305,6 +305,13 @@ tests/checks/status-reporting.sh
                               # `ps -o time=`: the loop burns its time in the
                               # `tail` it forks, so ps reports 00:00:00 for a
                               # process eating a core
+tests/checks/link-speed-reporting.sh
+                              # fog.statusreporter appends the NIC link speed
+                              # (Mb/s, from the interface whose MAC matches) as
+                              # an 8th field, only to a 7-field partclone line
+                              # and only when the speed is known. -1, 0, empty,
+                              # unreadable, or no matching interface sends the
+                              # line unchanged (fogproject#2391)
 tests/checks/partclone-status-patch.sh
                               # the producer half of the same path: FOG's
                               # partclone patch, which adds fogLogStatusFile()
