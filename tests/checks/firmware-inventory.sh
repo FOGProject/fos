@@ -8,8 +8,9 @@
 # callServer and fog.curl run). fwupdtool, timeout, curl, usleep and dmidecode
 # are doubles on PATH; jq and base64 are the real ones. The curl double answers
 # by URL and records every call, so a case can read what the server would have
-# received. The script's two /tmp files and its two sourced paths are rewritten
-# into the sandbox, so a run never touches the real /tmp.
+# received. The /tmp paths in the script and in funcs.sh (firmwareScanPost),
+# and the script's two sourced paths, are rewritten into the sandbox, so a run
+# never touches the real /tmp.
 #
 # The fixture under fixtures/firmware-inventory is the shape fwupdtool 2.0.4
 # writes for `get-devices --json` ({"Devices":[...]}, fu-tool.c
@@ -44,7 +45,11 @@ echo 'No hardware detected with firmware update capability' > "$FIX/text.txt"
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 cp "$REPO_LIB/ipv6-funcs.sh" "$SANDBOX/ipv6-funcs.sh"
-sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+# The scan and the post are firmwareScanPost() in funcs.sh, so its /tmp files
+# move into the sandbox too. The /tmp rule goes first: the sandbox itself lives
+# under /tmp.
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
+    -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#^\. /usr/share/fog/lib/ipv6-funcs\.sh#. $SANDBOX/ipv6-funcs.sh#" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 # What a task needs from the machine: no screen, no key press.

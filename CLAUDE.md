@@ -220,6 +220,8 @@ tests/checks/tmp-size.sh                 # /tmp is real tmpfs, sized from ramdis
 tests/checks/perftest.sh                 # Performance Test task: rates, sampled image, dev/ share, bottleneck (fos#55)
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
+tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
+tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule/dbx skipped, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
 
 tests/checks/package-mirrors.sh     # build.sh's package mirror fallback and hash enforcement
 ```
@@ -495,6 +497,18 @@ and add a new ADR for any similarly hard-to-reverse decision:
   initcall is `nvme_remap_drv_init` (`module_pci_driver` names it), not
   `nvme_remap_driver_init`. Blacklisting it hides the SATA ports behind the
   controller too. Guarded by `tests/checks/nvme-remap-patch.sh`.
+- **0025 — Firmware Update trust chain.** `fwupdtool install` checks no
+  trust, and fwupd marks a local remote's release as trusted, so
+  `fog.fwupdate` checks it. The metadata must carry one LVFS PKCS#7 signature
+  that verifies, and each CAB must hash to the SHA-256 in that metadata.
+  `fog.conf` is written only after the signature passes. Each PKCS#7 blob is
+  checked alone, in a `.jcat` FOS builds with the `Id` `firmware.xml.zst`.
+  Accept only exit 0 plus a `PASSED pkcs7:` line. Do not go back to reading
+  the output of one `jcat-tool verify` on the downloaded `.jcat`: it prints
+  the unsigned item `Id` and the signer name as is, so a forged file prints
+  its own PASSED line. The exit code alone fails every genuine file, because
+  GnuTLS cannot check LVFS's post-quantum signature. Capsule and dbx devices
+  are skipped. Guarded by `tests/checks/firmware-update.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 

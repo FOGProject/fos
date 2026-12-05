@@ -1,0 +1,664 @@
+{
+  "Devices": [
+    {
+      "GType": "FuUdevDevice",
+      "BackendId": "/sys/devices/pci0000:00/0000:00:01.0",
+      "Subsystem": "pci",
+      "BindId": "0000:00:01.0",
+      "Vendor": 4660,
+      "Model": 4369,
+      "Created": "2026-12-05T01:30:49.608411Z"
+    },
+    {
+      "GType": "FuUdevDevice",
+      "BackendId": "/sys/devices/pci0000:00/0000:00:02.0",
+      "Subsystem": "pci",
+      "Driver": "e1000",
+      "BindId": "0000:00:02.0",
+      "Vendor": 32902,
+      "Model": 4110,
+      "Created": "2026-12-05T01:30:49.611773Z"
+    },
+    {
+      "Name": "QEMU TCG CPU version 2.5+",
+      "DeviceId": "4bde70ba4e39b28f9eab1628f9dd6e6244c03027",
+      "InstanceIds": [
+        "CPUID\\PRO_0&FAM_06&MOD_06",
+        "CPUID\\PRO_0&FAM_06&MOD_06&STP_3"
+      ],
+      "Guid": [
+        "c16fc964-a55f-5115-a823-27b25441753f",
+        "d294b54e-b143-52e6-ad16-909e3aa1e741"
+      ],
+      "Plugin": "cpu",
+      "Flags": [
+        "internal"
+      ],
+      "Vendor": "Advanced Micro Devices, Inc.",
+      "VersionFormat": "hex",
+      "Icons": [
+        "computer"
+      ],
+      "Created": 1796434249
+    },
+    {
+      "Name": "UEFI dbx",
+      "DeviceId": "362301da643102b9f38477387e2193e57abaa590",
+      "InstanceIds": [
+        "UEFI\\CRT_7F122FAB825041C2B0C67696BB151DB6F39FED7DF2D1104107F5B892B354EF5C&ARCH_X64",
+        "UEFI\\CRT_A1117F516A32CEFCBA3F2D1ACE10A87972FD6BBE8FE0D0B996E09E65D802A503&ARCH_X64",
+        "UEFI\\CRT_3CD3F0309EDAE228767A976DD40D9F4AFFC4FBD5218F2E8CC3C9DD97E8AC6F9D&ARCH_X64"
+      ],
+      "Guid": [
+        "2212b1e5-b49a-5f30-9717-ac9eb2330513",
+        "f8ba2887-9411-5c36-9cee-88995bb39731",
+        "d07ff664-b0e1-5f4e-a723-d7fbcbfcb94f"
+      ],
+      "Summary": "UEFI revocation database 2ea557c4",
+      "Plugin": "uefi_dbx",
+      "Protocols": [
+        "org.uefi.dbx2"
+      ],
+      "Flags": [
+        "internal",
+        "updatable",
+        "supported",
+        "needs-reboot",
+        "usable-during-update",
+        "only-version-upgrade",
+        "affects-fde",
+        "signed-payload"
+      ],
+      "Checksums": [
+        "2ea557c44b83c0ad6b71efb7edcc18b6337ad1c1d682155dd9451b051b62ff40"
+      ],
+      "VendorIds": [
+        "UEFI:Microsoft"
+      ],
+      "Version": "20260707",
+      "VersionLowest": "20260707",
+      "VersionFormat": "number",
+      "Icons": [
+        "computer"
+      ],
+      "InstallDuration": 1,
+      "Created": 1796434249,
+      "Releases": [
+        {
+          "AppstreamId": "com.microsoft.dbx.x64-kek2023.firmware",
+          "ReleaseId": "150556",
+          "RemoteId": "fog",
+          "Name": "Secure Boot dbx",
+          "NameVariantSuffix": "x64",
+          "Summary": "UEFI Secure Boot Forbidden Signature Database",
+          "Description": "<p>Some of the platform secrets may be invalidated when updating this firmware. Please ensure you have the volume recovery key before continuing.</p><p>This updates the list of forbidden signatures (the &quot;dbx&quot;) to the latest release signed by the Microsoft 2023 KEK.</p><p>Some insecure bootloaders were added, due to security vulnerabilities that allowed an attacker to bypass UEFI Secure Boot. The additional entries were from:</p><ul><li>New Horizon Datasys Inc</li><li>EAZ Solution Inc</li></ul>",
+          "Version": "20260707",
+          "Filename": "DBXUpdate-20260707-x64.cab",
+          "Protocol": "org.uefi.dbx2",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "c8040efff038eab1fc1880ef78e221aa86aff2b5",
+            "865f64b6862e6e67e69291b30ae05b8fdb2b3a4891a69bd0d3e3bc4e002a6179"
+          ],
+          "Tags": [
+            "uefi-secure-boot"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/865f64b6862e6e67e69291b30ae05b8fdb2b3a4891a69bd0d3e3bc4e002a6179-DBXUpdate-20260707-x64.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        },
+        {
+          "AppstreamId": "com.microsoft.dbx.x64-kek2023.firmware",
+          "ReleaseId": "150564",
+          "RemoteId": "fog",
+          "Name": "Secure Boot dbx",
+          "Summary": "Secure Boot dbx firmware",
+          "Description": "<p>Built for the fos#241 test from the shape of a captured release.</p>",
+          "Version": "20260901",
+          "Filename": "DBXUpdate-20260901-x64.cab",
+          "Protocol": "org.uefi.dbx2",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "875676e5c1a0e7423c843c217293d408071397a4",
+            "5c0eb9f49fd9f2e4e2cd082c143c44756244b08e010df0b83e8ee99a7392a229"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/5c0eb9f49fd9f2e4e2cd082c143c44756244b08e010df0b83e8ee99a7392a229-DBXUpdate-20260901-x64.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata",
+            "is-upgrade"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "System Firmware",
+      "DeviceId": "3c17e4ed12fea3b2e4850d5247c9a04fa43b7190",
+      "InstanceIds": [
+        "UEFI_CAPSULE\\capsule-fos241"
+      ],
+      "Guid": [
+        "6f9d591d-0000-5000-8000-d3c5f2400476"
+      ],
+      "Summary": "System Firmware",
+      "Plugin": "uefi_capsule",
+      "Protocols": [
+        "org.uefi.capsule"
+      ],
+      "Flags": [
+        "internal",
+        "updatable",
+        "supported",
+        "needs-reboot",
+        "signed-payload"
+      ],
+      "VendorIds": [
+        "DMI:Example"
+      ],
+      "Version": "1.2.3",
+      "VersionLowest": "1.2.3",
+      "VersionFormat": "plain",
+      "Icons": [
+        "computer"
+      ],
+      "InstallDuration": 1,
+      "Created": 1796434249,
+      "Releases": [
+        {
+          "AppstreamId": "com.example.system.firmware",
+          "ReleaseId": "150561",
+          "RemoteId": "fog",
+          "Name": "System Firmware",
+          "Summary": "System Firmware firmware",
+          "Description": "<p>Built for the fos#241 test from the shape of a captured release.</p>",
+          "Version": "1.2.4",
+          "Filename": "SystemFirmware-1.2.4.cab",
+          "Protocol": "org.uefi.capsule",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "76173a20cd61a0e22ad38557b5341e6a3b9d481b",
+            "090bdffcbd6552531870c721c5af7117df92c2e9f77d57f2c7b8e3e345808308"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/090bdffcbd6552531870c721c5af7117df92c2e9f77d57f2c7b8e3e345808308-SystemFirmware-1.2.4.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata",
+            "is-upgrade"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "KXG60ZNV512G NVMe KIOXIA 512GB",
+      "DeviceId": "377ad55fa76a29407cc8a79dff60fcc39f8f53da",
+      "InstanceIds": [
+        "NVME\\nvme-fos241"
+      ],
+      "Guid": [
+        "5a21c608-0000-5000-8000-0728360b5361"
+      ],
+      "Summary": "KXG60ZNV512G NVMe KIOXIA 512GB",
+      "Plugin": "nvme",
+      "Protocols": [
+        "org.nvmexpress"
+      ],
+      "Flags": [
+        "internal",
+        "updatable",
+        "supported",
+        "registered",
+        "signed-payload"
+      ],
+      "VendorIds": [
+        "NVME:0x1E0F"
+      ],
+      "Version": "AGGA4102",
+      "VersionLowest": "AGGA4102",
+      "VersionFormat": "plain",
+      "Icons": [
+        "computer"
+      ],
+      "InstallDuration": 1,
+      "Created": 1796434249,
+      "Releases": [
+        {
+          "AppstreamId": "com.kioxia.kxg60.firmware",
+          "ReleaseId": "150564",
+          "RemoteId": "fog",
+          "Name": "KXG60ZNV512G",
+          "Summary": "KXG60ZNV512G firmware",
+          "Description": "<p>Built for the fos#241 test from the shape of a captured release.</p>",
+          "Version": "AGGA4104",
+          "Filename": "KXG60-AGGA4104.cab",
+          "Protocol": "org.nvmexpress",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "cfccefb96f2e55d81957b91b864fc1c35bca5653",
+            "3ed91d8bea49d43de252ca0d4d4be6574c193bea24b30e2b07bbb55110eeb9b0"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/3ed91d8bea49d43de252ca0d4d4be6574c193bea24b30e2b07bbb55110eeb9b0-KXG60-AGGA4104.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata",
+            "is-upgrade"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        },
+        {
+          "AppstreamId": "com.kioxia.kxg60.firmware",
+          "ReleaseId": "150564",
+          "RemoteId": "fog",
+          "Name": "KXG60ZNV512G",
+          "Summary": "KXG60ZNV512G firmware",
+          "Description": "<p>Built for the fos#241 test from the shape of a captured release.</p>",
+          "Version": "AGGA4101",
+          "Filename": "KXG60-AGGA4101.cab",
+          "Protocol": "org.nvmexpress",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "2ac198ed46f80a3de2b0f0041ad0ed52ab309dd0",
+            "ccc729403b5051d4da44f8ec5dd06154d0e42e77b9154b6c5e94b6853ebcd0a4"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/ccc729403b5051d4da44f8ec5dd06154d0e42e77b9154b6c5e94b6853ebcd0a4-KXG60-AGGA4101.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata",
+            "is-downgrade"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        },
+        {
+          "AppstreamId": "com.kioxia.kxg60.firmware",
+          "ReleaseId": "150564",
+          "RemoteId": "fog",
+          "Name": "KXG60ZNV512G",
+          "Summary": "KXG60ZNV512G firmware",
+          "Description": "<p>Built for the fos#241 test from the shape of a captured release.</p>",
+          "Version": "AGGA4103",
+          "Filename": "KXG60-AGGA4103.cab",
+          "Protocol": "org.nvmexpress",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "4574ebe748bf8be4ea215869bff4bd588945d9d3",
+            "73b0aef80fc39fda22ca3481a71ba45596b17d12a9ac4fc4129a7f56184f35cb"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/73b0aef80fc39fda22ca3481a71ba45596b17d12a9ac4fc4129a7f56184f35cb-KXG60-AGGA4103.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata",
+            "is-upgrade"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "VMM5331",
+      "DeviceId": "ebfb57dc184b70a97b87c0a1e3636c8327581f1a",
+      "InstanceIds": [
+        "SYNAPTICS_MST\\mst-fos241"
+      ],
+      "Guid": [
+        "401f20a5-0000-5000-8000-9168791a525b"
+      ],
+      "Summary": "VMM5331",
+      "Plugin": "synaptics_mst",
+      "Protocols": [
+        "com.synaptics.mst"
+      ],
+      "Flags": [
+        "internal",
+        "updatable",
+        "supported",
+        "registered",
+        "signed-payload"
+      ],
+      "VendorIds": [
+        "PCI:0x06CB"
+      ],
+      "Version": "5.8.0",
+      "VersionLowest": "5.8.0",
+      "VersionFormat": "plain",
+      "Icons": [
+        "computer"
+      ],
+      "InstallDuration": 1,
+      "Created": 1796434249,
+      "Releases": [
+        {
+          "AppstreamId": "com.synaptics.vmm5331.firmware",
+          "ReleaseId": "150562",
+          "RemoteId": "fog",
+          "Name": "VMM5331",
+          "Summary": "VMM5331 firmware",
+          "Description": "<p>Built for the fos#241 test from the shape of a captured release.</p>",
+          "Version": "5.10.1",
+          "Filename": "VMM5331-5.10.1.cab",
+          "Protocol": "com.synaptics.mst",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "b3cf6529fef3688cdcea53f70f00cefb4af24740",
+            "a8ee6ff87e47bef41e9fc003b862ec2ef16419a0185d0945f57bf1a2e3734f44"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/a8ee6ff87e47bef41e9fc003b862ec2ef16419a0185d0945f57bf1a2e3734f44-VMM5331-5.10.1.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata",
+            "is-upgrade"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        },
+        {
+          "AppstreamId": "com.synaptics.vmm5331.firmware",
+          "ReleaseId": "150561",
+          "RemoteId": "fog",
+          "Name": "VMM5331",
+          "Summary": "VMM5331 firmware",
+          "Description": "<p>Built for the fos#241 test from the shape of a captured release.</p>",
+          "Version": "5.9.1",
+          "Filename": "VMM5331-5.9.1.cab",
+          "Protocol": "com.synaptics.mst",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "b55557a817c8e90e0f7468b5e4a011dbedf9dae0",
+            "f780389a8c1f9d191c716dae4f9aa540419e0dc0f35b62590ed0a97e1370b7e8"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/f780389a8c1f9d191c716dae4f9aa540419e0dc0f35b62590ed0a97e1370b7e8-VMM5331-5.9.1.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata",
+            "is-upgrade"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "Thunderbolt Controller",
+      "DeviceId": "daed39a7a406454308259ca210f66da77ce2579e",
+      "InstanceIds": [
+        "THUNDERBOLT\\tbt-fos241"
+      ],
+      "Guid": [
+        "7cbf25d1-0000-5000-8000-ab56368f5f75"
+      ],
+      "Summary": "Thunderbolt Controller",
+      "Plugin": "thunderbolt",
+      "Protocols": [
+        "com.intel.thunderbolt"
+      ],
+      "Flags": [
+        "internal",
+        "updatable",
+        "supported",
+        "registered",
+        "signed-payload"
+      ],
+      "VendorIds": [
+        "TBT:0x8086"
+      ],
+      "Version": "41.01",
+      "VersionLowest": "41.01",
+      "VersionFormat": "plain",
+      "Icons": [
+        "computer"
+      ],
+      "InstallDuration": 1,
+      "Created": 1796434249,
+      "Releases": [
+        {
+          "AppstreamId": "com.intel.thunderbolt.firmware",
+          "ReleaseId": "150561",
+          "RemoteId": "fog",
+          "Name": "Thunderbolt Controller",
+          "Summary": "Thunderbolt Controller firmware",
+          "Description": "<p>Built for the fos#241 test from the shape of a captured release.</p>",
+          "Version": "41.01",
+          "Filename": "TBT-41.01.cab",
+          "Protocol": "com.intel.thunderbolt",
+          "Categories": [
+            "X-Configuration",
+            "X-System"
+          ],
+          "Checksum": [
+            "1df6d0cb5fbbdb22e6984b472d86291f8164790d",
+            "b018232f354422e387a4405adb33e036162405ef94969721b89ea05d3b73dd29"
+          ],
+          "License": "LicenseRef-proprietary",
+          "Size": 17256,
+          "Created": 1783382400,
+          "Locations": [
+            "https://r2.fwupd.org/lvfs-prod/b018232f354422e387a4405adb33e036162405ef94969721b89ea05d3b73dd29-TBT-41.01.cab"
+          ],
+          "Homepage": "https://github.com/microsoft/secureboot_objects",
+          "Vendor": "Microsoft",
+          "Flags": [
+            "trusted-payload",
+            "trusted-metadata"
+          ],
+          "InstallDuration": 1,
+          "Reports": [
+            {
+              "DeviceName": "LENOVO ThinkPad X9-15 Gen 1",
+              "DistroId": "ubuntu",
+              "DistroVersion": "24.04",
+              "VersionOld": "20250507",
+              "Vendor": "Lenovo",
+              "RemoteId": "fog",
+              "VendorId": 84,
+              "Flags": [
+                "is-upgrade"
+              ],
+              "RuntimeVersion(org.freedesktop.fwupd)": "1.9.33"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

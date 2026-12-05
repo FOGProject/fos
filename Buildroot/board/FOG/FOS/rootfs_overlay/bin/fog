@@ -81,6 +81,9 @@ if [[ -n $mode && $mode != +(*debug*) && -z $type ]]; then
         firmware)
             fog.firmware
             ;;
+        fwupdate)
+            fog.fwupdate
+            ;;
         *)
             handleError "Fatal Error: Unknown mode :: $mode ($0)\n   Args Passed: $*"
             ;;
