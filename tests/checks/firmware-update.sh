@@ -399,6 +399,18 @@ left=$(cd "$SANDBOX/tmp/fog-lvfs" 2>/dev/null && ls -- *.cab 2>/dev/null | tr '\
 why="${why:+$why; }$(scans_posts_completes)"
 note "normal run: metadata and CAB from the cache, signature accepted, install with both flags, NVMe Done" "$(join_why "$why")"
 
+# 3a. An uppercase checksum: the server's cache accepts only lowercase hex, so
+# FOS sends it lowercase, and the install still runs.
+reset
+lower=$(shaof AGGA4104)
+upper=$(printf '%s' "$lower" | tr 'a-f' 'A-F')
+jq --arg l "$lower" --arg u "$upper" '(.Devices[].Releases[]?.Checksum[]? | select(. == $l)) |= $u' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+run_fwu
+why=""
+grep -qxF "$cache&file=$NVME_CAB&sha256=$lower " "$SANDBOX/curl.log" || why="the CAB request did not carry the lowercase sha256"
+[[ $OUT == *"AGGA4102 -> AGGA4104  Done"* ]] || why="${why:+$why; }no NVMe Done line"
+note "an uppercase checksum in the metadata is sent to the cache in lowercase" "$(join_why "$why")"
+
 # 4. The local remote, exactly as the issue gives it.
 why=""
 want=$(printf '[fwupd Remote]\nEnabled=true\nTitle=FOG server\nMetadataURI=file://%s/tmp/fog-lvfs/firmware.xml.zst\nApprovalRequired=false' "$SANDBOX")

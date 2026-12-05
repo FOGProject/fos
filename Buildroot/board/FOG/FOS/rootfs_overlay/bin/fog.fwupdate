@@ -183,8 +183,9 @@ if [[ -n $updates ]]; then
         # under sort -V. sort -V is close to fwupd's own version compare. A
         # wrong pick still installs a signed release that fwupd calls an
         # upgrade. The CAB URL is the first https location; LVFS also lists a
-        # relative one. The SHA-256 is the Checksum entry of 64 hex digits.
-        release=$(printf '%s' "$fwScan" | jq -r --arg id "$id" '.Devices[] | select(.DeviceId == $id) | .Releases[]? | select(any(.Flags[]?; . == "is-upgrade")) | [(.Version // ""), ([.Locations[]? | select(startswith("https://"))][0] // ""), ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$"))][0] // "")] | '"$jqfields" | sort -t "$us" -k1,1V | tail -n 1)
+        # relative one. The SHA-256 is the Checksum entry of 64 hex digits,
+        # lowercased: the server's cache accepts only lowercase hex.
+        release=$(printf '%s' "$fwScan" | jq -r --arg id "$id" '.Devices[] | select(.DeviceId == $id) | .Releases[]? | select(any(.Flags[]?; . == "is-upgrade")) | [(.Version // ""), ([.Locations[]? | select(startswith("https://"))][0] // ""), ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$")) | ascii_downcase][0] // "")] | '"$jqfields" | sort -t "$us" -k1,1V | tail -n 1)
         IFS=$us read -r relversion relurl relsha <<< "$release"
         fwNew[$id]=$relversion
         case $plugin in
