@@ -242,7 +242,12 @@ dots() {
     local str="$*"
     [[ -z $str ]] && handleError "No string passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local pad=$(printf "%0.1s" "."{1..50})
-    printf " * %s%*.*s" "$str" 0 $((50-${#str})) "$pad"
+    # A label of 50 characters or more gets one dot. printf reads a negative
+    # precision as no precision. So a label over 50 got all 50 dots, and a
+    # label of exactly 50 got none.
+    local n=$((50-${#str}))
+    [[ $n -lt 1 ]] && n=1
+    printf " * %s%*.*s" "$str" 0 $n "$pad"
 }
 # Enables write caching on the disk passed
 # If the disk does not support write caching this does nothing
@@ -2227,6 +2232,113 @@ diskHealthVerdict() {
 # Percent-encodes $1 for a form body, byte by byte (jq's @uri works on UTF-8).
 urlEncode() {
     jq -rn --arg v "$1" '$v | @uri' 2>/dev/null
+}
+# Reads the firmware of the devices fwupd knows about (fogproject#2457). It
+# never writes to a device: get-devices only reads, and it works offline,
+# because it reads only the metadata that is already on disk.
+#
+# Sets fwScan to the device list as compact JSON ({"Devices":[...]}), with each
+# device's Releases when a metadata remote is enabled, and returns 0. When there
+# is no list, sets fwScanWhy to one clause that says why and returns 1. Globals
+# rather than output, as with callServer, because a caller needs both.
+firmwareScan() {
+    local rc
+    fwScan=""
+    fwScanWhy=""
+    if ! command -v fwupdtool >/dev/null 2>&1; then
+        fwScanWhy="this FOS build has no fwupdtool"
+        return 1
+    fi
+    # --json prints the device list on stdout and most warnings on stderr.
+    # Not all of them: on a machine without UEFI capsule support, fwupd 2.0.4
+    # prints a "See https://github.com/fwupd/fwupd/wiki/PluginFlag:..." line
+    # on stdout before the JSON. So jq reads from the first line that opens
+    # the object. timeout stops a plugin that waits on a device that never
+    # answers (exit 124).
+    fwScan=$(timeout 90 fwupdtool get-devices --json 2>/tmp/fwupdtool.err)
+    rc=$?
+    if [[ $rc -eq 124 ]]; then
+        fwScanWhy="fwupdtool did not finish in 90 seconds"
+    elif [[ $rc -ne 0 ]]; then
+        fwScanWhy="fwupdtool exited with status $rc: $(tail -n 1 /tmp/fwupdtool.err 2>/dev/null)"
+    elif ! fwScan=$(printf '%s\n' "$fwScan" | sed -n '/^{/,$p' | jq -ce '.Devices | arrays | {Devices: .}' 2>/dev/null) || [[ -z $fwScan ]]; then
+        # jq -c also drops the pretty-print whitespace, which keeps the POST body small.
+        fwScanWhy="fwupdtool did not return a device list"
+    fi
+    [[ -z $fwScanWhy ]] && return 0
+    fwScan=""
+    return 1
+}
+# The scan-and-post of the Firmware Inventory task (fogproject#2457). The
+# Firmware Update task runs it too, after its installs, so the server stores
+# the new versions. It shows one line per device and sends the list to
+# service/firmware.php. A scan or a post that fails prints one reason line; it
+# never ends the task. Returns 1 when the scan failed.
+#
+# The whole scan, with Releases, is left in /tmp/fog.firmware.scan.json for the
+# caller, and fwScanFile names it. When the scan failed, the file is absent and
+# fwScanFile is empty. So a caller never reads an older scan as this one.
+#
+# The post drops every Releases key. With a metadata remote enabled, each
+# device carries every release the metadata has for it. The server caps the
+# body at 1 MiB (HostFirmware::MAX_BODY in fogproject). With no remote there
+# are no Releases, and the post is unchanged.
+firmwareScanPost() {
+    local scanfile=/tmp/fog.firmware.scan.json
+    local fwpost=/tmp/fog.firmware.post
+    local fw devcount
+    fwScanFile=""
+    rm -f "$scanfile"
+    dots "Collecting firmware inventory"
+    if ! firmwareScan; then
+        echo "Skipped"
+        debugPause
+        echo " * No firmware inventory: $fwScanWhy"
+        return 1
+    fi
+    echo "Done"
+    debugPause
+    printf '%s' "$fwScan" > "$scanfile" && fwScanFile=$scanfile
+    fw=$(printf '%s' "$fwScan" | jq -c 'del(.Devices[].Releases)')
+    # The summary lists only the devices the server can store: the server
+    # skips a device with no Name or DeviceId (HostFirmware::parse() in
+    # fogproject). fwupd also reports devices with neither, and listing them
+    # here showed more devices than the host's Firmware tab. The post still
+    # sends the whole list; the server decides what it keeps.
+    devcount=$(printf '%s' "$fw" | jq -r '[.Devices[] | select(.Name and .DeviceId)] | length')
+    echo
+    echo "   +-----------------------------------------+"
+    echo "   |           Firmware Inventory            |"
+    echo "   +-----------------------------------------+"
+    if [[ $devcount -eq 0 ]]; then
+        echo "   No device reported firmware."
+    else
+        printf '%s' "$fw" | jq -r '.Devices[] | select(.Name and .DeviceId) | "\(.Name)\t\(.Version // "no version")"' | while IFS=$'\t' read -r devname devversion; do
+            printf '   %-44s %s\n' "${devname//[[:cntrl:]]/}" "${devversion//[[:cntrl:]]/}"
+        done
+    fi
+    echo
+    dots "Sending firmware inventory"
+    # The body goes through a file, never an argument. Linux caps one
+    # argument at 128 KB, and a host with many devices (a dock, Thunderbolt)
+    # can pass that. urlEncode hands its value to jq as an argument, and
+    # callServer hands the body to curl as one, so both would fail. jq -sR
+    # reads stdin instead, and curl reads "--data @file" from the file.
+    {
+        printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
+        printf '%s' "$fw" | base64 -w0 | jq -sRj '@uri'
+    } > "$fwpost"
+    # One attempt, no retry: callServer returns non-zero on a 404 (a server
+    # without service/firmware.php) and on a network error, and neither stops
+    # the task.
+    if callServer "${web}service/firmware.php" "@$fwpost" && [[ $serverBody == "##" ]]; then
+        echo "Done"
+    else
+        echo "Skipped"
+        echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
+    fi
+    debugPause
+    return 0
 }
 # Reads the detail fields of one disk from `smartctl -j -a` (fogproject#2354)
 # and sets them in globals, because a caller needs all of them and a subshell

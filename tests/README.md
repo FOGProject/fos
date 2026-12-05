@@ -138,6 +138,32 @@ tests/checks/firmware-inventory.sh
                               # the compact JSON byte for byte. A reply other
                               # than ## or a 404 prints Skipped with the reason,
                               # with one attempt. bin/fog has the firmware arm
+tests/checks/firmware-update.sh
+                              # the Firmware Update task (fogproject#2457 phase
+                              # 2), all of bin/fog.fwupdate with the real
+                              # funcs.sh and doubles for fwupdtool, jcat-tool,
+                              # timeout and curl, over a fixture from a real
+                              # fwupd 2.0.4 scan. Metadata and CABs come from
+                              # service/firmware-cache.php; the signature is
+                              # checked one PKCS#7 blob at a time (ADR-0025),
+                              # so tampered metadata, no keys, no GnuTLS, a
+                              # forged .jcat Id and a forged signer name are all
+                              # refused with one reason line and no install. A
+                              # CAB whose SHA-256 differs is not installed.
+                              # Capsule and dbx devices are skipped. The pick is
+                              # the highest is-upgrade release under sort -V.
+                              # The verdict comes from the re-scan (Done,
+                              # pending reboot, failed), not the exit code. A
+                              # failed download, a timeout and an unchanged
+                              # version each print one reason line, and every
+                              # case still scans, posts and completes. A debug
+                              # run (isdebug=yes, the real debugPause) still
+                              # handles every device. At most eight signatures
+                              # are checked. The real dots keeps one dot after
+                              # a long label. With -b, the overlay lvfs.conf
+                              # and lvfs-testing.conf must equal the files
+                              # fwupd built in fssource<arch>/, apart from
+                              # Enabled
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first

@@ -8,7 +8,8 @@
 # metadata that is already on disk and only `refresh` uses the network. Without
 # a metadata remote, the list shows the installed versions and no available
 # updates. A scan that fails is a result, not an error: the task says why and
-# completes.
+# completes. The scan and the post are firmwareScanPost() in funcs.sh, which
+# the Firmware Update task (fog.fwupdate) shares.
 . /usr/share/fog/lib/funcs.sh
 clearScreen
 displayBanner
@@ -32,77 +33,7 @@ done
 echo "Done"
 debugPause
 
-dots "Collecting firmware inventory"
-fw=""
-why=""
-if ! command -v fwupdtool >/dev/null 2>&1; then
-    why="this FOS build has no fwupdtool"
-else
-    # --json prints the device list on stdout and most warnings on stderr.
-    # Not all of them: on a machine without UEFI capsule support, fwupd 2.0.4
-    # prints a "See https://github.com/fwupd/fwupd/wiki/PluginFlag:..." line
-    # on stdout before the JSON. So jq reads from the first line that opens
-    # the object. timeout stops a plugin that waits on a device that never
-    # answers (exit 124).
-    fw=$(timeout 90 fwupdtool get-devices --json 2>/tmp/fwupdtool.err)
-    rc=$?
-    if [[ $rc -eq 124 ]]; then
-        why="fwupdtool did not finish in 90 seconds"
-    elif [[ $rc -ne 0 ]]; then
-        why="fwupdtool exited with status $rc: $(tail -n 1 /tmp/fwupdtool.err 2>/dev/null)"
-    elif ! fw=$(printf '%s\n' "$fw" | sed -n '/^{/,$p' | jq -ce '.Devices | arrays | {Devices: .}' 2>/dev/null) || [[ -z $fw ]]; then
-        # jq -c also drops the pretty-print whitespace, which keeps the POST body small.
-        why="fwupdtool did not return a device list"
-        fw=""
-    fi
-fi
-if [[ -n $why ]]; then
-    echo "Skipped"
-    debugPause
-    echo " * No firmware inventory: $why"
-else
-    echo "Done"
-    debugPause
-    # The summary lists only the devices the server can store: the server
-    # skips a device with no Name or DeviceId (HostFirmware::parse() in
-    # fogproject). fwupd also reports devices with neither, and listing them
-    # here showed more devices than the host's Firmware tab. The post still
-    # sends the whole list; the server decides what it keeps.
-    devcount=$(printf '%s' "$fw" | jq -r '[.Devices[] | select(.Name and .DeviceId)] | length')
-    echo
-    echo "   +-----------------------------------------+"
-    echo "   |           Firmware Inventory            |"
-    echo "   +-----------------------------------------+"
-    if [[ $devcount -eq 0 ]]; then
-        echo "   No device reported firmware."
-    else
-        printf '%s' "$fw" | jq -r '.Devices[] | select(.Name and .DeviceId) | "\(.Name)\t\(.Version // "no version")"' | while IFS=$'\t' read -r devname devversion; do
-            printf '   %-44s %s\n' "${devname//[[:cntrl:]]/}" "${devversion//[[:cntrl:]]/}"
-        done
-    fi
-    echo
-    dots "Sending firmware inventory"
-    # The body goes through a file, never an argument. Linux caps one
-    # argument at 128 KB, and a host with many devices (a dock, Thunderbolt)
-    # can pass that. urlEncode hands its value to jq as an argument, and
-    # callServer hands the body to curl as one, so both would fail. jq -sR
-    # reads stdin instead, and curl reads "--data @file" from the file.
-    fwpost=/tmp/fog.firmware.post
-    {
-        printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
-        printf '%s' "$fw" | base64 -w0 | jq -sRj '@uri'
-    } > "$fwpost"
-    # One attempt, no retry: callServer returns non-zero on a 404 (a server
-    # without service/firmware.php) and on a network error, and neither stops
-    # the task.
-    if callServer "${web}service/firmware.php" "@$fwpost" && [[ $serverBody == "##" ]]; then
-        echo "Done"
-    else
-        echo "Skipped"
-        echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
-    fi
-    debugPause
-fi
+firmwareScanPost
 echo
 echo " * Press [Enter] key to continue"
 read -t 300 -p ""
