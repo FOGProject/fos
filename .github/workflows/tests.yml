@@ -13,8 +13,9 @@ name: Tests
 # Not a push trigger, and not out of caution: fogproject's equivalent was
 # push-triggered once and the workflow it called pushed a commit back, which
 # re-triggered the stub and put ~30 commits on dev-branch in 20 minutes. This
-# one calls a workflow that writes nothing at all, but the trigger stays a PR
-# trigger so that stays true by construction rather than by review.
+# one calls a workflow that writes nothing at all, but the triggers stay PR
+# and merge-queue events, never a push, so that stays true by construction
+# rather than by review.
 #
 # Added because fos's other four workflows are all release or
 # workflow_dispatch, so until now not one of the fifteen assertion harnesses in
@@ -22,6 +23,10 @@ name: Tests
 
 on:
   pull_request:
+  # The merge queue tests its temporary merge ref with this event. Without it
+  # the required check never reports there, and the entry is ejected. It is
+  # not a push, so this stays a workflow that cannot re-trigger itself.
+  merge_group:
 
 jobs:
   suite:

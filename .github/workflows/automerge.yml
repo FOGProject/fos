@@ -1,0 +1,82 @@
+name: Auto-merge
+
+# Arms GitHub's auto-merge on a pull request as soon as it is opened. The
+# ruleset on the default branch sends merges through the MERGE QUEUE, so a
+# pull request with green checks still waits until something asks for the
+# merge. Armed at open, GitHub enqueues it the moment its required checks pass.
+#
+# A non-draft pull request from this repository therefore MERGES ITSELF once
+# its checks pass. To hold one back, open it as a DRAFT; marking it ready for
+# review arms it then. `gh pr merge <n> --disable-auto` turns it off for one.
+#
+# A merge here publishes nothing. A release still needs its own trigger.
+#
+# Copied from FOGProject/fogproject's automerge.yml, which records why each
+# part is shaped this way. The short form is in the comments below.
+
+on:
+  pull_request:
+    # `ready_for_review` is not a default type: without it, taking a pull
+    # request out of draft would arm nothing.
+    types: [opened, ready_for_review]
+
+# Auto-merge is gated on contents write, not on pull-request write alone
+# (established in fogproject from a failing run).
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  arm:
+    name: arm auto-merge
+    # Same-repo only: a fork's merge is a maintainer's decision. Base: the
+    # default branch, the one whose ruleset carries the merge queue. Head: a
+    # `maint/` branch is a long-lived maintenance line, and merging one into
+    # the default branch is a person's decision, not merge-on-green.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == 'master'
+      && !github.event.pull_request.draft
+      && !startsWith(github.event.pull_request.head.ref, 'maint/')
+
+    runs-on: ubuntu-latest
+
+    steps:
+      # The App token is required. A merge queue entry enqueued by
+      # GITHUB_TOKEN raises a `merge_group` event that starts no workflow, so
+      # the entry waits for checks that never come and is ejected.
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      # Auto-merge on a base with no required checks merges the moment the
+      # pull request opens. Read what GitHub enforces, and refuse to arm.
+      - name: Refuse to arm without required checks
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          n=$(gh api "repos/${{ github.repository }}/rules/branches/$BASE" \
+            --jq '[.[] | select(.type == "required_status_checks")
+                   | .parameters.required_status_checks[]] | length')
+          if [ "${n:-0}" -lt 1 ]; then
+            echo "::error::$BASE has no required status checks, so auto-merge would merge untested. Not arming."
+            exit 1
+          fi
+          echo "$BASE enforces $n required checks; arming."
+
+      # --merge: the ruleset's merge queue uses merge commits. Not
+      # continue-on-error: a failure to arm must show, not read as success.
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr merge "$PR" \
+            --repo "${{ github.repository }}" \
+            --merge \
+            --auto
