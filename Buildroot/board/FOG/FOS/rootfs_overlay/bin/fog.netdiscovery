@@ -1,0 +1,178 @@
+#!/bin/bash
+#
+# Network Discovery task (fogproject#2477): listens for LLDP on every physical
+# NIC, shows the switch and port it heard on each one, and sends the result to
+# the server. It listens only. lldpd runs with -r (receive only), so the host
+# never sends a frame to the switch, and `ip link set up` raises the link
+# without giving it an address. lldpd is never started at boot: the post-build
+# script removes its init script (tests/checks/lldpd-no-boot.sh).
+# A task that hears nothing is a result, not an error: no lldpd, an lldpd that
+# does not start, no link and no neighbor each print one reason line, the host
+# is still reported with its interfaces, and the task completes.
+. /usr/share/fog/lib/funcs.sh
+clearScreen
+displayBanner
+
+dots "Attempting to checkin"
+res=""
+count=0
+sysuuid=$(dmidecode -s system-uuid)
+sysuuid=${sysuuid,,}
+while [[ $res != "##@GO" ]]; do
+    callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
+    res="$serverBody"
+    if [[ $count -ge 10 ]]; then
+        echo "Failed"
+        debugPause
+        handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
+    fi
+    let count+=1
+    usleep 5000000
+done
+echo "Done"
+debugPause
+
+ndpost=/tmp/fog.netdiscovery.post
+ndlog=/tmp/lldpd.log
+ndwait=65
+ndstep=5
+# Turns `lldpcli -f json0 show neighbors details` into {"<interface>":[neighbor,...]}.
+# json0 writes every number as a string and every yes/no as a boolean, and the
+# PVID is a flag on the VLAN entry (pvid: true), not a value of its own. A key
+# the neighbor did not send is null. Autoneg is not read with // : jq treats
+# false as missing there, and a switch port with auto-negotiation off must
+# stay false.
+ndfilter='
+  def clean: if type == "string" then gsub("[[:cntrl:]]"; "") else . end;
+  def first_value($a): ($a? // []) | .[0]? | .value? // null;
+  [(.lldp[0].interface // [])[]
+   | {key: .name, value: {
+       Protocol: (.via // null),
+       ChassisId: first_value(.chassis[0].id),
+       SysName: first_value(.chassis[0].name),
+       MgmtIp: first_value(.chassis[0]["mgmt-ip"]),
+       PortId: first_value(.port[0].id),
+       PortDescr: first_value(.port[0].descr),
+       Pvid: (([(.vlan // [])[] | select(.pvid == true) | .["vlan-id"]] | first) | (tonumber? // null)),
+       Vlans: ([(.vlan // [])[] | .["vlan-id"] | tostring] | if length == 0 then null else join(",") end),
+       Autoneg: (.port[0]["auto-negotiation"][0]? | if type == "object" and has("enabled") then .enabled else null end)
+     } | map_values(clean)}]
+  | group_by(.key) | map({(.[0].key): map(.value)}) | add // {}'
+
+# The physical interfaces: the entries of /sys/class/net with a device link.
+ndifs=()
+for d in /sys/class/net/*; do
+    [[ -L $d/device ]] && ndifs+=("${d##*/}")
+done
+for i in "${ndifs[@]}"; do
+    ip link set "$i" up >/dev/null 2>&1
+done
+
+ndjson='{}'
+ndwhy=""
+ndpid=""
+if ! command -v lldpd >/dev/null 2>&1; then
+    echo " * This FOS build has no lldpd"
+else
+    dots "Listening for LLDP"
+    lldpd -r -dd 2>"$ndlog" &
+    ndpid=$!
+    sleep 2
+    if ! kill -0 "$ndpid" 2>/dev/null; then
+        echo "Failed"
+        echo " * lldpd did not start: $(tail -n 1 "$ndlog" 2>/dev/null)"
+        ndpid=""
+    else
+        ndwaited=0
+        while [[ $ndwaited -lt $ndwait ]]; do
+            sleep "$ndstep"
+            ndwaited=$((ndwaited + ndstep))
+            ndraw=$(lldpcli -f json0 show neighbors details 2>/dev/null)
+            ndnow=$(printf '%s' "$ndraw" | jq -c "$ndfilter" 2>/dev/null) && ndjson=$ndnow
+            # Stop early when at least one interface has a link and every
+            # interface with a link has a neighbor.
+            ndcarrier=0
+            ndall=1
+            for i in "${ndifs[@]}"; do
+                [[ $(cat "/sys/class/net/$i/carrier" 2>/dev/null) == 1 ]] || continue
+                ndcarrier=$((ndcarrier + 1))
+                [[ $(printf '%s' "$ndjson" | jq -r --arg i "$i" 'has($i)' 2>/dev/null) == true ]] || ndall=0
+            done
+            [[ $ndcarrier -gt 0 && $ndall -eq 1 ]] && break
+        done
+        echo "Done"
+        kill "$ndpid" 2>/dev/null
+        wait "$ndpid" 2>/dev/null
+    fi
+fi
+debugPause
+
+# One entry per physical interface, with or without neighbors. A speed of -1
+# (no link) or an unreadable file is null, and so is a duplex that is not
+# known.
+ndrows=""
+ndheard=0
+ndlinks=0
+for i in "${ndifs[@]}"; do
+    nmac=$(cat "/sys/class/net/$i/address" 2>/dev/null)
+    nspeed=$(cat "/sys/class/net/$i/speed" 2>/dev/null)
+    nduplex=$(cat "/sys/class/net/$i/duplex" 2>/dev/null)
+    ndrows+=$(printf '%s\t%s\t%s\t%s' "$i" "$nmac" "$nspeed" "$nduplex")$'\n'
+    [[ $(cat "/sys/class/net/$i/carrier" 2>/dev/null) == 1 ]] && ndlinks=$((ndlinks + 1))
+    [[ $(printf '%s' "$ndjson" | jq -r --arg i "$i" 'has($i)' 2>/dev/null) == true ]] && ndheard=$((ndheard + 1))
+done
+ndresult=$(printf '%s' "$ndrows" | jq -Rsc --argjson nb "$ndjson" '
+    def clean: if type == "string" then gsub("[[:cntrl:]]"; "") else . end;
+    {Interfaces: (split("\n") | map(select(length > 0) | split("\t")) | map(
+        (.[2] | tonumber? // null) as $s
+        | {Name: (.[0] | clean), Mac: (.[1] | clean),
+           SpeedMbps: (if $s == null or $s < 0 then null else $s end),
+           Duplex: (.[3] | clean | if . == "" or . == "unknown" then null else . end),
+           Neighbors: ($nb[.[0]] // [])}))}')
+
+echo
+echo "   +----------------------------------------------------------------------------+"
+echo "   |                             Network Discovery                              |"
+echo "   +----------------------------------------------------------------------------+"
+if [[ ${#ndifs[@]} -eq 0 ]]; then
+    echo "   No network interface found."
+else
+    printf '%s' "$ndresult" | jq -r '.Interfaces[] | . as $if
+        | (if (.Neighbors | length) == 0 then [null] else .Neighbors end)[]
+        | [$if.Name, $if.Mac, ($if.SpeedMbps | if . == null then "unknown" else "\(.) Mbps" end),
+           (if . == null then "No LLDP heard" else (.SysName // .ChassisId // "-") end),
+           (if . == null then "" else (.PortId // "-") end),
+           (if . == null then "" else ((.Pvid // .Vlans // "-") | tostring) end)] | @tsv' |
+        while IFS=$'\t' read -r nname nmac nspeed nswitch nport nvlan; do
+            printf '   %-8s %-17s %-12s %-20s %-16s %s\n' "${nname//[[:cntrl:]]/}" "${nmac//[[:cntrl:]]/}" \
+                "${nspeed//[[:cntrl:]]/}" "${nswitch//[[:cntrl:]]/}" "${nport//[[:cntrl:]]/}" "${nvlan//[[:cntrl:]]/}"
+        done
+fi
+echo
+# One reason line when nothing was heard. A missing lldpd or a failed start
+# already said why above.
+if [[ $ndheard -eq 0 && ${#ndifs[@]} -gt 0 && -n $ndpid ]]; then
+    if [[ $ndlinks -eq 0 ]]; then
+        echo " * No interface has a link, so no LLDP was heard"
+    else
+        echo " * No LLDP neighbor was heard on the interfaces with a link"
+    fi
+fi
+
+dots "Sending network discovery"
+# The body goes through a file, never an argument (see firmwareScanPost).
+{
+    printf 'mac=%s&netdiscovery=' "$(urlEncode "$mac")"
+    printf '%s' "$ndresult" | base64 -w0 | jq -sRj '@uri'
+} > "$ndpost"
+if callServer "${web}service/netdiscovery.php" "@$ndpost" && [[ $serverBody == "##" ]]; then
+    echo "Done"
+else
+    echo "Skipped"
+    echo " * The server did not record the network discovery: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
+fi
+debugPause
+echo
+echo " * Press [Enter] key to continue"
+read -t 300 -p ""
+. /bin/fog.nonimgcomplete
