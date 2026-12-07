@@ -1115,6 +1115,111 @@ check "$([[ -n $clean && -n $done_ && $clean -lt $done_ ]] && echo before)" befo
 refs=$(grep -n 'fogcontent\(url\|pin\|token\|manifest\)' "$REPO_LIB/funcs.sh" | grep -v '^[0-9]*:[[:space:]]*#' | grep -v -e 'fogcontent\.' )
 check "$(grep -c '\$fogcontent\(url\|pin\|token\|manifest\)\|\${fogcontent' <<<"$refs")" 0 'no code reads a fogcontent* shell variable'
 
+# ---- 12. fog.download mounts NFS only for what still needs it (fogproject#2498) --
+# The real bin/fog.download runs from a sandbox copy. The fog.curl double above
+# is the node. The NFS mount, the restore and the post-download script are
+# doubles that write one line each to events.log, so the order is visible.
+DLS="$SANDBOX/dl"
+mkdir -p "$DLS"
+# funcs.sh is the section 1 sandbox copy with /images/ rewritten too, so
+# completeTasking() finds the sandbox postdownloadscripts. fog.imgcomplete is
+# rewritten so completeTasking() sources its double.
+sed -e "s#/images/#$SANDBOX/images/#g" \
+    -e "s#\. /bin/fog\.imgcomplete#. $SANDBOX/bin/fog.imgcomplete#g" \
+    "$SANDBOX/funcs.sh" > "$DLS/funcs.sh"
+# fog.download: /tmp/ first (the sandbox lives under /tmp/), then /images/,
+# funcs.sh and every ". /bin/fog.<name>". The stubs go in right before
+# findHDDInfo, after preparePartitions() and putDataBack() are defined.
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
+    -e "s#/images/#$SANDBOX/images/#g" \
+    -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $DLS/funcs.sh#" \
+    -e "s#\. /bin/fog\.#. $SANDBOX/bin/fog.#g" \
+    -e "s#^findHDDInfo\$#. $SANDBOX/stubs.sh\n&#" \
+    "$OVERLAY/bin/fog.download" > "$DLS/fog.download"
+cp "$OVERLAY/bin/fog.checkimgvar" "$SANDBOX/bin/fog.checkimgvar"
+# fog.mount: MOUNT, then the share's .mntcheck and a fog.postdownload that
+# records imagePath and whether ctToken is set. $MOUNT_FAIL fails it the way
+# fog.mount fails; $MOUNT_NO_MNTCHECK mounts but writes no .mntcheck.
+cat > "$SANDBOX/bin/fog.mount" <<'EOF'
+echo "MOUNT" >> "$SANDBOX/events.log"
+[[ -n $MOUNT_FAIL ]] && handleError "Could not mount images folder ($0)\n   Args Passed: $*\n    Reason: double"
+mkdir -p "$SANDBOX/images/postdownloadscripts"
+[[ -z $MOUNT_NO_MNTCHECK ]] && : > "$SANDBOX/images/.mntcheck"
+printf '%s\n' 'echo "POSTDOWNLOAD imagePath=[$imagePath] token=[${ctToken+set}]" >> "$SANDBOX/events.log"' > "$SANDBOX/images/postdownloadscripts/fog.postdownload"
+EOF
+printf 'echo "CHECKMOUNT" >> "$SANDBOX/events.log"\n' > "$SANDBOX/bin/fog.checkmount"
+for f in fog.checkin fog.inventory fog.imgcomplete; do
+    printf ':\n' > "$SANDBOX/bin/$f"
+done
+printf '#!/bin/bash\nexit 0\n' > "$SANDBOX/bin/fog.statusreporter"
+chmod +x "$SANDBOX/bin/fog.statusreporter"
+cat > "$SANDBOX/stubs.sh" <<'EOF'
+findHDDInfo() { hd=/dev/fogtest; disks="$hd"; }
+diskHealthCheck() { :; }
+verifySelectedDisk() { :; }
+preparePartitions() { :; }
+putDataBack() { echo "RESTORE $(contentOn && echo yes || echo no)" >> "$SANDBOX/events.log"; }
+EOF
+# The EXIT trap shows a variable's value after fog.download ends, error or not.
+printf '%s\n' 'trap '\''echo "EXIT victim=[$victim]" >> "$SANDBOX/events.log"'\'' EXIT' '. "$SANDBOX/dl/fog.download"' > "$DLS/run.sh"
+mkreply "$SANDBOX/reply12.txt"
+mkreply "$SANDBOX/empty12.txt" "" "" "" ""
+DLCMD="$BASECMD type=down osClass=linux storage=10.0.0.5:/images/"
+# dl_run <reply file or -> <extra kernel args> [env assignment...] -> OUT, RC, EV
+dl_run() {
+    local reply="$1" extra="$2"
+    shift 2
+    rm -rf "$SANDBOX/images/.mntcheck" "$SANDBOX/images/postdownloadscripts" "$SANDBOX/events.log"
+    case_run "$DLCMD $extra" <<<"$([[ $# -gt 0 ]] && printf 'export %s\n' "$@")
+[[ $reply != - ]] && install_reply \"$reply\"
+bash \"\${DLRUN:-\$SANDBOX/dl/fog.download}\""
+    EV=$(cat "$SANDBOX/events.log" 2>/dev/null)
+}
+IMG12="$SANDBOX/images/win"
+# HTTPS: the restore, then the mount, then the post-download scripts
+dl_run "$SANDBOX/reply12.txt" "" NODE_TOKENS="$TOKEN"
+check "$RC" 0 'HTTPS deploy through fog.download: completes'
+check "$EV" "$(printf 'RESTORE yes\nMOUNT\nPOSTDOWNLOAD imagePath=[%s] token=[]' "$IMG12")" 'HTTPS deploy: no mount before the restore, one mount after it, then the post-download scripts with imagePath on the share and no token'
+hasnt "$EV" "CHECKMOUNT" 'HTTPS deploy: fog.checkmount never runs'
+has "$OUT" "Checking Mounted File System" 'HTTPS deploy: the late mount is checked'
+# NFS: the server sends the four values empty, or no values file at all
+for reply in "$SANDBOX/empty12.txt" -; do
+    dl_run "$reply" ""
+    check "$RC" 0 "NFS deploy ($reply): completes"
+    check "$EV" "$(printf 'MOUNT\nCHECKMOUNT\nRESTORE no\nPOSTDOWNLOAD imagePath=[%s] token=[]' "$IMG12")" "NFS deploy ($reply): one mount and its check before the restore, then the post-download scripts"
+    has "$OUT" "Reading the image over NFS" "NFS deploy ($reply): the NFS line is printed"
+done
+# HTTPS, and the node answers 404: the task fails and nothing is mounted
+dl_run "$SANDBOX/reply12.txt" "" NODE_FORCE_CODE=404
+check "$RC" 1 'HTTPS deploy with a 404 from the node: the task fails'
+has "$OUT" "HTTPS image read from storage node 10.0.0.5 failed (the manifest request answered HTTP 404)" 'HTTPS deploy with a 404: the contentFail() line'
+hasnt "$EV" "MOUNT" 'HTTPS deploy with a 404: no NFS mount'
+# HTTPS, and the late mount fails: the task fails before the post-download scripts
+dl_run "$SANDBOX/reply12.txt" "" MOUNT_FAIL=1
+check "$RC" 1 'HTTPS deploy with a failed late mount: the task fails'
+has "$OUT" "Could not mount images folder" 'HTTPS deploy with a failed late mount: the fog.mount line'
+has "$EV" "RESTORE yes" 'HTTPS deploy with a failed late mount: the mount came after the restore'
+hasnt "$EV" "POSTDOWNLOAD" 'HTTPS deploy with a failed late mount: no post-download script runs'
+# HTTPS, and the late mount has no .mntcheck: the task fails, no blame.php
+dl_run "$SANDBOX/reply12.txt" "" MOUNT_NO_MNTCHECK=1
+check "$RC" 1 'HTTPS deploy with no .mntcheck on the late mount: the task fails'
+has "$OUT" "Could not verify mount point for the post-download scripts" 'HTTPS deploy with no .mntcheck: the line names the post-download scripts'
+hasnt "$EV" "POSTDOWNLOAD" 'HTTPS deploy with no .mntcheck: no post-download script runs'
+hasnt "$(cat "$SANDBOX/argv.log" 2>/dev/null)" "blame.php" 'HTTPS deploy with no .mntcheck: no blame.php request'
+# contentDeploy readonly on the kernel line: the task fails before the restore
+dl_run "$SANDBOX/reply12.txt" 'a;readonly${IFS}contentDeploy=0;b=1'
+check "$RC" 1 'a readonly contentDeploy: the task fails'
+has "$OUT" "the variable contentDeploy" 'a readonly contentDeploy: the line names the variable'
+hasnt "$EV" "RESTORE" 'a readonly contentDeploy: no restore'
+hasnt "$EV" "MOUNT" 'a readonly contentDeploy: no mount'
+# contentDeploy a nameref on the kernel line: the same, and the target keeps its value
+dl_run "$SANDBOX/reply12.txt" 'victim=keep a;declare${IFS}-n${IFS}contentDeploy=victim;b=1' DLRUN="$DLS/run.sh"
+check "$RC" 1 'a nameref contentDeploy: the task fails'
+has "$OUT" "the variable contentDeploy" 'a nameref contentDeploy: the line names the variable'
+hasnt "$EV" "RESTORE" 'a nameref contentDeploy: no restore'
+hasnt "$EV" "MOUNT" 'a nameref contentDeploy: no mount'
+has "$EV" "EXIT victim=[keep]" 'a nameref contentDeploy: the variable it points at keeps its value'
+
 if [[ $fails -gt 0 ]]; then
     echo "FAILED: $fails"
     exit 1
