@@ -1,8 +1,6 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
 . /bin/fog.checkin
-. /bin/fog.mount
-. /bin/fog.checkmount
 . /bin/fog.checkimgvar
 hd=""
 disks=""
@@ -10,6 +8,29 @@ disk=""
 parts=""
 part=""
 imagePath="/images/$img"
+# HTTPS or NFS for the image data, decided before the partition table or any disk
+# is written (fos#126). On HTTPS, imagePath now names the staged mirror in /tmp.
+# It comes before the NFS mount, so an HTTPS deploy reads no NFS share until the
+# post-download scripts (fogproject#2498).
+stageContentImage
+# contentOn() is false after contentCleanup, so the choice is kept here for the
+# late mount below. The kernel line can give this name an attribute (readonly,
+# nameref), so it is checked before the assignment and read back after it.
+contentNamePlain contentDeploy || handleError "The kernel line gave the variable contentDeploy an attribute (readonly, nameref, ...). Remove contentDeploy from the kernel arguments ($0)\n   Args Passed: $*"
+# Each branch compares against its own literal, so no second variable is
+# exposed to the kernel line.
+if contentOn; then
+    contentDeploy=1
+    [[ $contentDeploy == 1 ]]
+else
+    contentDeploy=0
+    [[ $contentDeploy == 0 ]]
+fi || handleError "The variable contentDeploy did not keep the value fog.download assigned. Remove contentDeploy from the kernel arguments ($0)\n   Args Passed: $*"
+# NFS deploy: mount the share before the restore, as always.
+if [[ $contentDeploy == 0 ]]; then
+    . /bin/fog.mount
+    . /bin/fog.checkmount
+fi
 origmac=$mac
 mac=$(getMACAddresses | base64)
 . /bin/fog.inventory "true"
@@ -256,9 +277,6 @@ putDataBack() {
             ;;
     esac
 }
-# HTTPS or NFS for the image data, decided before the partition table or any disk
-# is written (fos#126). On HTTPS, imagePath now names the staged mirror in /tmp.
-stageContentImage
 findHDDInfo
 # SMART health before anything is written. Always recorded; warns or stops only when the server sends diskcheck (#2354)
 if [[ $imgType == mpa ]]; then
@@ -273,4 +291,19 @@ verifySelectedDisk
 # completeTasking sources the post-download scripts in this shell. They must not
 # see the token, the ct* variables or the mirror, and they read imagePath.
 contentCleanup
+# HTTPS deploy: mount the share now, for the post-download scripts only. No
+# fog.checkmount here: its blame.php call puts the task back in the queue, and
+# the image is already written and checked. A failed mount or a missing
+# .mntcheck fails the task instead (fogproject#2498).
+if [[ $contentDeploy == 1 ]]; then
+    . /bin/fog.mount
+    dots "Checking Mounted File System"
+    if [[ ! -f /images/.mntcheck ]]; then
+        echo "Failed"
+        debugPause
+        handleError "Could not verify mount point for the post-download scripts ($0)\n   Args Passed: $*"
+    fi
+    echo "Done"
+    debugPause
+fi
 completeTasking
