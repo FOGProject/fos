@@ -42,21 +42,21 @@ found=0
 newest_id=""
 newest_at=""
 while read -r id key created; do
-  [[ -z "${id:-}" ]] && continue
-  [[ "$key" == "$keep" ]] && found=1
-  if [[ -z $newest_at || "$created" > "$newest_at" ]]; then
-    newest_at="$created"
-    newest_id="$id"
-  fi
+    [[ -z "${id:-}" ]] && continue
+    [[ "$key" == "$keep" ]] && found=1
+    if [[ -z $newest_at || "$created" > "$newest_at" ]]; then
+        newest_at="$created"
+        newest_id="$id"
+    fi
 done <<< "$list"
 
 if [[ $found -eq 0 ]]; then
-  echo "Kept key $keep is not in the cache list. Nothing deleted."
-  exit 0
+    echo "Kept key $keep is not in the cache list. Nothing deleted."
+    exit 0
 fi
 
 while read -r id key created; do
-  [[ -z "${id:-}" || "$key" == "$keep" || "$id" == "$newest_id" ]] && continue
-  echo "Deleting cache $id: $key"
-  gh cache delete "$id" || echo "::warning::could not delete cache $id"
+    [[ -z "${id:-}" || "$key" == "$keep" || "$id" == "$newest_id" ]] && continue
+    echo "Deleting cache $id: $key"
+    gh cache delete "$id" || echo "::warning::could not delete cache $id"
 done <<< "$list"

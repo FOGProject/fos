@@ -87,6 +87,8 @@ jobs:
       # installation. Every job that prunes mints its own.
       - uses: actions/create-github-app-token@v3
         id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
         with:
           permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
@@ -161,6 +163,8 @@ jobs:
 
       - uses: actions/create-github-app-token@v3
         id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
         with:
           permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
@@ -236,6 +240,8 @@ jobs:
 
       - uses: actions/create-github-app-token@v3
         id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
         with:
           permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
@@ -310,6 +316,8 @@ jobs:
 
       - uses: actions/create-github-app-token@v3
         id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
         with:
           permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
@@ -434,6 +442,8 @@ jobs:
 
       - uses: actions/create-github-app-token@v3
         id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
         with:
           permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
@@ -568,6 +578,8 @@ jobs:
 
       - uses: actions/create-github-app-token@v3
         id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
         with:
           permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
@@ -699,6 +711,8 @@ jobs:
 
       - uses: actions/create-github-app-token@v3
         id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
         with:
           permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
