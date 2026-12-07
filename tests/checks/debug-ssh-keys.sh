@@ -61,6 +61,7 @@ cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#/proc/cmdline#$SANDBOX/cmdline#g" \
     -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
+    -e "s#/tmp/fogcontent\.#$SANDBOX/fogcontent.#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 # One case: $1 = the kernel command line, $2 = the hostinfo reply. Runs in a

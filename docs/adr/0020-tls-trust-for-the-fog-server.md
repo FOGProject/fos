@@ -65,6 +65,21 @@ iPXE's job (HTTPS with the FOG CA built in), on the server side.
 A server on plain `http://` is unaffected, which is most of them today: there
 is no certificate to check, so nothing changes for them.
 
+## Amendment: `--node-pin` for a storage node (fos#126)
+
+A deploy can stream the image from a storage node over HTTPS (fogproject
+ADR 0046). The node is not the FOG server, so `fogpin=` does not apply to it.
+`fog.curl --node-pin <pin> <curl arguments>` pins the node's key with
+`-k --pinnedpubkey "sha256//<pin>"`, in place of `fogpin=`. The pin is the one
+the FOG server sent in the `hostinfo.php` reply for that node.
+
+There is no fallback. An empty or missing pin exits 2 with no request. The
+verified and insecure modes are never used, and no state file is written. A
+mismatch exits 90 and prints one line that names the storage node, not the FOG
+server. Every content request goes through `fog.curl --node-pin`, so the rule
+that no call site runs `curl` directly still holds.
+`tests/checks/tls-trust.sh` cases 13 to 17 cover it.
+
 ## Consequences
 
 - The init carries Buildroot's `ca-certificates` (about 220 KB) on all three

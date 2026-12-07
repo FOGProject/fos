@@ -220,6 +220,7 @@ tests/checks/tmp-size.sh                 # /tmp is real tmpfs, sized from ramdis
 tests/checks/perftest.sh                 # Performance Test task: rates, sampled image, dev/ share, bottleneck (fos#55)
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
+tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download (fos#126; ADR-0020, ADR-0023)
 tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
 tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule staged on the ESP then judged after the reboot, BitLocker/ESP/no-cod skips, dbx left to fog.fwdbx, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
 tests/checks/firmware-dbx.sh             # fog.fwdbx: refused on BitLocker, on a revoked FOG shim or ESP *.efi (hash or X.509, real openssl), on an unchecked entry type; no --force (ADR-0025, fos#248)
@@ -449,7 +450,10 @@ and add a new ADR for any similarly hard-to-reverse decision:
   file injected into `init.xz`: iPXE delivers both over the same channel, an
   injected pin goes stale on certificate rotation, and a pin must come from
   wherever `web=` comes from. The `fogpin=` parser drops base64 padding, so
-  `fog.curl` restores it. Guarded by `tests/checks/tls-trust.sh`.
+  `fog.curl` restores it. `fog.curl --node-pin <pin>` is the call to a storage
+  node for the HTTPS image deploy: it pins the node's key in place of `fogpin=`,
+  exits 2 with no request on an empty pin, and exits 90 on a mismatch. Guarded
+  by `tests/checks/tls-trust.sh`.
 
 - **0021 — initramfs for every arch.** x64/x86 now ship an xz cpio initramfs
   (same names, `init.xz`/`init_32.xz`) instead of an ext2 image booted as a
@@ -485,8 +489,29 @@ and add a new ADR for any similarly hard-to-reverse decision:
   sources the reply. It splits the reply into shell statements by quoting
   rules, keeps only `export NAME='one escapeshellarg token'`, and drops
   `hostadpass` and `hostproductkey`. Do not loosen that filter, and do not
-  call `loadTaskInfo()` from a sub-script. Guarded by
-  `tests/checks/register-continue.sh`.
+  call `loadTaskInfo()` from a sub-script. The four `fogcontent*` statements
+  (HTTPS image deploy, fos#126) go to `/tmp/fogcontent.vars`, never to
+  `hinfo.continue`. FOS asks for them with `content=1` (not on the USB path).
+  `readContentVars()` parses that file as text into the non-exported `ctUrl`,
+  `ctPin`, `ctToken` and `ctManifest`. Never read the `fogcontent*` shell
+  variables, and never source the file. `contentOn()` needs all four set and
+  each name a plain global. HTTPS fails closed: only the server sending the four
+  empty moves a deploy to NFS; any node failure fails the task with a line that
+  names the node. After the one re-fetch, too, only all four empty means NFS;
+  anything else fails the task. A failed HTTPS stream or restore runs
+  `wipefs -a` on its target before `handleError`; NFS is unchanged. Do not read
+  `BASH_REMATCH` on this path: the kernel line can make it readonly. Right
+  after the kernel line, `funcs.sh` removes every function named for a
+  builtin (`fogBuiltinNames`) and every alias, and turns every builtin back
+  on. `contentShellSafe()` repeats the POSIX entry and `unset -f` in a
+  subshell, checks that `enable -n` and `alias` print nothing, and changes
+  nothing in the caller. HTTPS stays off when it fails. Keep that block before
+  anything else runs a builtin. The guard is a
+  check against a simple shadow, not a boundary: a kernel line built to defeat
+  it can do so (a read-only function that `funcs.sh` defines later, or
+  read-only `unalias`/`enable`/`unset` shadows with an alias). The kernel line
+  already runs commands as an admin. Guarded by
+  `tests/checks/register-continue.sh` and `tests/checks/https-deploy.sh`.
 - **0024 — Intel RST remapped NVMe.** On chipsets before 11th gen, BIOS "RAID
   On" hides each NVMe inside the SATA controller, and mainline cannot see it
   (fogproject#2269, Precision 3640). `linux.patch` carries the downstream

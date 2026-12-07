@@ -208,6 +208,48 @@ e=""
 [[ -z $insecure ]] || e="-k passed at: $(echo "$insecure" | cut -d: -f1,2 | tr '\n' ' ')"
 note "12. no call site passes -k to fog.curl" "$e"
 
+# --- --node-pin: the call a deploy makes to a storage node (ADR-0020) ------
+# runnode <pin> <fogpin> -- fog.curl --node-pin <pin> against the test server.
+runnode() {
+    local pin="$1" fogpin="$2"
+    out=$(CURL_CA_BUNDLE="$SANDBOX/ca.pem" fogpin="$fogpin" web="$WEB" \
+        "$SANDBOX/fog.curl" --node-pin "$pin" -s "${WEB}service/content.php" 2>"$SANDBOX/err")
+    rc=$?
+    err=$(cat "$SANDBOX/err")
+}
+
+reset
+runnode "$PIN" ""
+e=""
+[[ $rc -eq 0 && $out == ok ]] || e="rc=$rc out='$out'"
+[[ -z $(state) ]] || e="$e; state='$(state)'"
+note "13. --node-pin connects with a matching pin and records no state" "$e"
+
+runnode "$PIN" "$OTHERPIN"
+e=""
+[[ $rc -eq 0 && $out == ok ]] || e="rc=$rc out='$out'"
+note "14. --node-pin ignores fogpin= for that call" "$e"
+
+runnode "$OTHERPIN" "$PIN"
+e=""
+[[ $rc -eq 90 ]] || e="rc=$rc, want 90"
+[[ -z $out ]] || e="$e; a body came back: '$out'"
+[[ $err == *"storage node"* && $err != *fogpin=* ]] || e="$e; the refusal does not name the storage node: '$err'"
+note "15. a --node-pin mismatch exits 90 and names the storage node, even when fogpin= matches" "$e"
+
+runnode "" "$PIN"
+e=""
+[[ $rc -eq 2 ]] || e="rc=$rc, want 2"
+[[ -z $out ]] || e="$e; a body came back: '$out'"
+note "16. an empty --node-pin is refused with no request, even when fogpin= is set" "$e"
+
+reset
+out=$(CURL_CA_BUNDLE="$SANDBOX/ca.pem" web="$WEB" "$SANDBOX/fog.curl" --node-pin 2>/dev/null)
+rc=$?
+e=""
+[[ $rc -eq 2 && -z $out && -z $(state) ]] || e="rc=$rc out='$out' state='$(state)'"
+note "17. --node-pin with no value is refused, and never falls back to verified or insecure mode" "$e"
+
 echo
 echo "passed: $pass   failed: $fail"
 [[ $fail -eq 0 ]]
