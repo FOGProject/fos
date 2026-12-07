@@ -222,6 +222,8 @@ tests/checks/os-class.sh                 # osClass truth table vs the pre-change
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
 tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
 tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule/dbx skipped, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
+tests/checks/network-discovery.sh        # fog.netdiscovery: LLDP listen on every physical NIC, one reason line when nothing is heard, post through a file, every failure completes (fogproject#2477)
+tests/checks/lldpd-no-boot.sh            # lldpd never starts at boot: the post-build script removes S60lldpd; -b <rootfs>: absent from a built rootfs (fogproject#2477)
 
 tests/checks/package-mirrors.sh     # build.sh's package mirror fallback and hash enforcement
 ```

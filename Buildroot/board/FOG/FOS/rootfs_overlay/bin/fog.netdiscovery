@@ -68,8 +68,16 @@ for i in "${ndifs[@]}"; do
     ip link set "$i" up >/dev/null 2>&1
 done
 
+# True when the interface has a link.
+ndHasLink() {
+    [[ $(cat "/sys/class/net/$1/carrier" 2>/dev/null) == 1 ]]
+}
+# True when the neighbors in $ndjson include the interface.
+ndHasNeighbor() {
+    [[ $(printf '%s' "$ndjson" | jq -r --arg i "$1" 'has($i)' 2>/dev/null) == true ]]
+}
+
 ndjson='{}'
-ndwhy=""
 ndpid=""
 if ! command -v lldpd >/dev/null 2>&1; then
     echo " * This FOS build has no lldpd"
@@ -94,9 +102,9 @@ else
             ndcarrier=0
             ndall=1
             for i in "${ndifs[@]}"; do
-                [[ $(cat "/sys/class/net/$i/carrier" 2>/dev/null) == 1 ]] || continue
+                ndHasLink "$i" || continue
                 ndcarrier=$((ndcarrier + 1))
-                [[ $(printf '%s' "$ndjson" | jq -r --arg i "$i" 'has($i)' 2>/dev/null) == true ]] || ndall=0
+                ndHasNeighbor "$i" || ndall=0
             done
             [[ $ndcarrier -gt 0 && $ndall -eq 1 ]] && break
         done
@@ -114,12 +122,12 @@ ndrows=""
 ndheard=0
 ndlinks=0
 for i in "${ndifs[@]}"; do
-    nmac=$(cat "/sys/class/net/$i/address" 2>/dev/null)
-    nspeed=$(cat "/sys/class/net/$i/speed" 2>/dev/null)
-    nduplex=$(cat "/sys/class/net/$i/duplex" 2>/dev/null)
-    ndrows+=$(printf '%s\t%s\t%s\t%s' "$i" "$nmac" "$nspeed" "$nduplex")$'\n'
-    [[ $(cat "/sys/class/net/$i/carrier" 2>/dev/null) == 1 ]] && ndlinks=$((ndlinks + 1))
-    [[ $(printf '%s' "$ndjson" | jq -r --arg i "$i" 'has($i)' 2>/dev/null) == true ]] && ndheard=$((ndheard + 1))
+    ndmac=$(cat "/sys/class/net/$i/address" 2>/dev/null)
+    ndspeed=$(cat "/sys/class/net/$i/speed" 2>/dev/null)
+    ndduplex=$(cat "/sys/class/net/$i/duplex" 2>/dev/null)
+    ndrows+=$(printf '%s\t%s\t%s\t%s' "$i" "$ndmac" "$ndspeed" "$ndduplex")$'\n'
+    ndHasLink "$i" && ndlinks=$((ndlinks + 1))
+    ndHasNeighbor "$i" && ndheard=$((ndheard + 1))
 done
 ndresult=$(printf '%s' "$ndrows" | jq -Rsc --argjson nb "$ndjson" '
     def clean: if type == "string" then gsub("[[:cntrl:]]"; "") else . end;
@@ -143,9 +151,9 @@ else
            (if . == null then "No LLDP heard" else (.SysName // .ChassisId // "-") end),
            (if . == null then "" else (.PortId // "-") end),
            (if . == null then "" else ((.Pvid // .Vlans // "-") | tostring) end)] | @tsv' |
-        while IFS=$'\t' read -r nname nmac nspeed nswitch nport nvlan; do
-            printf '   %-8s %-17s %-12s %-20s %-16s %s\n' "${nname//[[:cntrl:]]/}" "${nmac//[[:cntrl:]]/}" \
-                "${nspeed//[[:cntrl:]]/}" "${nswitch//[[:cntrl:]]/}" "${nport//[[:cntrl:]]/}" "${nvlan//[[:cntrl:]]/}"
+        while IFS=$'\t' read -r ndcname ndcmac ndcspeed ndcswitch ndcport ndcvlan; do
+            printf '   %-8s %-17s %-12s %-20s %-16s %s\n' "${ndcname//[[:cntrl:]]/}" "${ndcmac//[[:cntrl:]]/}" \
+                "${ndcspeed//[[:cntrl:]]/}" "${ndcswitch//[[:cntrl:]]/}" "${ndcport//[[:cntrl:]]/}" "${ndcvlan//[[:cntrl:]]/}"
         done
 fi
 echo
