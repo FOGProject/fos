@@ -91,11 +91,21 @@ jobs:
           path: ~/.buildroot-dl
           key: ${{ steps.dl.outputs.cache-primary-key }}
 
+      # The FOG App token deletes the caches: the app has Actions write on its
+      # installation. Every job that prunes mints its own.
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
       # Delete the DL caches of older build.sh hashes. Never fails the build.
       - name: Prune superseded Buildroot DL caches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh buildroot-dl- "${{ steps.dl.outputs.cache-primary-key }}"
 
@@ -156,11 +166,19 @@ jobs:
           path: ~/.kernel-ccache-arm64
           key: ${{ steps.kcache.outputs.cache-primary-key }}
 
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
       # Delete the kernel ccache entries of older hashes. Never fails the build.
       - name: Prune superseded kernel ccaches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh kernel-ccache-arm64- "${{ steps.kcache.outputs.cache-primary-key }}"
 
@@ -222,10 +240,18 @@ jobs:
           path: ~/.kernel-ccache-x86
           key: ${{ steps.kcache.outputs.cache-primary-key }}
 
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
       - name: Prune superseded kernel ccaches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh kernel-ccache-x86- "${{ steps.kcache.outputs.cache-primary-key }}"
 
@@ -287,10 +313,18 @@ jobs:
           path: ~/.kernel-ccache-x64
           key: ${{ steps.kcache.outputs.cache-primary-key }}
 
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
       - name: Prune superseded kernel ccaches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh kernel-ccache-x64- "${{ steps.kcache.outputs.cache-primary-key }}"
 
@@ -402,13 +436,21 @@ jobs:
           path: fssourcearm64
           key: ${{ steps.tree.outputs.cache-primary-key }}
 
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
       # Delete the entries of older hashes: each tree is 1.3-2.3 GB, and the
       # old ones pushed the repo over its 10 GB cache limit, which evicted the
       # kernel ccache. Never fails the build.
       - name: Prune superseded Buildroot tree caches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh br-tree-arm64- "${{ steps.tree.outputs.cache-primary-key }}"
 
@@ -422,7 +464,7 @@ jobs:
       - name: Prune superseded Buildroot ccaches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh ccache-arm64- "${{ steps.ccache.outputs.cache-primary-key }}"
 
@@ -527,10 +569,18 @@ jobs:
           path: fssourcex86
           key: ${{ steps.tree.outputs.cache-primary-key }}
 
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
       - name: Prune superseded Buildroot tree caches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh br-tree-x86- "${{ steps.tree.outputs.cache-primary-key }}"
 
@@ -544,7 +594,7 @@ jobs:
       - name: Prune superseded Buildroot ccaches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh ccache-x86- "${{ steps.ccache.outputs.cache-primary-key }}"
 
@@ -649,10 +699,18 @@ jobs:
           path: fssourcex64
           key: ${{ steps.tree.outputs.cache-primary-key }}
 
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        with:
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
       - name: Prune superseded Buildroot tree caches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh br-tree-x64- "${{ steps.tree.outputs.cache-primary-key }}"
 
@@ -666,7 +724,7 @@ jobs:
       - name: Prune superseded Buildroot ccaches
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
         run: .github/scripts/prune-caches.sh ccache-x64- "${{ steps.ccache.outputs.cache-primary-key }}"
 
