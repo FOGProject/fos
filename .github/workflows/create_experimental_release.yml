@@ -32,6 +32,14 @@ defaults:
   run:
     shell: bash
 
+# The repo-wide default is `write` for every scope, so this narrows it. The
+# cache steps call .github/scripts/prune-caches.sh, which deletes superseded
+# cache entries and needs actions: write. contents: write is what the jobs
+# had already. No job uses GITHUB_TOKEN for anything else.
+permissions:
+  contents: write
+  actions: write
+
 jobs:
   input_checks:
     runs-on: ubuntu-24.04
@@ -60,8 +68,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Restore and save are separate steps, so the prune step can run after
+      # the save. A plain actions/cache step saves in its post phase, after
+      # every other step. The init jobs below only restore: they find the
+      # exact key this job saved.
       - name: Restore Buildroot DL cache
-        uses: actions/cache@v5
+        id: dl
+        uses: actions/cache/restore@v5
         with:
           path: ~/.buildroot-dl
           key: buildroot-dl-${{ hashFiles('**/build.sh') }}
@@ -70,6 +83,21 @@ jobs:
 
       - name: Download all FS packages
         run: ./build.sh -i --fs-download-only
+
+      - name: Save Buildroot DL cache
+        if: steps.dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.buildroot-dl
+          key: ${{ steps.dl.outputs.cache-primary-key }}
+
+      # Delete the DL caches of older build.sh hashes. Never fails the build.
+      - name: Prune superseded Buildroot DL caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh buildroot-dl- "${{ steps.dl.outputs.cache-primary-key }}"
 
   build_kernel_arm64:
     needs: input_checks
@@ -89,8 +117,12 @@ jobs:
       # new one. ccache runs as a masquerade: links named after the compilers
       # sit first on PATH, so build.sh needs no change. The x86 and x64 jobs
       # repeat these steps for their own arch.
+      # Restore and save are separate steps, so the prune step can run after
+      # the save. A plain actions/cache step saves in its post phase, after
+      # every other step.
       - name: Restore kernel ccache
-        uses: actions/cache@v5
+        id: kcache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.kernel-ccache-arm64
           key: kernel-ccache-arm64-${{ hashFiles('build.sh', 'configs/kernelarm64.config', 'patch/kernel/**') }}
@@ -117,6 +149,21 @@ jobs:
       - name: Show kernel ccache statistics
         run: ccache --show-stats
 
+      - name: Save kernel ccache
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.kernel-ccache-arm64
+          key: ${{ steps.kcache.outputs.cache-primary-key }}
+
+      # Delete the kernel ccache entries of older hashes. Never fails the build.
+      - name: Prune superseded kernel ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh kernel-ccache-arm64- "${{ steps.kcache.outputs.cache-primary-key }}"
+
       - name: Run sha256 checksum
         run: |
           cd dist
@@ -142,7 +189,8 @@ jobs:
 
       # Kernel ccache: see build_kernel_arm64.
       - name: Restore kernel ccache
-        uses: actions/cache@v5
+        id: kcache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.kernel-ccache-x86
           key: kernel-ccache-x86-${{ hashFiles('build.sh', 'configs/kernelx86.config', 'patch/kernel/**') }}
@@ -166,6 +214,20 @@ jobs:
 
       - name: Show kernel ccache statistics
         run: ccache --show-stats
+
+      - name: Save kernel ccache
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.kernel-ccache-x86
+          key: ${{ steps.kcache.outputs.cache-primary-key }}
+
+      - name: Prune superseded kernel ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh kernel-ccache-x86- "${{ steps.kcache.outputs.cache-primary-key }}"
 
       - name: Run sha256 checksum
         run: |
@@ -192,7 +254,8 @@ jobs:
 
       # Kernel ccache: see build_kernel_arm64.
       - name: Restore kernel ccache
-        uses: actions/cache@v5
+        id: kcache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.kernel-ccache-x64
           key: kernel-ccache-x64-${{ hashFiles('build.sh', 'configs/kernelx64.config', 'patch/kernel/**') }}
@@ -216,6 +279,20 @@ jobs:
 
       - name: Show kernel ccache statistics
         run: ccache --show-stats
+
+      - name: Save kernel ccache
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.kernel-ccache-x64
+          key: ${{ steps.kcache.outputs.cache-primary-key }}
+
+      - name: Prune superseded kernel ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh kernel-ccache-x64- "${{ steps.kcache.outputs.cache-primary-key }}"
 
       - name: Run sha256 checksum
         run: |
@@ -248,8 +325,12 @@ jobs:
           restore-keys: |
             buildroot-dl-
 
+      # Restore and save are separate steps, so the prune steps can run after
+      # the saves. A plain actions/cache step saves in its post phase, after
+      # every other step. The save and the prune are after the tree cache save.
       - name: Restore Buildroot CCache
-        uses: actions/cache@v5
+        id: ccache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.buildroot-ccache-arm64
           # Keyed on what the compiler sees, not on the run. A per-run key
@@ -321,6 +402,30 @@ jobs:
           path: fssourcearm64
           key: ${{ steps.tree.outputs.cache-primary-key }}
 
+      # Delete the entries of older hashes: each tree is 1.3-2.3 GB, and the
+      # old ones pushed the repo over its 10 GB cache limit, which evicted the
+      # kernel ccache. Never fails the build.
+      - name: Prune superseded Buildroot tree caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh br-tree-arm64- "${{ steps.tree.outputs.cache-primary-key }}"
+
+      - name: Save Buildroot CCache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.buildroot-ccache-arm64
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Prune superseded Buildroot ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh ccache-arm64- "${{ steps.ccache.outputs.cache-primary-key }}"
+
       - name: Run sha256 checksum
         run: |
           cd dist
@@ -363,7 +468,8 @@ jobs:
             buildroot-dl-
 
       - name: Restore Buildroot CCache
-        uses: actions/cache@v5
+        id: ccache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.buildroot-ccache-x86
           # Content key, not per run: see build_initrd_arm64.
@@ -421,6 +527,27 @@ jobs:
           path: fssourcex86
           key: ${{ steps.tree.outputs.cache-primary-key }}
 
+      - name: Prune superseded Buildroot tree caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh br-tree-x86- "${{ steps.tree.outputs.cache-primary-key }}"
+
+      - name: Save Buildroot CCache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.buildroot-ccache-x86
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Prune superseded Buildroot ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh ccache-x86- "${{ steps.ccache.outputs.cache-primary-key }}"
+
       - name: Run sha256 checksum
         run: |
           cd dist
@@ -463,7 +590,8 @@ jobs:
             buildroot-dl-
 
       - name: Restore Buildroot CCache
-        uses: actions/cache@v5
+        id: ccache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.buildroot-ccache-x64
           # Content key, not per run: see build_initrd_arm64.
@@ -520,6 +648,27 @@ jobs:
         with:
           path: fssourcex64
           key: ${{ steps.tree.outputs.cache-primary-key }}
+
+      - name: Prune superseded Buildroot tree caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh br-tree-x64- "${{ steps.tree.outputs.cache-primary-key }}"
+
+      - name: Save Buildroot CCache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.buildroot-ccache-x64
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Prune superseded Buildroot ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh ccache-x64- "${{ steps.ccache.outputs.cache-primary-key }}"
 
       - name: Run sha256 checksum
         run: |
