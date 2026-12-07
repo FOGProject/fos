@@ -1,16 +1,18 @@
 #!/bin/bash
 #
-# Assertion harness for the Firmware Update task (fogproject#2457, phase 2).
+# Assertion harness for the Firmware Update task (fogproject#2457, phases 2
+# and 2b).
 #
 #   tests/checks/firmware-update.sh      # run all cases, exit non-zero on any failure
 #   tests/checks/firmware-update.sh -b   # also diff the overlay remotes against
 #                                        # the ones fwupd built in fssource<arch>/
 #
-# Drives the whole of bin/fog.fwupdate with the real funcs.sh (so the real
-# firmwareScanPost, callServer and fog.curl run). fwupdtool, jcat-tool,
-# timeout, curl, usleep and dmidecode are doubles on PATH; jq, gzip, sort and
-# sha256sum are the real ones. The script's /tmp and /etc/fwupd paths, and
-# funcs.sh's, are rewritten into the sandbox.
+# Drives the whole of bin/fog.fwupdate with the real funcs.sh and
+# fwupd-funcs.sh (so the real firmwareScanPost, callServer and fog.curl run).
+# fwupdtool, jcat-tool, timeout, curl, usleep, dmidecode, lsblk, blkid, dd,
+# mount, umount and reboot are doubles on PATH; jq, gzip, sort and sha256sum
+# are the real ones. The scripts' /tmp and /etc/fwupd paths are rewritten into
+# the sandbox.
 #
 # The doubles, and where each one comes from:
 #
@@ -37,8 +39,42 @@
 #       or 404. It writes the body to -o when given, and builds the write-out
 #       from the -w string (tests/lib/curl-writeout.sh).
 #
-# Red-proof hook: FWUPDATE_SCRIPT points the cases at a modified copy of
-# fog.fwupdate.
+# The capsule cases (phase 2b) add a host with disks, modeled on files in
+# $SANDBOX/devs by the lsblk, blkid, dd, mount and umount doubles of
+# tests/lib/disk-doubles.sh. umount copies a read-write mount back, so what
+# the task writes on the ESP is still there after a "reboot".
+#
+#   reboot  records its arguments and returns, as if the host restarted.
+#   fwupdtool  records FWUPD_UEFI_ESP_PATH for each call. An install on a
+#       uefi_capsule device stages it, as fwupd 2.0.4 does for capsule on disk:
+#       the capsule file goes to <ESP>\EFI\UpdateCapsule, the device reports
+#       UpdateState 4 (needs reboot) and keeps its version. Without
+#       FWUPD_UEFI_ESP_PATH it fails. applied.list holds the versions the
+#       firmware applied at a "reboot".
+#
+# The capsule-on-disk Summary text is fwupd 2.0.4's own, from
+# plugins/uefi-capsule/fu-uefi-cod-device.c:298-302:
+#
+#     fu_uefi_cod_device_init(FuUefiCodDevice *self)
+#     {
+#         fu_device_set_summary(FU_DEVICE(self),
+#                       "UEFI System Resource Table device (Updated via capsule-on-disk)");
+#     }
+#
+# and fwupd picks that device type only when OsIndicationsSupported has the
+# file-capsule-delivery bit (plugins/uefi-capsule/fu-uefi-capsule-plugin.c:
+# 970-976, 998-1006); otherwise the device is the nvram one, whose Summary
+# ends "(updated via NVRAM)" (fu-uefi-nvram-device.c:156-159). fwupd finds the
+# ESP from a path only through FWUPD_UEFI_ESP_PATH
+# (libfwupdplugin/fu-context.c:1516-1522):
+#
+#     /* for the test suite use local directory for ESP */
+#     path_tmp = g_getenv("FWUPD_UEFI_ESP_PATH");
+#     if (path_tmp != NULL) {
+#         g_autoptr(FuVolume) vol = fu_volume_new_from_mount_path(path_tmp);
+#
+# Red-proof hooks: FWUPDATE_SCRIPT points the cases at a modified copy of
+# fog.fwupdate, and FWUPD_FUNCS at a modified copy of fwupd-funcs.sh.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$HERE/../.."
@@ -47,9 +83,12 @@ checkBuilt=""
 [[ ${1:-} == -b ]] && checkBuilt=1
 REPO_LIB="$OVERLAY/usr/share/fog/lib"
 FWU="${FWUPDATE_SCRIPT:-$OVERLAY/bin/fog.fwupdate}"
+FWLIB="${FWUPD_FUNCS:-$REPO_LIB/fwupd-funcs.sh}"
 . "$HERE/../lib/curl-writeout.sh"
+. "$HERE/../lib/disk-doubles.sh"
 
-[[ -f $REPO_LIB/funcs.sh && -f $FWU ]] || { echo "ERROR: cannot find funcs.sh or fog.fwupdate" >&2; exit 2; }
+[[ -f $REPO_LIB/funcs.sh && -f $FWU && -f $FWLIB ]] || { echo "ERROR: cannot find funcs.sh, fwupd-funcs.sh or fog.fwupdate" >&2; exit 2; }
+REAL_DD=$(command -v dd)
 
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
@@ -88,8 +127,12 @@ dots() { printf '%s... ' "$*"; }
 EOF
 sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     -e "s#/etc/fwupd/#$SANDBOX/etc/fwupd/#g" \
+    "$FWLIB" > "$SANDBOX/fwupd-funcs.sh"
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
+    -e "s#/etc/fwupd/#$SANDBOX/etc/fwupd/#g" \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs.sh#" \
-    -e "s#^\. /bin/fog\.nonimgcomplete#. $SANDBOX/nonimgcomplete.sh#" \
+    -e "s#^\. /usr/share/fog/lib/fwupd-funcs\.sh#. $SANDBOX/fwupd-funcs.sh#" \
+    -e "s#\. /bin/fog\.nonimgcomplete#. $SANDBOX/nonimgcomplete.sh#g" \
     "$FWU" > "$SANDBOX/fog.fwupdate"
 echo 'echo "COMPLETE" >> "$SANDBOX/complete.marker"' > "$SANDBOX/nonimgcomplete.sh"
 
@@ -150,6 +193,11 @@ chmod +x "$STUBBIN/curl"
 cat > "$FWBIN/fwupdtool" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$SANDBOX/fwupdtool.calls"
+# Every call of every case, never reset: the --force case reads it at the end.
+echo "$*" >> "$SANDBOX/fwupdtool.all"
+echo "$1 ESP=${FWUPD_UEFI_ESP_PATH-unset}" >> "$SANDBOX/fwupdtool.env"
+# A version per device from a list of "<DeviceId> <version>" lines.
+asjson() { jq -Rn '[inputs | split(" ") | {key: .[0], value: .[1]}] | from_entries' < "$1" 2>/dev/null; }
 case $1 in
     get-devices)
         [[ -n $FAKE_SCAN_RC ]] && { echo "Failed to load: scan broke" >&2; exit "$FAKE_SCAN_RC"; }
@@ -157,19 +205,35 @@ case $1 in
         meta=$(sed -n 's#^MetadataURI=file://##p' "$SANDBOX/etc/fwupd/remotes.d/fog.conf" 2>/dev/null)
         filter='.'
         [[ -n $meta && -f $meta ]] || filter='del(.Devices[].Releases)'
-        installed=$(jq -Rn '[inputs | split(" ") | {key: .[0], value: .[1]}] | from_entries' < "$SANDBOX/installed.list" 2>/dev/null)
+        installed=$(asjson "$SANDBOX/installed.list")
+        staged=$(asjson "$SANDBOX/staged.list")
+        applied=$(asjson "$SANDBOX/applied.list")
         # fwupd 2.0.4 printed this on stdout before the JSON in the lab boot.
         echo 'See https://github.com/fwupd/fwupd/wiki/PluginFlag:capsules-unsupported for more information.'
-        jq --argjson inst "${installed:-{\}}" --arg after "${FAKE_AFTER:-done}" "$filter"' | .Devices |= map(
-            if $inst[.DeviceId // ""] == null then .
-            elif $after == "done" then .Version = $inst[.DeviceId]
-            elif $after == "pending" then .UpdateState = 4
-            else . end)' "$FIX/getdevices.json"
+        jq --argjson inst "${installed:-{\}}" --argjson staged "${staged:-{\}}" --argjson applied "${applied:-{\}}" --arg after "${FAKE_AFTER:-done}" "$filter"' | .Devices |= map(
+            (if $applied[.DeviceId // ""] == null then . else .Version = $applied[.DeviceId] end)
+            | (if $staged[.DeviceId // ""] == null then . else .UpdateState = 4 end)
+            | if $inst[.DeviceId // ""] == null then .
+              elif $after == "done" then .Version = $inst[.DeviceId]
+              elif $after == "pending" then .UpdateState = 4
+              else . end)' "$FIX/getdevices.json"
         ;;
     install)
         echo "stdin=$(readlink /proc/self/fd/0)" >> "$SANDBOX/fwupdtool.calls"
         version=$(jq -r --arg cab "${2##*/}" '[.Devices[].Releases[]? | select(any(.Locations[]?; endswith("/" + $cab))) | .Version][0]' "$FIX/getdevices.json")
-        echo "$3 $version" >> "$SANDBOX/installed.list"
+        plugin=$(jq -r --arg id "$3" 'first(.Devices[] | select(.DeviceId == $id) | .Plugin) // ""' "$FIX/getdevices.json")
+        if [[ $plugin == uefi_capsule ]]; then
+            [[ -n $FAKE_CAPSULE_RC ]] && { echo "failed to write capsule"; exit "$FAKE_CAPSULE_RC"; }
+            if [[ ! -d ${FWUPD_UEFI_ESP_PATH:-} ]]; then
+                echo "failed to get ESP: failed to get system bus"
+                exit 1
+            fi
+            mkdir -p "$FWUPD_UEFI_ESP_PATH/EFI/UpdateCapsule"
+            echo "capsule $3" > "$FWUPD_UEFI_ESP_PATH/EFI/UpdateCapsule/fwupd-$3.cap"
+            echo "$3 $version" >> "$SANDBOX/staged.list"
+        else
+            echo "$3 $version" >> "$SANDBOX/installed.list"
+        fi
         echo "Writing…"
         echo "Successfully installed firmware"
         ;;
@@ -262,6 +326,28 @@ printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/usleep"
 printf '#!/bin/bash\necho 4c4c4544-0044-0000-8000-000000000000\n' > "$STUBBIN/dmidecode"
 chmod +x "$STUBBIN/usleep" "$STUBBIN/dmidecode"
 
+# The host's disks (see the header), from tests/lib/disk-doubles.sh.
+write_disk_doubles "$STUBBIN"
+cat > "$STUBBIN/reboot" <<'EOF'
+#!/bin/bash
+# How many server calls came before it, so a case can tell a post from before
+# the reboot from one after it.
+echo "reboot $* after $(wc -l < "$SANDBOX/curl.log" 2>/dev/null || echo 0) curl calls" >> "$SANDBOX/reboot.calls"
+exit 0
+EOF
+printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/sync"
+chmod +x "$STUBBIN/reboot" "$STUBBIN/sync"
+
+# Disk layouts. Each one writes $SANDBOX/blockdevs and the devs/ files, with
+# disk and part from tests/lib/disk-doubles.sh.
+# A Windows disk: an ESP, then a data partition. $1 is the data partition's
+# OEM ID: "NTFS    " or "-FVE-FS-" (BitLocker).
+host_windows() {
+    disk sda
+    part sda1 "$ESP_TYPE" 'MSDOS5.0'
+    part sda2 "$BASIC_TYPE" "${1:-NTFS    }"
+}
+
 PASS=0
 FAIL=0
 note() {
@@ -284,6 +370,8 @@ cabof() { jq -r --arg v "$1" '[.Devices[].Releases[]? | select(.Version == $v) |
 shaof() { jq -r --arg v "$1" '[.Devices[].Releases[]? | select(.Version == $v) | .Checksum[] | select(length == 64)][0]' "$FIX/getdevices.json"; }
 NVME_CAB=$(cabof AGGA4104)
 MST_CAB=$(cabof 5.10.1)
+CAPSULE_CAB=$(cabof 1.2.4)
+COD_SUMMARY="UEFI System Resource Table device (Updated via capsule-on-disk)"
 # A CAB whose bytes hash to the SHA-256 the metadata gives cannot be made, so
 # the cache double serves a file under that name and the case that needs the
 # match replaces the checksum in a copy of the fixture (setsha).
@@ -295,18 +383,42 @@ setsha() {
 FIXTURE_ORIG="$SANDBOX/getdevices.orig.json"
 cp "$FIX/getdevices.json" "$FIXTURE_ORIG"
 
+# The logs of one boot of the task.
+clear_logs() {
+    rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/fwupdtool.env "$SANDBOX"/timeout.calls \
+          "$SANDBOX"/jcat.calls "$SANDBOX"/complete.marker "$SANDBOX"/jcat.last "$SANDBOX"/lsblk.calls \
+          "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/reboot.calls
+}
 reset() {
-    rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/timeout.calls "$SANDBOX"/jcat.calls \
-          "$SANDBOX"/installed.list "$SANDBOX"/complete.marker "$SANDBOX"/jcat.last \
-          "$SANDBOX"/etc/fwupd/remotes.d/* "$SANDBOX"/cache/*
-    rm -rf "$SANDBOX"/tmp/*
+    clear_logs
+    rm -f "$SANDBOX"/installed.list "$SANDBOX"/staged.list "$SANDBOX"/applied.list "$SANDBOX"/mounts \
+          "$SANDBOX"/blockdevs "$SANDBOX"/etc/fwupd/remotes.d/* "$SANDBOX"/cache/*
+    rm -rf "$SANDBOX"/tmp/* "$SANDBOX/devs"
+    mkdir -p "$SANDBOX/devs"
     cp "$FIXTURE_ORIG" "$FIX/getdevices.json"
     cp "$FIX/firmware.xml.zst" "$FIX/firmware.xml.zst.jcat" "$SANDBOX/cache/"
     printf 'nvme cab' > "$SANDBOX/cache/$NVME_CAB"
     printf 'mst cab' > "$SANDBOX/cache/$MST_CAB"
+    printf 'capsule cab' > "$SANDBOX/cache/$CAPSULE_CAB"
     setsha AGGA4104 "$SANDBOX/cache/$NVME_CAB"
     setsha 5.10.1 "$SANDBOX/cache/$MST_CAB"
+    setsha 1.2.4 "$SANDBOX/cache/$CAPSULE_CAB"
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
+    FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL=""
+}
+# The capsule device's Summary, as fwupd gives it for capsule on disk.
+setcod() {
+    jq --arg s "$COD_SUMMARY" '.Devices |= map(if .Plugin == "uefi_capsule" then .Summary = $s else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+}
+# The host restarts after the capsule run: /tmp (RAM) is gone, the logs start
+# again, and the firmware applies each staged capsule ($1 = applied) or does
+# not ($1 = not). The ESP and the server's files stay.
+next_boot() {
+    clear_logs
+    rm -rf "$SANDBOX"/tmp/*
+    rm -f "$SANDBOX"/etc/fwupd/remotes.d/* "$SANDBOX/installed.list" "$SANDBOX/mounts"
+    [[ $1 == applied ]] && cat "$SANDBOX/staged.list" >> "$SANDBOX/applied.list" 2>/dev/null
+    rm -f "$SANDBOX/staged.list"
 }
 
 # run_fwu: runs the task with the doubles on PATH and the FOS variables a task
@@ -321,6 +433,8 @@ run_fwu() {
             export PATH="$FWBIN:$JCATBIN:$STUBBIN:$PATH"
         fi
         export SANDBOX FIX GENUINE_SHA FAKE_AFTER FAKE_SCAN_RC FAKE_RESCAN_RC FAKE_INSTALL_TIMEOUT FAKE_JCAT_NOGNUTLS FAKE_JCAT_NOKEYS
+        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL
+        unset FWUPD_UEFI_ESP_PATH
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug="$DEBUG_RUN"
         bash "$SANDBOX/fog.fwupdate" < /dev/null
     )" 2>&1
@@ -425,9 +539,11 @@ grep -q "install $SANDBOX/tmp/fog-lvfs/$MST_CAB $MST_ID" "$SANDBOX/fwupdtool.cal
 [[ $OUT == *" -> 5.10.1  Done"* ]] || why="${why:+$why; }no MST Done line for 5.10.1"
 note "the pick is the highest is-upgrade Version under sort -V" "$why"
 
-# 6. Capsule and dbx devices are skipped with the stated line, and never installed.
+# 6. A dbx device is skipped with the stated line (it is the Secure Boot dbx
+# Update task's). This host has no disk, so the capsule device is skipped with
+# its reason. Neither is installed.
 why=""
-[[ $OUT == *"skipped: uefi_capsule is not part of this task"* ]] || why="no capsule skip line"
+[[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  skipped: no EFI system partition"* ]] || why="no capsule skip line"
 [[ $OUT == *"skipped: uefi_dbx is not part of this task"* ]] || why="${why:+$why; }no dbx skip line"
 installed_ids | grep -qx -e "$CAPSULE_ID" -e "$DBX_ID" && why="${why:+$why; }a capsule or dbx device was installed"
 cabs=$(grep -o 'file=[^&]*&sha256' "$SANDBOX/curl.log" 2>/dev/null | sed -e 's/^file=//' -e 's/&sha256$//' | sort | tr '\n' ' ')
@@ -606,6 +722,152 @@ got=$(realdots "$long")
 got=$(realdots "Short label")
 [[ $got == " * Short label$(printf '.%.0s' {1..39})|" ]] || why="${why:+$why; }a short label gave '$got'"
 note "dots: one dot after a long label, padding to 50 after a short one" "$why"
+
+# Phase 2b: BIOS/UEFI capsules.
+MARKER="$SANDBOX/devs/sda1.fs/EFI/fog/fwupdate-staged"
+ESPDIR="$SANDBOX/tmp/esp"
+capsule_installs() { local n; n=$(grep -c "^install .* $CAPSULE_ID " "$SANDBOX/fwupdtool.calls" 2>/dev/null); echo "${n:-0}"; }
+rebooted() { [[ -s $SANDBOX/reboot.calls ]]; }
+# A capsule case that must not reboot: the task completes, as phase 2 does,
+# and the ESP is not left mounted.
+no_reboot_completes() {
+    local why=""
+    ! rebooted || why="the host rebooted"
+    [[ ! -s $SANDBOX/mounts ]] || why="${why:+$why; }the ESP is still mounted"
+    why="${why:+$why; }$(scans_posts_completes)"
+    echo "$why"
+}
+# The non-capsule devices still install, as in phase 2.
+others_installed() {
+    local got
+    got=$(installed_ids | grep -vx "$CAPSULE_ID" | sort | tr '\n' ' ')
+    [[ $got == "$(printf '%s\n' "$NVME_ID" "$MST_ID" | sort | tr '\n' ' ')" ]] || echo "non-capsule installs are '$got'"
+}
+
+# 20. A capsule device on a host with one ESP, no BitLocker and capsule-on-disk
+# support is staged after every other device. The marker is written on the
+# ESP, the scan is posted, the ESP is unmounted, and the host reboots with the
+# task still open: fog.nonimgcomplete does not run.
+reset
+host_windows
+setcod
+run_fwu
+why=""
+[[ $(capsule_installs) -eq 1 ]] || why="the capsule was installed $(capsule_installs) times"
+grep -qxF "1800 fwupdtool install $SANDBOX/tmp/fog-lvfs/$CAPSULE_CAB $CAPSULE_ID --no-safety-check --no-reboot-check" "$SANDBOX/timeout.calls" || why="${why:+$why; }no capsule install under timeout 1800 with both flags"
+cap_line=$(grep -n "^install .* $CAPSULE_ID " "$SANDBOX/fwupdtool.calls" | cut -d: -f1)
+other_line=$(grep -n '^install ' "$SANDBOX/fwupdtool.calls" | grep -v " $CAPSULE_ID " | tail -1 | cut -d: -f1)
+[[ -n $cap_line && -n $other_line && $cap_line -gt $other_line ]] || why="${why:+$why; }the capsule was not staged after the other devices"
+[[ $(cat "$MARKER" 2>/dev/null) == "$CAPSULE_ID 1.2.4" ]] || why="${why:+$why; }the marker is '$(cat "$MARKER" 2>/dev/null)'"
+[[ -f $SANDBOX/devs/sda1.fs/EFI/UpdateCapsule/fwupd-$CAPSULE_ID.cap ]] || why="${why:+$why; }no capsule on the ESP after the unmount"
+grep -qxF -- "-t vfat -o rw /dev/sda1 $ESPDIR" "$SANDBOX/mount.calls" || why="${why:+$why; }the ESP was not mounted read-write at /tmp/esp"
+[[ ! -s $SANDBOX/mounts ]] || why="${why:+$why; }the ESP is still mounted"
+[[ $(grep -c . "$SANDBOX/fwupdtool.env") -ge 3 && $(grep -vc "ESP=$ESPDIR$" "$SANDBOX/fwupdtool.env") -eq 0 ]] || why="${why:+$why; }a fwupdtool call ran without FWUPD_UEFI_ESP_PATH=/tmp/esp: $(grep -v "ESP=$ESPDIR$" "$SANDBOX/fwupdtool.env" | tr '\n' '|')"
+[[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  staged: the firmware applies it at the next boot"* ]] || why="${why:+$why; }no staged result line"
+[[ $OUT == *"   KXG60ZNV512G NVMe KIOXIA 512GB  AGGA4102 -> AGGA4104  Done"* ]] || why="${why:+$why; }no NVMe Done line"
+post_line=$(grep -n 'service/firmware.php' "$SANDBOX/curl.log" | cut -d: -f1)
+reboot_after=$(sed -n 's/^reboot -f after \([0-9]*\) curl calls$/\1/p' "$SANDBOX/reboot.calls")
+[[ -n $reboot_after ]] || why="${why:+$why; }no reboot -f"
+[[ -n $post_line && -n $reboot_after && $post_line -le $reboot_after ]] || why="${why:+$why; }the scan was not posted before the reboot"
+! completed || why="${why:+$why; }fog.nonimgcomplete ran, so the task closed before the reboot"
+note "capsule staged: after the other devices, marker on the ESP, scan posted, ESP unmounted, reboot with the task open" "$why"
+
+# 21. The second pass, the capsule applied: the marked device is Done, it is
+# not staged again, the marker is removed, and the task completes.
+next_boot applied
+run_fwu
+why=""
+[[ $OUT == *" * Checking the capsules staged before the reboot"* ]] || why="no second-pass line"
+[[ $(capsule_installs) -eq 0 ]] || why="${why:+$why; }the marked capsule was staged again"
+[[ $OUT == *"   System Firmware  1.2.4  Done"* ]] || why="${why:+$why; }no Done line"
+[[ ! -e $MARKER ]] || why="${why:+$why; }the marker is still on the ESP"
+note "second pass, version changed: Done, not staged again, marker removed, the task completes" "$(join_why "$why" "$(no_reboot_completes)")"
+
+# 22. The second pass, the capsule not applied: failed, not staged again,
+# marker removed, the task completes.
+reset
+host_windows
+setcod
+run_fwu
+next_boot not
+run_fwu
+why=""
+[[ $(capsule_installs) -eq 0 ]] || why="the marked capsule was staged again"
+[[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  failed: the firmware did not apply the capsule"* ]] || why="${why:+$why; }no failed line"
+[[ ! -e $MARKER ]] || why="${why:+$why; }the marker is still on the ESP"
+note "second pass, version unchanged: failed, not staged again, marker removed, the task completes" "$(join_why "$why" "$(no_reboot_completes)")"
+
+# 23-27. Each doubt is a skip with its reason, never a reboot, and the other
+# devices still install.
+#    bitlocker: -FVE-FS- at byte 3 of the Windows partition
+#    nocod:     the capsule's Summary lacks "(Updated via capsule-on-disk)"
+#    twoesp:    a second disk with its own ESP
+#    noesp:     a disk with no ESP
+#    nomount:   the one ESP does not mount
+for c in bitlocker nocod twoesp noesp nomount; do
+    reset
+    case $c in
+        bitlocker) host_windows '-FVE-FS-'; setcod; want="skipped: this host has a BitLocker volume" ;;
+        nocod) host_windows; want="skipped: the firmware does not take capsule updates from disk" ;;
+        twoesp) host_windows; disk sdb; part sdb1 "$ESP_TYPE" 'MSDOS5.0'; setcod; want="skipped: more than one EFI system partition" ;;
+        noesp) disk sda; part sda2 "$BASIC_TYPE" 'NTFS    '; setcod; want="skipped: no EFI system partition" ;;
+        nomount) host_windows; setcod; FAKE_MOUNT_FAIL=sda1; want="skipped: the EFI system partition /dev/sda1 did not mount" ;;
+    esac
+    run_fwu
+    why=""
+    [[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  $want"* ]] || why="no '$want' line"
+    [[ $(capsule_installs) -eq 0 ]] || why="${why:+$why; }the capsule was staged"
+    [[ ! -e $MARKER ]] || why="${why:+$why; }a marker was written"
+    [[ $c != bitlocker ]] || grep -qx /dev/sda2 "$SANDBOX/dd.calls" 2>/dev/null || why="${why:+$why; }dd did not read /dev/sda2"
+    [[ $c != twoesp ]] || [[ ! -s $SANDBOX/mount.calls ]] || why="${why:+$why; }an ESP was mounted"
+    note "capsule skipped ($c): the reason line, no reboot, the other devices still install" "$(join_why "$why" "$(others_installed)" "$(no_reboot_completes)")"
+done
+
+# 28. A capsule install that fails is not staged: no marker, no reboot.
+reset
+host_windows
+setcod
+FAKE_CAPSULE_RC=1
+run_fwu
+why=""
+[[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  failed: failed to write capsule"* ]] || why="no failed line"
+[[ ! -e $MARKER ]] || why="${why:+$why; }a marker was written"
+note "a capsule install that fails: failed with its last line, no marker, no reboot" "$(join_why "$why" "$(no_reboot_completes)")"
+
+# 29. The marker cannot be written (a file named EFI/fog is in the way): the
+# task completes instead of rebooting, since a reboot without the marker would
+# stage the capsule again.
+reset
+host_windows
+setcod
+mkdir -p "$SANDBOX/devs/sda1.fs/EFI"
+echo "in the way" > "$SANDBOX/devs/sda1.fs/EFI/fog"
+run_fwu
+why=""
+[[ $OUT == *"Writing the capsule marker... Failed"* ]] || why="the marker step did not fail"
+[[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  staged, not checked: FOS could not write its marker"* ]] || why="${why:+$why; }no staged-not-checked line"
+note "a marker that cannot be written: no reboot, the task completes" "$(join_why "$why" "$(no_reboot_completes)")"
+
+# 30. A second pass stages nothing: a capsule device the marker does not name
+# is skipped with its reason. The marker is removed and the task completes.
+reset
+host_windows
+setcod
+mkdir -p "$SANDBOX/devs/sda1.fs/EFI/fog"
+printf '%s 9.9\n' 0123456789abcdef0123456789abcdef01234567 > "$MARKER"
+run_fwu
+why=""
+[[ $(capsule_installs) -eq 0 ]] || why="a capsule was staged in a second pass"
+[[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  skipped: this pass checks the capsules staged before the reboot; run the task again"* ]] || why="${why:+$why; }no second-pass skip line"
+[[ ! -e $MARKER ]] || why="${why:+$why; }the marker is still on the ESP"
+note "a second pass stages no capsule: the unmarked one is skipped, the task completes" "$(join_why "$why" "$(others_installed)" "$(no_reboot_completes)")"
+
+# 31. No case ever passed --force to fwupdtool: it relaxes fwupd's own checks
+# (src/fu-tool.c:4504-4510, "Force the action by relaxing some runtime checks").
+why=""
+[[ -s $SANDBOX/fwupdtool.all ]] || why="no fwupdtool call was recorded"
+grep -q -- '--force' "$SANDBOX/fwupdtool.all" 2>/dev/null && why="--force was passed: $(grep -- '--force' "$SANDBOX/fwupdtool.all" | head -1)"
+note "no fwupdtool call in any case passes --force" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

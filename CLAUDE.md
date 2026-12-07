@@ -221,7 +221,9 @@ tests/checks/perftest.sh                 # Performance Test task: rates, sampled
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
 tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
-tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule/dbx skipped, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
+tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule staged on the ESP then judged after the reboot, BitLocker/ESP/no-cod skips, dbx left to fog.fwdbx, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
+tests/checks/firmware-dbx.sh             # fog.fwdbx: refused on BitLocker, on a revoked FOG shim or ESP *.efi (hash or X.509, real openssl), on an unchecked entry type; no --force (ADR-0025, fos#248)
+tests/checks/openssl-binary-present.sh   # the fs configs that build fwupd also build the openssl tool fog.fwdbx runs (fos#248)
 
 tests/checks/package-mirrors.sh     # build.sh's package mirror fallback and hash enforcement
 ```
@@ -507,8 +509,20 @@ and add a new ADR for any similarly hard-to-reverse decision:
   the output of one `jcat-tool verify` on the downloaded `.jcat`: it prints
   the unsigned item `Id` and the signer name as is, so a forged file prints
   its own PASSED line. The exit code alone fails every genuine file, because
-  GnuTLS cannot check LVFS's post-quantum signature. Capsule and dbx devices
-  are skipped. Guarded by `tests/checks/firmware-update.sh`.
+  GnuTLS cannot check LVFS's post-quantum signature. The task stages a
+  capsule on the one ESP (`FWUPD_UEFI_ESP_PATH`) and reboots. Its second pass
+  judges the capsule after the reboot, and never stages or reboots. The task
+  skips a capsule on BitLocker and with no ESP or more than one. It also skips
+  a capsule when the firmware does not take capsules from disk. The dbx is its
+  own task, `fog.fwdbx` (`mode=fwdbx`). It refuses on BitLocker. It also
+  refuses when the update revokes a shim that FOG serves or a `*.efi` on any
+  ESP. It checks the Authenticode hash and the X.509 chain. The chain check
+  is `openssl verify` with the system CA store off, as EDK2 checks it. Each
+  embedded certificate must load first, because verify exits 2 for a leaf it
+  cannot load. Any exit code but 0 or 2 refuses. Never pass `--force` to
+  `fwupdtool`.
+  Guarded by `tests/checks/firmware-update.sh`,
+  `tests/checks/firmware-dbx.sh` and `tests/checks/openssl-binary-present.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 

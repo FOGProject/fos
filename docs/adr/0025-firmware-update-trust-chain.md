@@ -58,12 +58,84 @@ because Buildroot builds libjcat's PKCS#7 engine only with GnuTLS
 (`package/libjcat/libjcat.mk`). fwupd installs `LVFS-CA.pem` with or without
 it, so the presence of that file proves nothing.
 
-## What the task does not install
+## Capsule updates (phase 2b, fos#248)
 
-UEFI capsule (`uefi_capsule`) and Secure Boot dbx (`uefi_dbx`) devices are
-skipped with a line on the console. Both need a reboot that returns to the
-task, and a dbx update revokes boot binaries and can block FOG's own PXE chain.
-They are phase 2b.
+fwupd stages a UEFI capsule (`uefi_capsule`) on the EFI system partition
+(ESP). The firmware applies it at the next boot. fwupd finds the ESP from a
+path only through `FWUPD_UEFI_ESP_PATH` (`libfwupdplugin/fu-context.c`).
+Without the variable, fwupd asks udisks2 over D-Bus. FOS has neither. So the
+task mounts the one ESP read-write and sets the variable.
+
+The task stages a capsule only when the device's Summary ends "(Updated via
+capsule-on-disk)" (`fu-uefi-cod-device.c`). fwupd gives that Summary only
+when the firmware sets the file-capsule-delivery bit. Otherwise fwupd uses
+boot variables that FOS cannot test, so the task skips the device.
+
+After it stages a capsule, the task writes a marker on the ESP
+(`EFI/fog/fwupdate-staged`). It posts the scan. Then it reboots, and the task
+stays open. At the next boot the task runs again and reads the marker. It
+judges each staged capsule from the new scan. The target version is Done.
+Any other version is failed. This second pass stages nothing and does not
+reboot. So a capsule that the firmware never applies cannot make the host
+reboot again and again. When the second pass gets no scan, the marker stays.
+
+The task skips a capsule, with a reason line, when:
+
+- **The host has a BitLocker volume.** A capsule changes what the TPM
+  measures. BitLocker then asks for its recovery key. Windows suspends
+  BitLocker before its own firmware updates, but FOS cannot. FOS reads the
+  `-FVE-FS-` signature at byte 3 of every disk and partition. So a suspended
+  volume counts too.
+- **The host has no ESP or more than one, or the ESP does not mount.** FOS
+  cannot tell which ESP the firmware reads.
+- **The firmware does not take capsules from disk.**
+
+## The Secure Boot dbx (phase 2b, fos#248)
+
+A dbx update is its own task, `mode=fwdbx` (`bin/fog.fwdbx`). It needs no
+reboot. It uses the two links above. Then, before the write, FOS refuses the
+update when one of these is true:
+
+- **The host has a BitLocker volume.** A dbx change alters PCR 7, as above.
+- **The update revokes a shim that the FOG server serves for PXE boot.**
+  fwupd cannot see these shims, because they come from the network. A server
+  with no `MOK.der` has no Secure Boot kit and serves no shim. FOS also
+  refuses when the server has `MOK.der` but no shim. It refuses for any reply
+  other than 200 or 404 for `MOK.der` too. In both cases FOS cannot tell what
+  FOG serves.
+- **The update revokes a `*.efi` file on any ESP of the host.** fwupd makes
+  this check on a desktop. In FOS its check does nothing. With
+  `FWUPD_UEFI_ESP_PATH` the volume matches no `BootXXXX` entry, so fwupd
+  skips every entry. An ESP that does not mount also refuses.
+- **The update holds an entry type that FOS does not check.** FOS checks only
+  SHA256 and X509 entries. fwupd exports every other type as `unknown`, among
+  them the certificate-hash types. fwupd's search skips a list that comes
+  before the first SHA256 or X509 list. So the first list must start right
+  after the authentication header, or FOS refuses.
+- **FOS cannot read the update or check a program.** The payload is the file
+  that the release's `target="content"` checksum names in the signed
+  metadata. `fwupdtool firmware-extract` writes it as `id-<name>.fw`.
+
+A SHA256 entry revokes the program whose Authenticode hash it lists. fwupd
+computes the hash (`firmware-export <file> pefile --no-search`). FOS skips a
+host file that is not a PE file, with a line, as fwupd does.
+
+An X509 entry revokes a program when its signature verifies up to that
+certificate as a trust anchor. EDK2 checks it this way: `IsForbiddenByDbx`,
+then `Pkcs7Verify` with a partial chain, no time check and any purpose. FOS
+does the same with `openssl verify`. The system CA store stays out of the
+check. FOS ships a CA bundle. With it, an unrelated entry would block every
+program that chains to a public root. Exit 0 blocks the program, and exit 2
+does not. Any other exit code means that openssl checked nothing, so FOS
+refuses. openssl also exits 2 for a leaf that it cannot load. So each
+embedded certificate must load before the check, or FOS refuses. The init
+needs the openssl command-line tool for this
+(`BR2_PACKAGE_LIBOPENSSL_BIN`, x64 and arm64).
+
+FOS never passes `--force` to `fwupdtool`. That flag skips fwupd's own checks.
+
+A refusal is a result, not an error. The task prints it, scans, posts and
+completes. FOS writes nothing to the dbx.
 
 ## What this does not protect
 
@@ -73,6 +145,19 @@ They are phase 2b.
   `is-upgrade` against the device's current version.
 - **A server that withholds files.** A 404 for the metadata or a CAB ends that
   step with a reason line. Nothing is installed.
+- **A boot program that is not on an ESP or served by FOG.** The dbx check
+  reads only the ESPs and FOG's two shims. It does not check an option ROM, a
+  USB stick, or a program on another partition.
+- **The image digest and the SignerInfo, in the X509 check.** FOS checks only
+  that a certificate chains to the dbx entry. A program whose digest or
+  SignerInfo does not verify fails at boot anyway. So this can only refuse
+  more updates, never fewer.
+- **The shims on a server path that an attacker controls.** FOS downloads the
+  shims and `MOK.der` from the server, like every other file. On plain
+  `http://`, a man in the middle can send a 404 for `MOK.der`. It can also
+  send a shim that the update does not revoke. The shim check protects
+  against an old shim on the FOG server, not against an attacker. HTTPS with
+  `fogpin=` (ADR-0020) closes that path.
 
 ## Consequences
 
@@ -87,4 +172,7 @@ They are phase 2b.
 - `lvfs.conf` and `lvfs-testing.conf` in the overlay set `Enabled=false`, so
   fwupd never reaches the internet.
 - Guarded by `tests/checks/firmware-update.sh`, including a forged `Id` and a
-  forged signer name.
+  forged signer name, and the capsule cases. `tests/checks/firmware-dbx.sh`
+  guards the dbx task. It runs the real `openssl` against a test PKI.
+  `tests/checks/openssl-binary-present.sh` checks that the configs build the
+  openssl tool.

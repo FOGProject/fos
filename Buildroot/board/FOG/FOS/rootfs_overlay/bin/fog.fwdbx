@@ -1,0 +1,367 @@
+#!/bin/bash
+#
+# Secure Boot dbx Update task (fogproject#2457 phase 2b, mode=fwdbx). The dbx
+# is the firmware's list of boot programs that may no longer start. This task
+# appends the revocations Microsoft publishes for it, from the LVFS release in
+# the server's cache, through fwupd's uefi_dbx plugin. The trust chain is the
+# Firmware Update task's (fwupd-funcs.sh, ADR-0025): the LVFS signature on the
+# metadata, then the CAB's SHA-256. The write is an append signed by a key the
+# firmware already trusts, and it needs no reboot.
+#
+# A revocation can stop this host, or FOG's own PXE boot, from starting. So
+# before the write, FOS refuses the update when:
+#
+#   - this host has a BitLocker volume. A dbx change alters what the TPM
+#     measures (PCR 7), and BitLocker then asks for its recovery key;
+#   - it revokes a Secure Boot shim that the server serves for PXE boot. fwupd
+#     cannot see those: they come from the network;
+#   - it revokes a *.efi file on an EFI system partition (ESP) of this host.
+#     fwupd makes that check on a desktop, but in FOS it checks nothing: with
+#     FWUPD_UEFI_ESP_PATH the volume matches no BootXXXX entry, so every entry
+#     is skipped (fu-context.c, fu-volume.c);
+#   - it holds an entry of a type FOS does not check.
+#
+# A SHA256 entry revokes the program whose Authenticode hash it lists. An X509
+# entry revokes a signed program whose signature chains to that certificate,
+# as firmware checks it (fwCertBlocked in fwupd-funcs.sh).
+#
+# A refusal is a result, not an error: the task prints it, scans, posts and
+# completes. No dbx write happens. --force is never passed to fwupdtool: it
+# skips fwupd's own dbx check (fu-uefi-dbx-device.c).
+. /usr/share/fog/lib/funcs.sh
+. /usr/share/fog/lib/fwupd-funcs.sh
+clearScreen
+displayBanner
+
+work=/tmp/fog-dbx
+espbase=/tmp/fog-esp
+noesp=/tmp/fog-noesp
+
+# Every fwupdtool call runs with FWUPD_UEFI_ESP_PATH set. Without it, fwupd
+# asks udisks2 over D-Bus for the ESP, FOS has neither, and every install fails
+# (fu-common-linux.c). It names the ESP when exactly one is mounted, and an
+# empty directory otherwise.
+mkdir -p "$noesp"
+export FWUPD_UEFI_ESP_PATH=$noesp
+
+dbxId="" dbxName="Secure Boot dbx" dbxOld="" dbxNew="" dbxResult="" dbxInstalled=""
+espDevs=() espDirs=()
+# The programs to check: the file, how the result names it, and 1 for one of
+# FOG's shims.
+progs=() labels=() shim=()
+
+# Records $1 as the task's result (a refusal, a skip or a failure) and prints
+# it.
+dbxSetResult() {
+    dbxResult=$1
+    echo " * $1"
+}
+
+# Records the refusal for a program whose hash or certificate the update
+# revokes. $1 is its index in progs.
+dbxRevokes() {
+    if [[ ${shim[$1]} == 1 ]]; then
+        dbxSetResult "refused: this dbx update revokes the Secure Boot shim FOG serves; update FOG's Secure Boot binaries first"
+    else
+        dbxSetResult "refused: this dbx update revokes a boot program on this host's disk: ${labels[$1]}; update it first"
+    fi
+}
+
+# Mounts every ESP of every disk read-only under $espbase. Returns 1 when one
+# does not mount: its boot programs could not be checked.
+dbxMountEsps() {
+    local dev n=0
+    while read -r dev; do
+        [[ -n $dev ]] || continue
+        n=$((n + 1))
+        mkdir -p "$espbase/$n"
+        if ! mount -t vfat -o ro "$dev" "$espbase/$n" > /dev/null 2>&1; then
+            dbxMountWhy="the EFI system partition $dev did not mount, so its boot programs cannot be checked"
+            return 1
+        fi
+        espDevs+=("$dev")
+        espDirs+=("$espbase/$n")
+    done <<< "$(fwFindEsps)"
+    [[ ${#espDirs[@]} -eq 1 ]] && FWUPD_UEFI_ESP_PATH=${espDirs[0]}
+    return 0
+}
+
+# Downloads service/secureboot/$1 from the server into $2 and prints the HTTP
+# code, or "none" when curl failed.
+dbxWebGet() {
+    local code
+    rm -f "$2"
+    code=$(fog.curl -Ls -o "$2" -w '%{http_code}' "${web}service/secureboot/$1" 2>/dev/null) || code=""
+    echo "${code:-none}"
+}
+
+# Reads the update in CAB $1, whose SHA-256 is $2: writes its entries to
+# $work/entries (fwSiglistParse) and each X509 entry to $work/x509/<n>.pem.
+# Returns 1 when any part of that fails.
+dbxRead() {
+    local cab="$1" sha="$2" name payload off authlen n=0 tag kind sum data
+    # The payload is the file that the release's target="content" checksum
+    # names in the signed metadata, for example DBXUpdate-20260402.x64.bin.
+    name=$(fwContentName "$sha")
+    [[ $name =~ ^[A-Za-z0-9._+-]+$ ]] || return 1
+    # firmware-extract writes each file of the CAB into the current directory
+    # as id-<name>.fw (fu-tool.c), so it runs in an empty directory.
+    (cd "$work/extract" && fwupdtool firmware-extract "$cab" cab < /dev/null > /dev/null 2>&1)
+    payload="$work/extract/id-$name.fw"
+    [[ -f $payload ]] || return 1
+    fwupdtool firmware-export "$payload" efi-signature-list < /dev/null > "$work/siglist.xml" 2>/dev/null || return 1
+    fwSiglistParse "$work/siglist.xml" > "$work/entries" || return 1
+    grep -q '^entry ' "$work/entries" || return 1
+    # fwupd finds the first list by searching for a SHA256 or X509 list GUID
+    # (fu-firmware.c), so a list of another type in front of it would never
+    # be exported, and no check below would see it. The lists start right
+    # after the EFI_VARIABLE_AUTHENTICATION_2 header: a 16-byte EFI_TIME, then
+    # a WIN_CERTIFICATE whose dwLength counts itself. Offset 0 is a bare list.
+    off=$(awk '$1 == "offset" {print $2}' "$work/entries")
+    [[ $off =~ ^0x[0-9a-fA-F]+$ ]] || return 1
+    off=$((off))
+    if [[ $off -ne 0 ]]; then
+        authlen=$(fwLe "$payload" 16 4) || return 1
+        [[ $off -eq $((16 + authlen)) ]] || return 1
+    fi
+    while read -r tag kind sum data; do
+        [[ $tag == entry && $kind == x509 ]] || continue
+        n=$((n + 1))
+        printf '%s' "$data" | base64 -d > "$work/x509/$n.der" 2>/dev/null || return 1
+        openssl x509 -inform DER -in "$work/x509/$n.der" -out "$work/x509/$n.pem" > /dev/null 2>&1 || return 1
+    done < "$work/entries"
+    return 0
+}
+
+# Fetches FOG's Secure Boot shims for this architecture into $work/shims and
+# adds them to the programs. A server with no MOK.der has no Secure Boot kit
+# and serves no shim, so the shim check is skipped. A server with MOK.der but
+# no shim (an older FOG server publishes none) refuses, and so does any reply
+# other than 200 or 404 for MOK.der: FOS cannot tell what FOG serves then.
+# Returns 1 on a refusal.
+dbxShims() {
+    local code s names=()
+    case $(uname -m) in
+        x86_64) names=(ipxe-shimx64.efi snponly-shimx64.efi) ;;
+        aarch64) names=(arm64-efi/ipxe-shimaa64.efi arm64-efi/snponly-shimaa64.efi) ;;
+    esac
+    dots "Downloading FOG's Secure Boot shims"
+    code=$(dbxWebGet MOK.der "$work/MOK.der")
+    if [[ $code == 404 ]]; then
+        echo "Skipped"
+        debugPause
+        echo " * FOG serves no Secure Boot chain; no shim to check"
+        return 0
+    fi
+    [[ $code == 200 && ${#names[@]} -gt 0 ]] || code=""
+    for s in "${names[@]}"; do
+        [[ -n $code ]] || break
+        code=$(dbxWebGet "$s" "$work/shims/${s##*/}")
+        [[ $code == 200 ]] || code=""
+        progs+=("$work/shims/${s##*/}")
+        labels+=("service/secureboot/$s")
+        shim+=(1)
+    done
+    # A shim that did not come back with 200 is never left to be skipped:
+    # the update is refused before any check runs.
+    if [[ -z $code ]]; then
+        echo "Failed"
+        debugPause
+        dbxSetResult "refused: cannot check FOG's Secure Boot shim; update the FOG server"
+        return 1
+    fi
+    echo "Done"
+    debugPause
+    return 0
+}
+
+# Adds every *.efi file (any case) on every mounted ESP to the programs.
+dbxHostFiles() {
+    local i f
+    for i in "${!espDirs[@]}"; do
+        while IFS= read -r -d '' f; do
+            progs+=("$f")
+            labels+=("${f#"${espDirs[$i]}"} on ${espDevs[$i]}")
+            shim+=(0)
+        done < <(find "${espDirs[$i]}" -type f -iname '*.efi' -print0 2>/dev/null)
+    done
+}
+
+# The checks before the write, every time, in this order: read the update,
+# fetch FOG's shims, list the *.efi files on this host's ESPs, then check the
+# entry kinds, the hashes and the certificates over that whole set of
+# programs. Returns 1 with dbxResult set on a refusal. $1 is the CAB, $2 its
+# SHA-256.
+dbxCheck() {
+    local i hash pems=() skip=()
+    rm -rf "$work"
+    mkdir -p "$work/extract" "$work/shims" "$work/x509"
+    dots "Reading the dbx update"
+    if ! dbxRead "$1" "$2"; then
+        echo "Failed"
+        debugPause
+        dbxSetResult "refused: cannot read the dbx update"
+        return 1
+    fi
+    echo "Done"
+    debugPause
+    dbxShims || return 1
+    dbxHostFiles
+    dots "Checking what the update revokes"
+    # fwupd 2.0.4 exports every list type but SHA256 and X509 as kind
+    # "unknown", with no list GUID (fu-efi-signature-list.c). Those include
+    # the certificate-hash types X509_SHA256/384/512, which would need a hash
+    # of each certificate's TBS part and the dbt timestamp rules. FOS checks
+    # neither, so any such entry refuses the update. Current Microsoft dbx
+    # updates hold only SHA256 and X509 entries.
+    if awk '$1 == "entry" && $2 != "sha256" && $2 != "x509" {found = 1} END {exit !found}' "$work/entries"; then
+        echo "Refused"
+        debugPause
+        dbxSetResult "refused: this dbx update holds an entry type FOS does not check"
+        return 1
+    fi
+    awk '$1 == "entry" && $2 == "sha256" {print tolower($3)}' "$work/entries" > "$work/sha256"
+    for i in "${!progs[@]}"; do
+        hash=$(fwAuthenticodeHash "${progs[$i]}")
+        if [[ -z $hash ]]; then
+            if [[ ${shim[$i]} == 1 ]]; then
+                echo "Refused"
+                debugPause
+                dbxSetResult "refused: cannot check FOG's Secure Boot shim; update the FOG server"
+                return 1
+            fi
+            # As fwupd itself does (fu-uefi-dbx-common.c): a host file that
+            # is not a PE file cannot be revoked by a hash or a certificate.
+            echo " * not a PE file, not checked: ${labels[$i]}"
+            skip[$i]=1
+            continue
+        fi
+        if grep -qxF "$hash" "$work/sha256"; then
+            echo "Refused"
+            debugPause
+            dbxRevokes "$i"
+            return 1
+        fi
+    done
+    for i in "$work"/x509/*.pem; do
+        [[ -e $i ]] && pems+=("$i")
+    done
+    if [[ ${#pems[@]} -gt 0 ]]; then
+        for i in "${!progs[@]}"; do
+            [[ -n ${skip[$i]} ]] && continue
+            mkdir -p "$work/pe$i"
+            fwCertBlocked "${progs[$i]}" "$work/pe$i" "${pems[@]}"
+            case $? in
+                0)
+                    echo "Refused"
+                    debugPause
+                    dbxRevokes "$i"
+                    return 1
+                    ;;
+                2)
+                    echo "Refused"
+                    debugPause
+                    dbxSetResult "refused: cannot check ${labels[$i]} against the certificate revocation"
+                    return 1
+                    ;;
+            esac
+        done
+    fi
+    echo "Done"
+    debugPause
+    return 0
+}
+
+# Everything up to the install. Each return leaves the result in dbxResult,
+# or dbxInstalled set.
+dbxRun() {
+    local cab
+    dots "Looking for a BitLocker volume"
+    if fwHasBitLocker; then
+        echo "Found"
+        debugPause
+        dbxSetResult "refused: this host has a BitLocker volume"
+        return
+    fi
+    echo "None"
+    debugPause
+    if ! dbxMountEsps; then
+        dbxSetResult "refused: $dbxMountWhy"
+        return
+    fi
+    if ! fwLoadMetadata; then
+        dbxResult="failed: $fwMetaWhy"
+        echo " * No dbx update: $fwMetaWhy"
+        return
+    fi
+    dots "Looking for the dbx update"
+    if ! firmwareScan; then
+        echo "Skipped"
+        debugPause
+        dbxResult="failed: $fwScanWhy"
+        echo " * No dbx update: $fwScanWhy"
+        return
+    fi
+    IFS=$us read -r dbxId dbxName dbxOld <<< "$(printf '%s' "$fwScan" | jq -r 'first(.Devices[] | select(.Plugin == "uefi_dbx" and .DeviceId)) | [.DeviceId, (.Name // "Secure Boot dbx"), (.Version // "no version")] | '"$jqfields")"
+    if [[ -z $dbxId ]]; then
+        echo "Skipped"
+        debugPause
+        dbxName="Secure Boot dbx"
+        dbxSetResult "skipped: fwupd found no Secure Boot dbx on this host"
+        return
+    fi
+    echo "Done"
+    debugPause
+    fwPickRelease "$dbxId"
+    if [[ -z $relversion ]]; then
+        dbxResult="No updates"
+        return
+    fi
+    dbxNew=$relversion
+    if [[ -z $relurl || -z $relsha ]]; then
+        dbxSetResult "failed: the metadata gives no https location or no SHA-256"
+        return
+    fi
+    cab=${relurl##*/}
+    echo " * $dbxName: $dbxOld -> $dbxNew"
+    if ! fwCabFetch "$cab" "$relsha"; then
+        dbxResult="failed: $fwCabWhy"
+        return
+    fi
+    if ! dbxCheck "$lvfs/$cab" "$relsha"; then
+        rm -f "$lvfs/$cab"
+        return
+    fi
+    fwInstall "$lvfs/$cab" "$dbxId"
+    dbxInstalled=1
+}
+
+fwCheckIn "$@"
+dbxRun
+
+echo
+firmwareScanPost
+if [[ -n $dbxInstalled ]]; then
+    dbxResult=$(fwVerdict "$dbxId" "$dbxNew" "$fwInstallWhy")
+fi
+echo
+echo "   +-----------------------------------------+"
+echo "   |     Secure Boot dbx Update Results      |"
+echo "   +-----------------------------------------+"
+if [[ -n $dbxNew ]]; then
+    printf '   %s  %s -> %s  %s\n' "$dbxName" "$dbxOld" "$dbxNew" "$dbxResult"
+elif [[ -n $dbxOld ]]; then
+    printf '   %s  %s  %s\n' "$dbxName" "$dbxOld" "$dbxResult"
+else
+    printf '   %s  %s\n' "$dbxName" "$dbxResult"
+fi
+
+# Unmounted after the scan, which may read the ESP; /tmp is RAM.
+for d in "${espDirs[@]}"; do
+    umount "$d" > /dev/null 2>&1 || echo " * Could not unmount $d"
+done
+rm -rf "$work"
+echo
+echo " * Press [Enter] key to continue"
+read -t 300 -p ""
+. /bin/fog.nonimgcomplete

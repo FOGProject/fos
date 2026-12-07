@@ -150,7 +150,15 @@ tests/checks/firmware-update.sh
                               # forged .jcat Id and a forged signer name are all
                               # refused with one reason line and no install. A
                               # CAB whose SHA-256 differs is not installed.
-                              # Capsule and dbx devices are skipped. The pick is
+                              # A capsule-on-disk device is staged on the one
+                              # ESP (FWUPD_UEFI_ESP_PATH), a marker is written
+                              # there and the host reboots with the task open;
+                              # the second pass judges each capsule from the
+                              # new scan and never stages or reboots. BitLocker,
+                              # no ESP, two ESPs, an ESP that does not mount
+                              # and an NVRAM-only device each skip the capsule
+                              # with a reason. dbx devices are left to
+                              # fog.fwdbx. No call passes --force. The pick is
                               # the highest is-upgrade release under sort -V.
                               # The verdict comes from the re-scan (Done,
                               # pending reboot, failed), not the exit code. A
@@ -164,6 +172,28 @@ tests/checks/firmware-update.sh
                               # and lvfs-testing.conf must equal the files
                               # fwupd built in fssource<arch>/, apart from
                               # Enabled
+tests/checks/firmware-dbx.sh
+                              # the Secure Boot dbx Update task (fos#248), all
+                              # of bin/fog.fwdbx with the real funcs.sh and
+                              # fwupd-funcs.sh, and the host's real openssl
+                              # against a test PKI (Root, Inter, Leaf, Other,
+                              # Unrelated) and PE images built by the test.
+                              # fwupdtool's firmware-extract and
+                              # efi-signature-list export are doubles built
+                              # from fwupd 2.0.4's source. Refused: BitLocker
+                              # (before any download), a revoked FOG shim or
+                              # ESP *.efi by hash or by X.509 chain, a shim FOS
+                              # cannot fetch or parse, MOK.der other than 200
+                              # or 404, an ESP that does not mount, an entry
+                              # type FOS does not check, a list fwupd's search
+                              # skips, and a payload FOS cannot find. FOS
+                              # cannot check a signature with no embedded
+                              # certificate, or a signature or certificate
+                              # that openssl cannot load. Each refusal scans,
+                              # posts and completes with no install. The
+                              # X.509 check runs without the system CA store.
+                              # No call passes --force, and every call has
+                              # FWUPD_UEFI_ESP_PATH
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
@@ -534,6 +564,13 @@ tests/checks/fixparts-binary-present.sh
                               # it. A symbol with no Kconfig definition is
                               # dropped silently, which is how every init from
                               # 2023-12 on shipped without it. See fos#194
+tests/checks/openssl-binary-present.sh
+                              # fog.fwdbx runs the openssl tool, which
+                              # Buildroot builds only with
+                              # BR2_PACKAGE_LIBOPENSSL_BIN. Every fs config that
+                              # builds fwupd must set it. firmware-dbx.sh uses
+                              # the host's openssl, so it cannot see this. See
+                              # fos#248
 tests/checks/tmp-size.sh
                               # /tmp is a real, capped tmpfs: SHMEM/TMPFS in
                               # every kernel config (-b: post-oldconfig), a
@@ -625,3 +662,8 @@ Sourced by the scripts in `checks/`, never run on their own.
   changes what every double prints. A write-out variable it does not know makes
   the double exit 99, which callServer reports as a transport failure, so the
   test fails instead of passing on a literal.
+- `disk-doubles.sh` — `write_disk_doubles <bin dir>` writes `lsblk`, `blkid`,
+  `dd`, `mount` and `umount` doubles that model a host's disks in
+  `$SANDBOX/devs`, and `disk` and `part` add a device. `firmware-update.sh` and
+  `firmware-dbx.sh` use it. `FAKE_MOUNT_FAIL=<name>` makes that device's mount
+  fail. A read-write mount is copied back at `umount`.
