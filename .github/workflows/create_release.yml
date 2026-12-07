@@ -17,14 +17,6 @@ defaults:
   run:
     shell: bash
 
-# The repo-wide default is `write` for every scope, so this narrows it. The
-# cache steps call .github/scripts/prune-caches.sh, which deletes superseded
-# cache entries and needs actions: write. contents: write is what the jobs
-# had already. No job uses GITHUB_TOKEN for anything else.
-permissions:
-  contents: write
-  actions: write
-
 # Only one official release build at a time.
 #
 # cancel-in-progress is deliberately false: a second click must never kill a
@@ -159,6 +151,7 @@ jobs:
       - uses: actions/create-github-app-token@v3
         id: prune-token
         with:
+          permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
@@ -224,6 +217,7 @@ jobs:
       - uses: actions/create-github-app-token@v3
         id: prune-token
         with:
+          permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
@@ -297,6 +291,7 @@ jobs:
       - uses: actions/create-github-app-token@v3
         id: prune-token
         with:
+          permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
@@ -369,6 +364,7 @@ jobs:
       - uses: actions/create-github-app-token@v3
         id: prune-token
         with:
+          permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
@@ -481,6 +477,7 @@ jobs:
       - uses: actions/create-github-app-token@v3
         id: prune-token
         with:
+          permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
@@ -609,6 +606,7 @@ jobs:
       - uses: actions/create-github-app-token@v3
         id: prune-token
         with:
+          permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
@@ -733,6 +731,7 @@ jobs:
       - uses: actions/create-github-app-token@v3
         id: prune-token
         with:
+          permission-actions: write
           client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
           private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
           owner: FOGProject
