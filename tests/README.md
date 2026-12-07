@@ -194,6 +194,37 @@ tests/checks/firmware-dbx.sh
                               # X.509 check runs without the system CA store.
                               # No call passes --force, and every call has
                               # FWUPD_UEFI_ESP_PATH
+tests/checks/network-discovery.sh
+                              # the Network Discovery task (fogproject#2477),
+                              # all of bin/fog.netdiscovery with the real
+                              # funcs.sh and doubles for lldpd, lldpcli, ip,
+                              # sleep (it records the total and returns at
+                              # once), the sysfs files and curl. The lldpcli
+                              # double replays the fixtures in
+                              # fixtures/network-discovery/, which are real
+                              # `lldpcli -f json0 show neighbors details`
+                              # captures from the built lldpd in two network
+                              # namespaces joined by a veth pair. A veth port
+                              # reports auto-negotiation false, so the real
+                              # captures prove false stays false and is not
+                              # turned into null. neighbors-autoneg-true.json
+                              # is an EDITED COPY of neighbors-vlansubif.json
+                              # with the flag set to true. lldpd
+                              # runs with -r. The wait ends early when every
+                              # interface with carrier has a neighbor, and at
+                              # 65 seconds otherwise. An interface with no
+                              # neighbor stays in the posted JSON, and a speed
+                              # of -1 is null. No lldpd, an lldpd that does not
+                              # start and a failed post print one reason line
+                              # and still complete the task. bin/fog has the
+                              # netdiscovery arm
+tests/checks/lldpd-no-boot.sh
+                              # lldpd never starts at boot: both configs name
+                              # board/FOG/FOS/post-build.sh and the script
+                              # removes /etc/init.d/S60lldpd. With -b <rootfs
+                              # dir> (for example fssourcex64/output/target) the
+                              # built rootfs has usr/sbin/lldpd and lldpcli and
+                              # no lldpd init script
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first

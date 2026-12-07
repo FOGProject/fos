@@ -1,0 +1,105 @@
+{
+  "lldp": [
+    {
+      "interface": [
+        {
+          "name": "eth0",
+          "via": "LLDP",
+          "rid": "1",
+          "age": "0 day, 00:00:09",
+          "chassis": [
+            {
+              "id": [
+                {
+                  "type": "mac",
+                  "value": "52:54:00:24:77:02"
+                }
+              ],
+              "name": [
+                {
+                  "value": "SW-C0936"
+                }
+              ],
+              "descr": [
+                {
+                  "value": " Linux 7.3.6-200.fc44.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Nov 23 20:01:19 UTC 2026 x86_64"
+                }
+              ],
+              "mgmt-ip": [
+                {
+                  "value": "10.0.30.2"
+                }
+              ],
+              "mgmt-iface": [
+                {
+                  "value": "2"
+                }
+              ],
+              "capability": [
+                {
+                  "type": "Bridge",
+                  "enabled": false
+                },
+                {
+                  "type": "Router",
+                  "enabled": true
+                },
+                {
+                  "type": "Wlan",
+                  "enabled": false
+                },
+                {
+                  "type": "Station",
+                  "enabled": false
+                }
+              ]
+            }
+          ],
+          "port": [
+            {
+              "id": [
+                {
+                  "type": "local",
+                  "value": "Gi1/0/1"
+                }
+              ],
+              "descr": [
+                {
+                  "value": "C0936-01"
+                }
+              ],
+              "ttl": [
+                {
+                  "value": "120"
+                }
+              ],
+              "auto-negotiation": [
+                {
+                  "supported": false,
+                  "enabled": true,
+                  "current": [
+                    {
+                      "value": "10GbaseT - Four-pair Category 6A or better, full duplex mode only"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "vlan": [
+            {
+              "vlan-id": "30",
+              "pvid": false,
+              "value": "vlan30"
+            },
+            {
+              "vlan-id": "40",
+              "pvid": false,
+              "value": "vlan40"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

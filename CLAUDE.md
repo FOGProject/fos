@@ -224,6 +224,8 @@ tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per devi
 tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule staged on the ESP then judged after the reboot, BitLocker/ESP/no-cod skips, dbx left to fog.fwdbx, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
 tests/checks/firmware-dbx.sh             # fog.fwdbx: refused on BitLocker, on a revoked FOG shim or ESP *.efi (hash or X.509, real openssl), on an unchecked entry type; no --force (ADR-0025, fos#248)
 tests/checks/openssl-binary-present.sh   # the fs configs that build fwupd also build the openssl tool fog.fwdbx runs (fos#248)
+tests/checks/network-discovery.sh        # fog.netdiscovery: LLDP listen on every physical NIC, one reason line when nothing is heard, post through a file, every failure completes (fogproject#2477)
+tests/checks/lldpd-no-boot.sh            # lldpd never starts at boot: the post-build script removes S60lldpd; -b <rootfs>: absent from a built rootfs (fogproject#2477)
 
 tests/checks/package-mirrors.sh     # build.sh's package mirror fallback and hash enforcement
 ```

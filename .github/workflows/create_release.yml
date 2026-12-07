@@ -123,8 +123,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Restore and save are separate steps, so the prune step can run after
+      # the save. A plain actions/cache step saves in its post phase, after
+      # every other step. The init jobs below only restore: they find the
+      # exact key this job saved.
       - name: Restore Buildroot DL cache
-        uses: actions/cache@v5
+        id: dl
+        uses: actions/cache/restore@v5
         with:
           path: ~/.buildroot-dl
           key: buildroot-dl-${{ hashFiles('**/build.sh') }}
@@ -133,6 +138,34 @@ jobs:
 
       - name: Download all FS packages
         run: ./build.sh -i --fs-download-only
+
+      - name: Save Buildroot DL cache
+        if: steps.dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.buildroot-dl
+          key: ${{ steps.dl.outputs.cache-primary-key }}
+
+      # The FOG App token deletes the caches: the app has Actions write on its
+      # installation. Every job that prunes mints its own, like input_checks.
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
+        with:
+          permission-actions: write
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      # Delete the DL caches of older build.sh hashes. Never fails the build.
+      - name: Prune superseded Buildroot DL caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh buildroot-dl- "${{ steps.dl.outputs.cache-primary-key }}"
 
   build_kernel_arm64:
     needs: input_checks
@@ -146,8 +179,12 @@ jobs:
       # Kernel ccache, the same steps as create_experimental_release.yml
       # (the reasoning is there, on build_kernel_arm64). A release restores
       # what the experimental builds saved on master, and the reverse.
+      # Restore and save are separate steps, so the prune step can run after
+      # the save. A plain actions/cache step saves in its post phase, after
+      # every other step.
       - name: Restore kernel ccache
-        uses: actions/cache@v5
+        id: kcache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.kernel-ccache-arm64
           key: kernel-ccache-arm64-${{ hashFiles('build.sh', 'configs/kernelarm64.config', 'patch/kernel/**') }}
@@ -171,6 +208,32 @@ jobs:
 
       - name: Show kernel ccache statistics
         run: ccache --show-stats
+
+      - name: Save kernel ccache
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.kernel-ccache-arm64
+          key: ${{ steps.kcache.outputs.cache-primary-key }}
+
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
+        with:
+          permission-actions: write
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      # Delete the kernel ccache entries of older hashes. Never fails the build.
+      - name: Prune superseded kernel ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh kernel-ccache-arm64- "${{ steps.kcache.outputs.cache-primary-key }}"
 
       - name: Run sha256 checksum
         run: |
@@ -196,7 +259,8 @@ jobs:
 
       # Kernel ccache: see build_kernel_arm64.
       - name: Restore kernel ccache
-        uses: actions/cache@v5
+        id: kcache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.kernel-ccache-x86
           key: kernel-ccache-x86-${{ hashFiles('build.sh', 'configs/kernelx86.config', 'patch/kernel/**') }}
@@ -220,6 +284,31 @@ jobs:
 
       - name: Show kernel ccache statistics
         run: ccache --show-stats
+
+      - name: Save kernel ccache
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.kernel-ccache-x86
+          key: ${{ steps.kcache.outputs.cache-primary-key }}
+
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
+        with:
+          permission-actions: write
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      - name: Prune superseded kernel ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh kernel-ccache-x86- "${{ steps.kcache.outputs.cache-primary-key }}"
 
       - name: Run sha256 checksum
         run: |
@@ -245,7 +334,8 @@ jobs:
 
       # Kernel ccache: see build_kernel_arm64.
       - name: Restore kernel ccache
-        uses: actions/cache@v5
+        id: kcache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.kernel-ccache-x64
           key: kernel-ccache-x64-${{ hashFiles('build.sh', 'configs/kernelx64.config', 'patch/kernel/**') }}
@@ -269,6 +359,31 @@ jobs:
 
       - name: Show kernel ccache statistics
         run: ccache --show-stats
+
+      - name: Save kernel ccache
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.kernel-ccache-x64
+          key: ${{ steps.kcache.outputs.cache-primary-key }}
+
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
+        with:
+          permission-actions: write
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      - name: Prune superseded kernel ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh kernel-ccache-x64- "${{ steps.kcache.outputs.cache-primary-key }}"
 
       - name: Run sha256 checksum
         run: |
@@ -300,8 +415,12 @@ jobs:
           restore-keys: |
             buildroot-dl-
 
+      # Restore and save are separate steps, so the prune steps can run after
+      # the saves. A plain actions/cache step saves in its post phase, after
+      # every other step. The save and the prune are after the tree cache save.
       - name: Restore Buildroot CCache
-        uses: actions/cache@v5
+        id: ccache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.buildroot-ccache-arm64
           # Content key, not per run: see create_experimental_release.yml.
@@ -363,6 +482,41 @@ jobs:
           path: fssourcearm64
           key: ${{ steps.tree.outputs.cache-primary-key }}
 
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
+        with:
+          permission-actions: write
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      # Delete the entries of older hashes: each tree is 1.3-2.3 GB, and the
+      # old ones pushed the repo over its 10 GB cache limit, which evicted the
+      # kernel ccache. Never fails the build.
+      - name: Prune superseded Buildroot tree caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh br-tree-arm64- "${{ steps.tree.outputs.cache-primary-key }}"
+
+      - name: Save Buildroot CCache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.buildroot-ccache-arm64
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Prune superseded Buildroot ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh ccache-arm64- "${{ steps.ccache.outputs.cache-primary-key }}"
+
       # Whether the Buildroot ccache hit, read with Buildroot's own ccache
       # (the runner has none). Informational, so it never fails the build.
       - name: Show Buildroot ccache statistics
@@ -409,7 +563,8 @@ jobs:
             buildroot-dl-
 
       - name: Restore Buildroot CCache
-        uses: actions/cache@v5
+        id: ccache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.buildroot-ccache-x86
           # Content key, not per run: see create_experimental_release.yml.
@@ -458,6 +613,38 @@ jobs:
           path: fssourcex86
           key: ${{ steps.tree.outputs.cache-primary-key }}
 
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
+        with:
+          permission-actions: write
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      - name: Prune superseded Buildroot tree caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh br-tree-x86- "${{ steps.tree.outputs.cache-primary-key }}"
+
+      - name: Save Buildroot CCache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.buildroot-ccache-x86
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Prune superseded Buildroot ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh ccache-x86- "${{ steps.ccache.outputs.cache-primary-key }}"
+
       # Buildroot ccache statistics: see build_initrd_arm64.
       - name: Show Buildroot ccache statistics
         if: always()
@@ -503,7 +690,8 @@ jobs:
             buildroot-dl-
 
       - name: Restore Buildroot CCache
-        uses: actions/cache@v5
+        id: ccache
+        uses: actions/cache/restore@v5
         with:
           path: ~/.buildroot-ccache-x64
           # Content key, not per run: see create_experimental_release.yml.
@@ -551,6 +739,38 @@ jobs:
         with:
           path: fssourcex64
           key: ${{ steps.tree.outputs.cache-primary-key }}
+
+      - uses: actions/create-github-app-token@v3
+        id: prune-token
+        # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
+        continue-on-error: true
+        with:
+          permission-actions: write
+          client-id: ${{ vars.FOG_WORKFLOWS_APPID }}
+          private-key: ${{ secrets.FOG_WORKFLOWS_PRIVATE_KEY }}
+          owner: FOGProject
+          repositories: "fos"
+
+      - name: Prune superseded Buildroot tree caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh br-tree-x64- "${{ steps.tree.outputs.cache-primary-key }}"
+
+      - name: Save Buildroot CCache
+        if: steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.buildroot-ccache-x64
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Prune superseded Buildroot ccaches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.prune-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/prune-caches.sh ccache-x64- "${{ steps.ccache.outputs.cache-primary-key }}"
 
       # Buildroot ccache statistics: see build_initrd_arm64.
       - name: Show Buildroot ccache statistics
