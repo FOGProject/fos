@@ -1,0 +1,524 @@
+#!/bin/bash
+#
+# What the firmware tasks of fogproject#2457 share: Firmware Update
+# (bin/fog.fwupdate) and Secure Boot dbx Update (bin/fog.fwdbx). Both source
+# this file after funcs.sh, which holds firmwareScan and firmwareScanPost.
+#
+# fwupd never reaches the server or the internet. These functions download the
+# LVFS metadata and each CAB from the server's cache
+# (service/firmware-cache.php) with fog.curl, and fwupd reads the metadata from
+# a local remote. fwupdtool install checks no trust itself, and fwupd marks a
+# release from a local remote as trusted, so the trust chain is checked here
+# (ADR-0025):
+#
+#   1. one LVFS PKCS#7 signature on the metadata must verify against
+#      /etc/pki/fwupd-metadata (lvfsSignatureOk below);
+#   2. each CAB must hash to the SHA-256 that the verified metadata gives
+#      (fwCabFetch below).
+
+lvfs=/tmp/fog-lvfs
+fogremote=/etc/fwupd/remotes.d/fog.conf
+# The GPT partition type of an EFI system partition.
+fwEspType=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+# jq joins the fields of one record with US (\x1f) and drops control characters
+# first, so a name never ends a line or a field early. US, not a tab: read
+# collapses a run of tabs, so an empty field (a device with no Plugin) would
+# shift every field after it.
+us=$'\x1f'
+jqfields='map(tostring | gsub("[[:cntrl:]]"; "")) | join("\u001f")'
+
+# Checks in with the server until it answers ##@GO, as every task does.
+# sysuuid stays set for the rest of the task.
+fwCheckIn() {
+    local res="" count=0
+    dots "Attempting to checkin"
+    sysuuid=$(dmidecode -s system-uuid)
+    sysuuid=${sysuuid,,}
+    while [[ $res != "##@GO" ]]; do
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
+        res="$serverBody"
+        if [[ $count -ge 10 ]]; then
+            echo "Failed"
+            debugPause
+            handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
+        fi
+        let count+=1
+        usleep 5000000
+    done
+    echo "Done"
+    debugPause
+}
+
+# Downloads $1 from the server's firmware cache into $lvfs. $2 is added to the
+# query. Returns 1 and sets fwGetWhy when curl fails or the reply is not HTTP
+# 200. curl writes the body of an error reply too, so the file is removed then.
+fwCacheGet() {
+    local name="$1" query="$2" code rc
+    fwGetWhy=""
+    rm -f "$lvfs/$name"
+    code=$(fog.curl -Ls -o "$lvfs/$name" -w '%{http_code}' "${web}service/firmware-cache.php?mac=$(urlEncode "$mac")&file=$(urlEncode "$name")$query" 2>/dev/null)
+    rc=$?
+    if [[ $rc -ne 0 ]]; then
+        fwGetWhy="could not download $name from the server (curl exit $rc)"
+    elif [[ $code != 200 ]]; then
+        fwGetWhy="HTTP $code from service/firmware-cache.php for $name"
+    fi
+    [[ -z $fwGetWhy ]] && return 0
+    rm -f "$lvfs/$name"
+    return 1
+}
+
+# Returns 0 when one LVFS PKCS#7 signature verifies the metadata file itself,
+# else 1 with fwSigWhy set.
+#
+# Today's LVFS metadata carries two PKCS#7 signatures. GnuTLS cannot check the
+# post-quantum one (LVFS CA 2025PQ), so jcat-tool fails it, and a genuine file
+# gives exit 1 with one FAILED line and one PASSED line. So jcat-tool's exit
+# code alone cannot be the test.
+#
+# Its output alone cannot be the test either. jcat-tool prints each item's Id
+# as is, and a FAILED line carries the signer's name from the signature. Both
+# come from the .jcat file, which is not signed, so a forged .jcat can print a
+# "PASSED pkcs7:" line of its own. A build without GnuTLS prints SKIPPED and
+# exits 0.
+#
+# So each PKCS#7 signature is checked on its own. For each one, a .jcat of our
+# own holds one item, with the Id firmware.xml.zst, and that one signature.
+# The Id makes jcat-tool check $lvfs/firmware.xml.zst, the file fwupd reads.
+# With one signature, a FAILED result means exit 1. Exit 0 and a PASSED line
+# together therefore mean that this signature verified. A signature with a
+# Target signs another blob (a checksum), not the file, so it is not used.
+#
+# Only the first $maxsigs signatures are checked. LVFS sends two. The .jcat is
+# not signed, so a forged one can hold thousands, and each costs a jcat-tool run.
+lvfsSignatureOk() {
+    local sigs n i out ok=1 maxsigs=8
+    fwSigWhy=""
+    if ! command -v jcat-tool >/dev/null 2>&1; then
+        fwSigWhy="this FOS build has no jcat-tool"
+        return 1
+    fi
+    # A .jcat file is gzip-compressed JSON. Kind 3 is PKCS#7 (JcatBlobKind in
+    # libjcat), and Flags says how Data is encoded, so it is copied as is.
+    sigs=$(gzip -dc "$lvfs/firmware.xml.zst.jcat" 2>/dev/null | jq -c '[.Items[]?.Blobs[]? | select(.Kind == 3 and (.Target // 0) == 0) | {Kind, Flags, Timestamp, Data} | with_entries(select(.value != null))]' 2>/dev/null)
+    n=$(printf '%s' "$sigs" | jq 'length' 2>/dev/null)
+    if [[ ! $n =~ ^[1-9][0-9]*$ ]]; then
+        fwSigWhy="the signature file holds no PKCS#7 signature"
+        return 1
+    fi
+    for ((i = 0; i < n && i < maxsigs; i++)); do
+        printf '%s' "$sigs" | jq -c --argjson i "$i" '{JcatVersionMajor: 0, JcatVersionMinor: 1, Items: [{Id: "firmware.xml.zst", Blobs: [.[$i]]}]}' | gzip -c > "$lvfs/check.jcat"
+        out=$(jcat-tool --public-keys /etc/pki/fwupd-metadata --prefix "$lvfs" --kind pkcs7 verify "$lvfs/check.jcat" < /dev/null 2>/dev/null) && grep -q '^ *PASSED pkcs7:' <<< "$out" && { ok=0; break; }
+    done
+    rm -f "$lvfs/check.jcat"
+    [[ $ok -eq 0 ]] && return 0
+    fwSigWhy="no LVFS signature on the metadata verified"
+    return 1
+}
+
+# Downloads the metadata and its signature from the server's cache, checks the
+# signature, and only then writes the local remote that makes fwupd read it.
+# Prints the two dots lines. Returns 1 with fwMetaWhy set when a step fails;
+# the metadata files are removed then, so nothing reaches fwupd.
+fwLoadMetadata() {
+    fwMetaWhy=""
+    # A local remote is written only after the signature check passes, so no
+    # metadata reaches fwupd before then.
+    rm -f "$fogremote"
+    mkdir -p "$lvfs"
+    dots "Downloading firmware metadata"
+    if ! fwCacheGet firmware.xml.zst || ! fwCacheGet firmware.xml.zst.jcat; then
+        echo "Failed"
+        debugPause
+        fwMetaWhy=$fwGetWhy
+        rm -f "$lvfs/firmware.xml.zst" "$lvfs/firmware.xml.zst.jcat"
+        return 1
+    fi
+    echo "Done"
+    debugPause
+    dots "Checking the metadata signature"
+    if ! lvfsSignatureOk; then
+        echo "Failed"
+        debugPause
+        fwMetaWhy=$fwSigWhy
+        rm -f "$lvfs/firmware.xml.zst" "$lvfs/firmware.xml.zst.jcat"
+        return 1
+    fi
+    echo "Done"
+    debugPause
+    # A file:// MetadataURI makes this a local remote: fwupd reads the file
+    # and never downloads (fu-remote.c in fwupd). lvfs.conf and
+    # lvfs-testing.conf are off in this init.
+    cat > "$fogremote" <<EOF
+[fwupd Remote]
+Enabled=true
+Title=FOG server
+MetadataURI=file://$lvfs/firmware.xml.zst
+ApprovalRequired=false
+EOF
+    return 0
+}
+
+# Picks the release to install on device $1 from the scan in $fwScan, and sets
+# relversion, relurl and relsha (all empty when there is none).
+#
+# get-devices lists releases in no order (fu-tool.c). Of the releases fwupd
+# marks as an upgrade, take the one whose Version sorts last under sort -V.
+# sort -V is close to fwupd's own version compare. A wrong pick still installs
+# a signed release that fwupd calls an upgrade. The CAB URL is the first https
+# location; LVFS also lists a relative one. The SHA-256 is the Checksum entry
+# of 64 hex digits, lowercased: the server's cache accepts only lowercase hex.
+fwPickRelease() {
+    local release
+    release=$(printf '%s' "$fwScan" | jq -r --arg id "$1" '.Devices[] | select(.DeviceId == $id) | .Releases[]? | select(any(.Flags[]?; . == "is-upgrade")) | [(.Version // ""), ([.Locations[]? | select(startswith("https://"))][0] // ""), ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$")) | ascii_downcase][0] // "")] | '"$jqfields" | sort -t "$us" -k1,1V | tail -n 1)
+    IFS=$us read -r relversion relurl relsha <<< "$release"
+}
+
+# Downloads CAB $1 into $lvfs and checks that it hashes to $2, the SHA-256 that
+# the verified metadata gives. fwupdtool install does not check it. Prints the
+# dots line and, on a failure, one reason line. Returns 1 with fwCabWhy set; a
+# CAB that does not match is removed.
+fwCabFetch() {
+    local cab="$1" sha="$2" cabsha
+    fwCabWhy=""
+    dots "Downloading the update"
+    if ! fwCacheGet "$cab" "&sha256=$sha"; then
+        echo "Failed"
+        debugPause
+        fwCabWhy=$fwGetWhy
+        echo " * $fwCabWhy"
+        return 1
+    fi
+    cabsha=$(sha256sum "$lvfs/$cab" | cut -d' ' -f1)
+    if [[ ${cabsha,,} != "${sha,,}" ]]; then
+        echo "Failed"
+        debugPause
+        rm -f "$lvfs/$cab"
+        fwCabWhy="$cab does not match the SHA-256 in the signed metadata"
+        echo " * $fwCabWhy"
+        return 1
+    fi
+    echo "Done"
+    debugPause
+    return 0
+}
+
+# Installs CAB file $1 on device $2. Sets fwInstallRc to fwupdtool's exit code
+# (124: it did not finish in 30 minutes) and fwInstallWhy to the reason or to
+# the last line of its output. The CAB is removed after: /tmp is RAM.
+#
+# install takes a file and a device. The two flags and the empty stdin stop
+# every prompt: a prompt that reads end of file asks again forever
+# (fu-console.c in fwupd). --force is never passed: it skips fwupd's own checks,
+# among them the dbx check of the ESP (fu-uefi-dbx-device.c).
+fwInstall() {
+    dots "Installing the update"
+    timeout 1800 fwupdtool install "$1" "$2" --no-safety-check --no-reboot-check < /dev/null > "$lvfs/install.log" 2>&1
+    fwInstallRc=$?
+    if [[ $fwInstallRc -eq 124 ]]; then
+        echo "Failed"
+        fwInstallWhy="fwupdtool install did not finish in 30 minutes"
+        echo " * $fwInstallWhy"
+    else
+        echo "Finished"
+        fwInstallWhy=$(tail -n 1 "$lvfs/install.log" 2>/dev/null)
+        fwInstallWhy=${fwInstallWhy//[[:cntrl:]]/}
+    fi
+    debugPause
+    rm -f "$1"
+}
+
+# Prints the Version and the UpdateState of device $1 in the scan that
+# firmwareScanPost left in $fwScanFile, joined by US. Returns 1 when there is
+# no scan.
+fwScanState() {
+    [[ -n $fwScanFile && -s $fwScanFile ]] || return 1
+    jq -r --arg id "$1" 'first(.Devices[] | select(.DeviceId == $id)) // {} | [(.Version // ""), (.UpdateState // 0)] | '"$jqfields" "$fwScanFile" 2>/dev/null
+}
+
+# Prints the result of an install of version $2 on device $1, from the fresh
+# scan, never from fwupdtool's exit code. UpdateState is a number in the JSON,
+# and 4 is FWUPD_UPDATE_STATE_NEEDS_REBOOT; a new fwupd process reads it back
+# from its history. $3 is the reason to give when the version did not change.
+fwVerdict() {
+    local state nowversion nowstate
+    if ! state=$(fwScanState "$1"); then
+        echo "not confirmed: no scan after the install"
+        return
+    fi
+    IFS=$us read -r nowversion nowstate <<< "$state"
+    if [[ -n $nowversion && $nowversion == "$2" ]]; then
+        echo "Done"
+    elif [[ $nowstate == 4 ]]; then
+        echo "pending reboot"
+    else
+        echo "failed: ${3:-the version did not change}"
+    fi
+}
+
+# Prints each block device whose lsblk TYPE is one of $@ (disk, part), one
+# path per line. The majors are the ones getHardDisk lists.
+fwBlockDevices() {
+    lsblk -lpno KNAME,TYPE -I 3,8,9,179,202,253,259 2>/dev/null | awk -v want=" $* " 'index(want, " " $2 " ") {print $1}' | sort -u
+}
+
+# Returns 0 when this host has a BitLocker volume, and names it in
+# fwBitLockerDev. A BitLocker volume carries "-FVE-FS-" at byte offset 3 (the
+# OEM ID of its volume header). dd reads those 8 bytes itself; blkid is not
+# relied on. A suspended volume carries the same signature, and FOS does not
+# read BitLocker metadata, so every BitLocker volume counts, suspended or not.
+# Whole disks are read as well as partitions: a volume can sit on a disk with
+# no partition table.
+#
+# Why it matters: a capsule or a dbx update changes what the TPM measures, and
+# BitLocker then asks for its recovery key at the next boot. Windows suspends
+# BitLocker before its own firmware updates; FOS cannot.
+fwHasBitLocker() {
+    local dev sig
+    fwBitLockerDev=""
+    while read -r dev; do
+        [[ -n $dev ]] || continue
+        # tr drops NUL bytes, which bash would warn about. With a NUL removed
+        # the string is shorter than 8 and cannot match.
+        sig=$(dd if="$dev" bs=1 skip=3 count=8 2>/dev/null | tr -d '\000')
+        if [[ $sig == "-FVE-FS-" ]]; then
+            fwBitLockerDev=$dev
+            return 0
+        fi
+    done <<< "$(fwBlockDevices disk part)"
+    return 1
+}
+
+# Prints every partition, on any disk, whose GPT type is the EFI system
+# partition, one per line. getHardDisk is not used: it calls handleError when
+# it finds no disk, which would end the task.
+fwFindEsps() {
+    local dev type
+    while read -r dev; do
+        [[ -n $dev ]] || continue
+        type=$(blkid -po udev "$dev" 2>/dev/null | awk -F= '$1 == "ID_PART_ENTRY_TYPE" {print tolower($2)}')
+        [[ $type == "$fwEspType" ]] && echo "$dev"
+    done <<< "$(fwBlockDevices part)"
+}
+
+#
+# The dbx checks (bin/fog.fwdbx). They need the openssl command-line tool
+# (BR2_PACKAGE_LIBOPENSSL_BIN) for the certificate check; openssl does all the
+# ASN.1 and crypto work, and FOS reads only fixed PE offsets.
+#
+
+# Prints the filename of the target="content" checksum of the release in the
+# signed metadata whose CAB has SHA-256 $1: the payload inside that CAB. One
+# line per distinct name, so the caller can refuse anything but exactly one.
+#
+# The metadata is LVFS's firmware.xml (fwupd's data/tests/fwupd-tests.xml has
+# the shape): each <release> holds <checksum target="container"> lines or an
+# <artifacts> block with the CAB's checksums, and <checksum filename="..."
+# target="content"> lines for the payload. awk reads it one tag at a time
+# (RS="<") as it streams out of zstd, so the whole file is never held in RAM.
+fwContentName() {
+    zstd -dcq "$lvfs/firmware.xml.zst" 2>/dev/null | awk -v want="$1" '
+        BEGIN { RS = "<"; want = tolower(want) }
+        /^release[ \t\r\n>\/]/ { inrel = 1; hit = 0; n = 0; split("", names); next }
+        /^\/release[ \t\r\n>]/ {
+            if (inrel && hit) for (i = 1; i <= n; i++) print names[i]
+            inrel = 0
+            next
+        }
+        inrel && /^checksum[ \t\r\n>\/]/ {
+            end = index($0, ">")
+            if (end == 0) next
+            head = substr($0, 1, end - 1)
+            text = substr($0, end + 1)
+            gsub(/[ \t\r\n]/, "", text)
+            if (tolower(text) == want) hit = 1
+            if (head ~ /target=("content"|\047content\047)/ && match(head, /filename=("[^"]*"|\047[^\047]*\047)/)) {
+                name = substr(head, RSTART + 10, RLENGTH - 11)
+                for (i = 1; i <= n; i++) if (names[i] == name) name = ""
+                if (name != "") names[++n] = name
+            }
+        }'
+}
+
+# Reads the XML that "fwupdtool firmware-export <file> efi-signature-list"
+# prints (file $1) and prints "offset <hex>" for the list itself, then one line
+# per signature: "entry <kind> <checksum> <base64 data>", "-" for an empty
+# field. fwupd prints a FuEfiSignatureList <firmware> with one FuEfiSignature
+# <firmware> child per entry, and each child's <data> is the whole entry in
+# base64 (the bytes branch of fu_firmware_export() has no size cap).
+fwSiglistParse() {
+    awk '
+        BEGIN { RS = "<"; depth = 0; off = "" }
+        {
+            closing = (substr($0, 1, 1) == "/")
+            rec = closing ? substr($0, 2) : $0
+            end = index(rec, ">")
+            if (end == 0) next
+            head = substr(rec, 1, end - 1)
+            text = substr(rec, end + 1)
+            tag = head
+            sub(/[ \t\r\n\/].*/, "", tag)
+            if (tag == "firmware") {
+                if (closing) {
+                    if (depth == 2) print "entry", (kind == "" ? "-" : kind), (sum == "" ? "-" : sum), (data == "" ? "-" : data)
+                    depth--
+                } else if (substr(head, length(head)) != "/") {
+                    depth++
+                    if (depth == 2) { kind = ""; sum = ""; data = "" }
+                }
+                next
+            }
+            if (closing) next
+            gsub(/[ \t\r\n]/, "", text)
+            if (depth == 1 && tag == "offset") off = text
+            if (depth == 2 && tag == "kind") kind = text
+            if (depth == 2 && tag == "checksum") sum = text
+            if (depth == 2 && tag == "data") data = text
+        }
+        END { print "offset", (off == "" ? "0x0" : off) }' "$1"
+}
+
+# Prints the Authenticode hash of file $1 that fwupd computes, the hash a dbx
+# SHA256 entry lists (fu-pefile-firmware.c exports it as authenticode_hash).
+# Prints nothing when fwupd cannot parse the file as a PE file.
+#
+# --no-search: firmware loads a program from its first byte. Without the flag,
+# fwupd searches the whole file for a PE header (fu-firmware.c) and would
+# hash a PE image found further in.
+fwAuthenticodeHash() {
+    local out
+    out=$(fwupdtool firmware-export "$1" pefile --no-search < /dev/null 2>/dev/null) || return 1
+    sed -n 's#^[[:space:]]*<authenticode_hash>\([0-9a-fA-F]\{64\}\)</authenticode_hash>.*#\1#p' <<< "$out" | head -n 1 | tr 'A-F' 'a-f'
+}
+
+# Prints the unsigned little-endian integer of $3 bytes at offset $2 of file
+# $1. Returns 1 when the file is too short. Byte by byte, so the host's own
+# byte order does not matter.
+fwLe() {
+    od -An -tu1 -v -j "$2" -N "$3" "$1" 2>/dev/null | awk -v want="$3" '
+        { for (i = 1; i <= NF; i++) b[n++] = $i }
+        END { if (n != want) exit 1; v = 0; for (i = n - 1; i >= 0; i--) v = v * 256 + b[i]; printf "%d\n", v }'
+}
+
+# Prints $3 bytes at offset $2 of file $1 as lowercase hex, with no spaces.
+fwHex() {
+    od -An -tx1 -v -j "$2" -N "$3" "$1" 2>/dev/null | tr -d ' \n'
+}
+
+# Writes each Authenticode signature (PKCS#7) of PE file $1 to $2/sig<n>.p7
+# and sets fwPeSigCount. Returns 0 (a count of 0 means unsigned) or 2 when the
+# certificate table cannot be read.
+#
+# These fixed offsets are the only PE structure FOS reads. The data-directory
+# array starts at PE-signature offset 24+96 (PE32, optional-header magic
+# 0x10b) or 24+112 (PE32+, magic 0x20b), after NumberOfRvaAndSizes at 24+92 or
+# 24+108. Entry 4, the security directory, is 32 bytes further: a 4-byte file
+# offset, then a 4-byte size. With fewer than 5 entries, or size 0, the file is
+# unsigned, as EDK2 treats it (DxeImageVerificationLib.c). The directory is a
+# run of WIN_CERTIFICATE entries (dwLength 4 bytes, wRevision 2,
+# wCertificateType 2), each starting at the 8-byte-aligned end of the last.
+# Type 0x0002 holds the PKCS#7 after its 8-byte header. Type 0x0EF1 holds it
+# after a 24-byte header when its GUID is EFI_CERT_TYPE_PKCS7_GUID
+# (4aafd29d-68df-49ee-8aa9-347d375665a7), which an EFI_GUID stores
+# mixed-endian: the bytes 9d d2 af 4a df 68 ee 49 8a a9 34 7d 37 56 65 a7.
+# Other types are not signatures firmware checks against dbx, so they are
+# skipped. A table that runs past its directory or the file is refused.
+fwPeSignatures() {
+    local f="$1" out="$2" size peoff magic nrvaoff ddoff nrva secoff secsize end off len type
+    fwPeSigCount=0
+    size=$(wc -c < "$f" 2>/dev/null) || return 2
+    [[ $(fwHex "$f" 0 2) == 4d5a ]] || return 2
+    peoff=$(fwLe "$f" 60 4) || return 2
+    [[ $(fwHex "$f" "$peoff" 4) == 50450000 ]] || return 2
+    magic=$(fwLe "$f" $((peoff + 24)) 2) || return 2
+    case $magic in
+        267) nrvaoff=$((peoff + 24 + 92)); ddoff=$((peoff + 24 + 128)) ;;
+        523) nrvaoff=$((peoff + 24 + 108)); ddoff=$((peoff + 24 + 144)) ;;
+        *) return 2 ;;
+    esac
+    nrva=$(fwLe "$f" "$nrvaoff" 4) || return 2
+    [[ $nrva -ge 5 ]] || return 0
+    secoff=$(fwLe "$f" "$ddoff" 4) || return 2
+    secsize=$(fwLe "$f" $((ddoff + 4)) 4) || return 2
+    [[ $secsize -eq 0 ]] && return 0
+    end=$((secoff + secsize))
+    [[ $end -le $size ]] || return 2
+    off=$secoff
+    while [[ $off -lt $end ]]; do
+        [[ $((end - off)) -ge 8 ]] || return 2
+        len=$(fwLe "$f" "$off" 4) || return 2
+        type=$(fwLe "$f" $((off + 6)) 2) || return 2
+        [[ $len -ge 8 && $((off + len)) -le $end ]] || return 2
+        case $type in
+            2)
+                tail -c +$((off + 9)) "$f" | head -c $((len - 8)) > "$out/sig$fwPeSigCount.p7"
+                fwPeSigCount=$((fwPeSigCount + 1))
+                ;;
+            3825)
+                [[ $len -ge 24 ]] || return 2
+                if [[ $(fwHex "$f" $((off + 8)) 16) == 9dd2af4adf68ee498aa9347d375665a7 ]]; then
+                    tail -c +$((off + 25)) "$f" | head -c $((len - 24)) > "$out/sig$fwPeSigCount.p7"
+                    fwPeSigCount=$((fwPeSigCount + 1))
+                fi
+                ;;
+        esac
+        off=$((off + (len + 7) / 8 * 8))
+    done
+    return 0
+}
+
+# Returns 0 when a dbx X.509 entry (the PEM files $3...) blocks PE file $1, 1
+# when none does, and 2 when the file cannot be checked. $2 is an empty work
+# directory.
+#
+# Firmware blocks a signed program when its Authenticode signature verifies up
+# to the dbx certificate as a trust anchor: the certificate can be the signer,
+# an embedded intermediate, or an issuer that is not embedded at all. EDK2's
+# IsForbiddenByDbx (SecurityPkg/Library/DxeImageVerificationLib/
+# DxeImageVerificationLib.c) calls AuthenticodeVerify with only the dbx
+# certificate in the store, and Pkcs7Verify (CryptoPkg/Library/BaseCryptLib/
+# Pk/CryptPkcs7VerifyCommon.c) sets X509_V_FLAG_PARTIAL_CHAIN,
+# X509_V_FLAG_NO_CHECK_TIME and X509_PURPOSE_ANY. fwupd 2.0.4 does not check
+# this. openssl verify reproduces it, with each embedded certificate as the
+# leaf, the dbx certificate as the only trusted one, and the embedded ones as
+# untrusted helpers. -no-CApath and -no-CAstore keep the system CA bundle out:
+# FOS ships one (BR2_PACKAGE_CA_CERTIFICATES), and with it an unrelated entry
+# would block every program that chains to a public root.
+#
+# The image digest and the SignerInfo are not checked. Either failure makes
+# firmware refuse the program anyway, so skipping them can only over-refuse.
+# A signature with no certificate is refused, as EDK2 treats a signature with
+# no signers as forbidden.
+fwCertBlocked() {
+    local f="$1" dir="$2" sig cert entry
+    shift 2
+    fwPeSignatures "$f" "$dir" || return 2
+    for sig in "$dir"/sig*.p7; do
+        [[ -e $sig ]] || continue
+        openssl pkcs7 -inform DER -in "$sig" -print_certs -out "$sig.pem" > /dev/null 2>&1 || return 2
+        # awk, not csplit: busybox on arm64 has no csplit.
+        awk -v p="$sig.cert" '/-----BEGIN CERTIFICATE-----/ {out = p (++n) ".pem"} out != "" {print > out} /-----END CERTIFICATE-----/ {close(out); out = ""}' "$sig.pem"
+        [[ -e $sig.cert1.pem ]] || return 2
+        # openssl verify exits 2 for a leaf it cannot load, the same code as
+        # for a chain that does not verify. So each certificate must load
+        # first, or the program would pass unchecked.
+        for cert in "$sig".cert*.pem; do
+            openssl x509 -noout -in "$cert" > /dev/null 2>&1 || return 2
+        done
+        for entry; do
+            for cert in "$sig".cert*.pem; do
+                # openssl verify exits 0 when the chain verifies and 2 when it
+                # does not. Any other code (1: an entry file it cannot load,
+                # an option it does not know) means nothing was checked.
+                openssl verify -no-CApath -no-CAstore -partial_chain -no_check_time -purpose any -CAfile "$entry" -untrusted "$sig.pem" "$cert" > /dev/null 2>&1
+                case $? in
+                    0) return 0 ;;
+                    2) ;;
+                    *) return 2 ;;
+                esac
+            done
+        done
+    done
+    return 1
+}

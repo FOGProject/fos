@@ -143,9 +143,10 @@ sbFetchCert() {
 # Echo the SHA-256 of a DER certificate, uppercase and colon-separated.
 #
 # The SHA-256 of the DER bytes IS the certificate fingerprint, so no openssl
-# round trip is needed -- which matters because FOS builds libopenssl without
-# the openssl CLI (BR2_PACKAGE_LIBOPENSSL_BIN is not set). This is the same
-# value the server's Secure Boot page prints from hash_file('sha256').
+# round trip is needed -- which matters because the x86 init builds libopenssl
+# without the openssl CLI (BR2_PACKAGE_LIBOPENSSL_BIN is set only for x64 and
+# arm64, for fog.fwdbx). This is the same value the server's Secure Boot page
+# prints from hash_file('sha256').
 #
 # $1 path to the DER certificate
 sbCertFingerprint() {

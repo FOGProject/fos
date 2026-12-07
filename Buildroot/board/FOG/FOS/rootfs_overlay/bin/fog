@@ -87,6 +87,9 @@ if [[ -n $mode && $mode != +(*debug*) && -z $type ]]; then
         fwupdate)
             fog.fwupdate
             ;;
+        fwdbx)
+            fog.fwdbx
+            ;;
         *)
             handleError "Fatal Error: Unknown mode :: $mode ($0)\n   Args Passed: $*"
             ;;

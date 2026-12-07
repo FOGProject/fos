@@ -1,197 +1,137 @@
 #!/bin/bash
 #
-# Firmware Update task (fogproject#2457, phase 2): installs the firmware
+# Firmware Update task (fogproject#2457, phases 2 and 2b): installs the firmware
 # updates that fwupd offers for this host's devices, then scans again and sends
-# the new versions to the server. UEFI capsule (BIOS) and Secure Boot dbx
-# updates are not part of this task.
+# the new versions to the server. Secure Boot dbx updates are a task of their
+# own (bin/fog.fwdbx), so uefi_dbx devices are skipped here.
 #
-# fwupd never reaches the server or the internet. This script downloads the
-# LVFS metadata and each CAB from the server's cache
-# (service/firmware-cache.php) with fog.curl, and fwupd reads the metadata from
-# a local remote. fwupdtool install checks no trust itself, and fwupd marks a
-# release from a local remote as trusted, so the trust chain is checked here:
+# The trust chain (one LVFS signature on the metadata, then each CAB's
+# SHA-256) is checked in fwupd-funcs.sh; see ADR-0025. fwupd's own exit codes
+# are not trusted for the result either: each device is judged from a fresh
+# scan after the installs. A step that fails prints one reason line, and the
+# task still scans, posts and completes.
 #
-#   1. one LVFS PKCS#7 signature on the metadata must verify against
-#      /etc/pki/fwupd-metadata (lvfsSignatureOk below);
-#   2. each CAB must hash to the SHA-256 that the verified metadata gives.
+# BIOS/UEFI capsules (uefi_capsule devices) go after every other device. FOS
+# has no fwupd-efi, so fwupd can only stage a capsule on disk: it writes the
+# capsule to \EFI\UpdateCapsule on the EFI system partition (ESP), and the
+# firmware applies it at the next boot. fwupd 2.0.4 uses that method only when
+# OsIndicationsSupported has the file-capsule-delivery bit
+# (fu-uefi-capsule-plugin.c). Otherwise it uses its nvram method, which needs
+# fwupd-efi, and it gives no error. The one sign of the method is the device
+# Summary, which a capsule-on-disk device ends with "(Updated via
+# capsule-on-disk)" (fu-uefi-cod-device.c). No test hardware exists, so every
+# doubt is a skip with a reason, never a reboot:
 #
-# fwupd's own exit codes are not trusted for the result either: each device is
-# judged from a fresh scan after the installs. A step that fails prints one
-# reason line, and the task still scans, posts and completes.
+#   - a BitLocker volume on any disk (the update changes what the TPM measures);
+#   - no ESP, more than one, or one that does not mount;
+#   - a Summary without the capsule-on-disk text.
+#
+# A staged capsule needs a reboot that returns to the task. FOS writes the
+# marker \EFI\fog\fwupdate-staged on the ESP, one "<DeviceId> <version>" line
+# per staged device, posts the scan, and reboots without fog.nonimgcomplete, so
+# the task stays open. The host PXE boots into the task again and this script
+# runs a second pass: it judges each marked device from the scan (the target
+# version is Done, anything else failed), removes the marker, installs anything
+# else new, posts and completes. The second pass stages no capsule, so a device
+# is never staged twice and the second pass never reboots.
 . /usr/share/fog/lib/funcs.sh
+. /usr/share/fog/lib/fwupd-funcs.sh
 clearScreen
 displayBanner
 
-lvfs=/tmp/fog-lvfs
-fogremote=/etc/fwupd/remotes.d/fog.conf
+esp=/tmp/esp
+marker=$esp/EFI/fog/fwupdate-staged
+cod="(Updated via capsule-on-disk)"
 
-# Downloads $1 from the server's firmware cache into $lvfs. $2 is added to the
-# query. Returns 1 and sets fwGetWhy when curl fails or the reply is not HTTP
-# 200. curl writes the body of an error reply too, so the file is removed then.
-fwCacheGet() {
-    local name="$1" query="$2" code rc
-    fwGetWhy=""
-    rm -f "$lvfs/$name"
-    code=$(fog.curl -Ls -o "$lvfs/$name" -w '%{http_code}' "${web}service/firmware-cache.php?mac=$(urlEncode "$mac")&file=$(urlEncode "$name")$query" 2>/dev/null)
-    rc=$?
-    if [[ $rc -ne 0 ]]; then
-        fwGetWhy="could not download $name from the server (curl exit $rc)"
-    elif [[ $code != 200 ]]; then
-        fwGetWhy="HTTP $code from service/firmware-cache.php for $name"
-    fi
-    [[ -z $fwGetWhy ]] && return 0
-    rm -f "$lvfs/$name"
-    return 1
-}
-
-# Returns 0 when one LVFS PKCS#7 signature verifies the metadata file itself,
-# else 1 with fwSigWhy set.
-#
-# Today's LVFS metadata carries two PKCS#7 signatures. GnuTLS cannot check the
-# post-quantum one (LVFS CA 2025PQ), so jcat-tool fails it, and a genuine file
-# gives exit 1 with one FAILED line and one PASSED line. So jcat-tool's exit
-# code alone cannot be the test.
-#
-# Its output alone cannot be the test either. jcat-tool prints each item's Id
-# as is, and a FAILED line carries the signer's name from the signature. Both
-# come from the .jcat file, which is not signed, so a forged .jcat can print a
-# "PASSED pkcs7:" line of its own. A build without GnuTLS prints SKIPPED and
-# exits 0.
-#
-# So each PKCS#7 signature is checked on its own. For each one, a .jcat of our
-# own holds one item, with the Id firmware.xml.zst, and that one signature.
-# The Id makes jcat-tool check $lvfs/firmware.xml.zst, the file fwupd reads.
-# With one signature, a FAILED result means exit 1. Exit 0 and a PASSED line
-# together therefore mean that this signature verified. A signature with a
-# Target signs another blob (a checksum), not the file, so it is not used.
-#
-# Only the first $maxsigs signatures are checked. LVFS sends two. The .jcat is
-# not signed, so a forged one can hold thousands, and each costs a jcat-tool run.
-lvfsSignatureOk() {
-    local sigs n i out ok=1 maxsigs=8
-    fwSigWhy=""
-    if ! command -v jcat-tool >/dev/null 2>&1; then
-        fwSigWhy="this FOS build has no jcat-tool"
-        return 1
-    fi
-    # A .jcat file is gzip-compressed JSON. Kind 3 is PKCS#7 (JcatBlobKind in
-    # libjcat), and Flags says how Data is encoded, so it is copied as is.
-    sigs=$(gzip -dc "$lvfs/firmware.xml.zst.jcat" 2>/dev/null | jq -c '[.Items[]?.Blobs[]? | select(.Kind == 3 and (.Target // 0) == 0) | {Kind, Flags, Timestamp, Data} | with_entries(select(.value != null))]' 2>/dev/null)
-    n=$(printf '%s' "$sigs" | jq 'length' 2>/dev/null)
-    if [[ ! $n =~ ^[1-9][0-9]*$ ]]; then
-        fwSigWhy="the signature file holds no PKCS#7 signature"
-        return 1
-    fi
-    for ((i = 0; i < n && i < maxsigs; i++)); do
-        printf '%s' "$sigs" | jq -c --argjson i "$i" '{JcatVersionMajor: 0, JcatVersionMinor: 1, Items: [{Id: "firmware.xml.zst", Blobs: [.[$i]]}]}' | gzip -c > "$lvfs/check.jcat"
-        out=$(jcat-tool --public-keys /etc/pki/fwupd-metadata --prefix "$lvfs" --kind pkcs7 verify "$lvfs/check.jcat" < /dev/null 2>/dev/null) && grep -q '^ *PASSED pkcs7:' <<< "$out" && { ok=0; break; }
-    done
-    rm -f "$lvfs/check.jcat"
-    [[ $ok -eq 0 ]] && return 0
-    fwSigWhy="no LVFS signature on the metadata verified"
-    return 1
-}
-
-dots "Attempting to checkin"
-res=""
-count=0
-sysuuid=$(dmidecode -s system-uuid)
-sysuuid=${sysuuid,,}
-while [[ $res != "##@GO" ]]; do
-    callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
-    res="$serverBody"
-    if [[ $count -ge 10 ]]; then
-        echo "Failed"
-        debugPause
-        handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
-    fi
-    let count+=1
-    usleep 5000000
-done
-echo "Done"
-debugPause
-
-# A local remote is written only after the signature check passes, so no
-# metadata reaches fwupd before then.
-rm -f "$fogremote"
-mkdir -p "$lvfs"
+fwCheckIn "$@"
 
 # Per device, by DeviceId: the name, the version before, the release chosen,
-# the result, and why an install did not give the new version.
-declare -A fwName fwOld fwNew fwResult fwWhy
+# the result, and why an install did not give the new version. A capsule
+# device also keeps its release's URL and SHA-256 and its Summary until it is
+# staged, and fwMarked holds the target version of each device in the marker.
+declare -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked
 fwIds=()
+capsules=()
+staged=()
 updates=""
+secondPass=""
+bitlocker=""
+rebootNow=""
 
-dots "Downloading firmware metadata"
-if ! fwCacheGet firmware.xml.zst || ! fwCacheGet firmware.xml.zst.jcat; then
-    echo "Failed"
-    debugPause
-    echo " * No firmware updates: $fwGetWhy"
-    rm -f "$lvfs/firmware.xml.zst" "$lvfs/firmware.xml.zst.jcat"
+# The ESP. With exactly one, it is mounted read-write at /tmp/esp, and
+# FWUPD_UEFI_ESP_PATH names it for every fwupdtool call, the scans too. fwupd
+# 2.0.4 finds an ESP only through udisks2, which FOS does not have, and
+# EspLocation only chooses among udisks2 volumes. The variable is its one
+# route from a path (fu-context.c, where it says it is for the test suite).
+# FOS never creates or formats an ESP.
+espWhy=""
+mapfile -t esps < <(fwFindEsps)
+case ${#esps[@]} in
+    0)
+        espWhy="no EFI system partition"
+        ;;
+    1)
+        mkdir -p "$esp"
+        if mount -t vfat -o rw "${esps[0]}" "$esp" > /dev/null 2>&1; then
+            export FWUPD_UEFI_ESP_PATH=$esp
+        else
+            espWhy="the EFI system partition ${esps[0]} did not mount"
+        fi
+        ;;
+    *)
+        espWhy="more than one EFI system partition"
+        ;;
+esac
+
+# A marker on the ESP means this is the second pass after a capsule reboot.
+# Each line must be a DeviceId (40 hex digits) and a version; anything else in
+# the file is ignored.
+if [[ -n $FWUPD_UEFI_ESP_PATH && -f $marker ]]; then
+    secondPass=1
+    echo " * Checking the capsules staged before the reboot"
+    while read -r id version _; do
+        [[ $id =~ ^[0-9a-f]{40}$ && -n $version ]] || continue
+        fwMarked[$id]=$version
+    done < "$marker"
+fi
+
+if ! fwLoadMetadata; then
+    echo " * No firmware updates: $fwMetaWhy"
 else
-    echo "Done"
-    debugPause
-    dots "Checking the metadata signature"
-    if ! lvfsSignatureOk; then
-        echo "Failed"
+    dots "Looking for firmware updates"
+    if ! firmwareScan; then
+        echo "Skipped"
         debugPause
-        echo " * No firmware updates: $fwSigWhy"
-        rm -f "$lvfs/firmware.xml.zst" "$lvfs/firmware.xml.zst.jcat"
+        echo " * No firmware updates: $fwScanWhy"
     else
         echo "Done"
         debugPause
-        # A file:// MetadataURI makes this a local remote: fwupd reads the file
-        # and never downloads (fu-remote.c in fwupd). lvfs.conf and
-        # lvfs-testing.conf are off in this init.
-        cat > "$fogremote" <<EOF
-[fwupd Remote]
-Enabled=true
-Title=FOG server
-MetadataURI=file://$lvfs/firmware.xml.zst
-ApprovalRequired=false
-EOF
-        dots "Looking for firmware updates"
-        if ! firmwareScan; then
-            echo "Skipped"
-            debugPause
-            echo " * No firmware updates: $fwScanWhy"
-        else
-            echo "Done"
-            debugPause
-            updates=1
-        fi
+        updates=1
     fi
 fi
-
-# jq joins the fields of one record with US (\x1f) and drops control characters
-# first, so a name never ends a line or a field early. US, not a tab: read
-# collapses a run of tabs, so an empty field (a device with no Plugin) would
-# shift every field after it.
-us=$'\x1f'
-jqfields='map(tostring | gsub("[[:cntrl:]]"; "")) | join("\u001f")'
 
 if [[ -n $updates ]]; then
     # The records come in on fd 3, not stdin. debugPause reads stdin, so in a
     # debug run each pause took the next device's record.
-    while IFS=$us read -r -u 3 id plugin devname devversion; do
+    while IFS=$us read -r -u 3 id plugin devname devversion summary; do
         [[ -z $id ]] && continue
         fwIds+=("$id")
         fwName[$id]=$devname
         fwOld[$id]=$devversion
-        # get-devices lists releases in no order (fu-tool.c). Of the releases
-        # fwupd marks as an upgrade, take the one whose Version sorts last
-        # under sort -V. sort -V is close to fwupd's own version compare. A
-        # wrong pick still installs a signed release that fwupd calls an
-        # upgrade. The CAB URL is the first https location; LVFS also lists a
-        # relative one. The SHA-256 is the Checksum entry of 64 hex digits,
-        # lowercased: the server's cache accepts only lowercase hex.
-        release=$(printf '%s' "$fwScan" | jq -r --arg id "$id" '.Devices[] | select(.DeviceId == $id) | .Releases[]? | select(any(.Flags[]?; . == "is-upgrade")) | [(.Version // ""), ([.Locations[]? | select(startswith("https://"))][0] // ""), ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$")) | ascii_downcase][0] // "")] | '"$jqfields" | sort -t "$us" -k1,1V | tail -n 1)
-        IFS=$us read -r relversion relurl relsha <<< "$release"
+        fwPickRelease "$id"
         fwNew[$id]=$relversion
         case $plugin in
-            uefi_capsule|uefi_dbx)
+            uefi_dbx)
                 fwResult[$id]="skipped: $plugin is not part of this task"
                 echo " * $devname: ${fwResult[$id]}"
+                continue
+                ;;
+            uefi_capsule)
+                # Staged after every other device, below.
+                capsules+=("$id")
+                fwUrl[$id]=$relurl
+                fwSha[$id]=$relsha
+                fwSummary[$id]=$summary
                 continue
                 ;;
         esac
@@ -208,49 +148,120 @@ if [[ -n $updates ]]; then
         # The device gets a line of its own. So the dots labels below keep
         # a fixed length, whatever the device name is.
         echo " * $devname: $devversion -> $relversion"
-        dots "Downloading the update"
-        if ! fwCacheGet "$cab" "&sha256=$relsha"; then
-            echo "Failed"
-            debugPause
-            fwResult[$id]="failed: $fwGetWhy"
-            echo " * $fwGetWhy"
+        if ! fwCabFetch "$cab" "$relsha"; then
+            fwResult[$id]="failed: $fwCabWhy"
             continue
         fi
-        # The CAB's trust check: fwupdtool install does not check it.
-        cabsha=$(sha256sum "$lvfs/$cab" | cut -d' ' -f1)
-        if [[ ${cabsha,,} != "${relsha,,}" ]]; then
-            echo "Failed"
-            debugPause
-            rm -f "$lvfs/$cab"
-            fwResult[$id]="failed: $cab does not match the SHA-256 in the signed metadata"
-            echo " * ${fwResult[$id]#failed: }"
-            continue
-        fi
-        echo "Done"
-        debugPause
-        # install takes a file and a device. The two flags and the empty stdin
-        # stop every prompt: a prompt that reads end of file asks again
-        # forever (fu-console.c in fwupd).
-        dots "Installing the update"
-        timeout 1800 fwupdtool install "$lvfs/$cab" "$id" --no-safety-check --no-reboot-check < /dev/null > "$lvfs/install.log" 2>&1
-        if [[ $? -eq 124 ]]; then
-            echo "Failed"
-            fwWhy[$id]="fwupdtool install did not finish in 30 minutes"
-            echo " * ${fwWhy[$id]}"
-        else
-            echo "Finished"
-            fwWhy[$id]=$(tail -n 1 "$lvfs/install.log" 2>/dev/null)
-            fwWhy[$id]=${fwWhy[$id]//[[:cntrl:]]/}
-        fi
-        debugPause
-        # /tmp is RAM, so a CAB is not kept after its install.
-        rm -f "$lvfs/$cab"
+        fwInstall "$lvfs/$cab" "$id"
+        fwWhy[$id]=$fwInstallWhy
         fwResult[$id]=installed
-    done 3<<< "$(printf '%s' "$fwScan" | jq -r '.Devices[] | select(.Name and .DeviceId) | [.DeviceId, (.Plugin // ""), .Name, (.Version // "no version")] | '"$jqfields")"
+    done 3<<< "$(printf '%s' "$fwScan" | jq -r '.Devices[] | select(.Name and .DeviceId) | [.DeviceId, (.Plugin // ""), .Name, (.Version // "no version"), (.Summary // "")] | '"$jqfields")"
+fi
+
+# The capsules, after every other device. A marked device is judged after the
+# scan below and never staged again.
+for id in "${capsules[@]}"; do
+    [[ -n ${fwMarked[$id]+x} ]] && continue
+    devname=${fwName[$id]}
+    if [[ -z ${fwNew[$id]} ]]; then
+        fwResult[$id]="No updates"
+        continue
+    fi
+    if [[ -z $bitlocker ]]; then
+        bitlocker=no
+        fwHasBitLocker && bitlocker=yes
+    fi
+    why=""
+    if [[ -n $secondPass ]]; then
+        why="this pass checks the capsules staged before the reboot; run the task again"
+    elif [[ $bitlocker == yes ]]; then
+        why="this host has a BitLocker volume"
+    elif [[ -n $espWhy ]]; then
+        why=$espWhy
+    elif [[ ${fwSummary[$id]} != *"$cod"* ]]; then
+        why="the firmware does not take capsule updates from disk"
+    fi
+    if [[ -n $why ]]; then
+        fwResult[$id]="skipped: $why"
+        echo " * $devname: ${fwResult[$id]}"
+        continue
+    fi
+    if [[ -z ${fwUrl[$id]} || -z ${fwSha[$id]} ]]; then
+        fwResult[$id]="failed: the metadata gives no https location or no SHA-256"
+        echo " * $devname: ${fwResult[$id]}"
+        continue
+    fi
+    cab=${fwUrl[$id]##*/}
+    echo " * $devname: ${fwOld[$id]} -> ${fwNew[$id]}"
+    if ! fwCabFetch "$cab" "${fwSha[$id]}"; then
+        fwResult[$id]="failed: $fwCabWhy"
+        continue
+    fi
+    # fwupd writes the capsule to the ESP and sets the OsIndications bit. Only
+    # an install that finished with exit 0 counts as staged; anything else is
+    # failed, and no reboot follows for it.
+    fwInstall "$lvfs/$cab" "$id"
+    if [[ $fwInstallRc -eq 0 ]]; then
+        fwResult[$id]="staged: the firmware applies it at the next boot"
+        staged+=("$id")
+    else
+        fwResult[$id]="failed: $fwInstallWhy"
+    fi
+done
+
+# The marker goes on the ESP before the reboot. If it cannot be written, the
+# task completes instead: a reboot without it would stage the capsule again.
+# The firmware still applies the staged capsule at the next boot.
+if [[ ${#staged[@]} -gt 0 ]]; then
+    dots "Writing the capsule marker"
+    if mkdir -p "${marker%/*}" 2>/dev/null && for id in "${staged[@]}"; do printf '%s %s\n' "$id" "${fwNew[$id]}"; done > "$marker" 2>/dev/null; then
+        echo "Done"
+        rebootNow=1
+    else
+        echo "Failed"
+        echo ' * Could not write \EFI\fog\fwupdate-staged on the ESP, so the task completes without checking the capsule'
+        for id in "${staged[@]}"; do
+            fwResult[$id]="staged, not checked: FOS could not write its marker"
+        done
+    fi
+    debugPause
 fi
 
 echo
 firmwareScanPost
+
+# The second pass judges each marked device from this scan, then removes the
+# marker. With no scan the marker stays, so the next run stages nothing and
+# judges them again. fwVerdict is not used here: it calls UpdateState 4
+# "pending reboot", but after the reboot any version other than the target
+# means the firmware did not apply the capsule.
+if [[ -n $secondPass ]]; then
+    for id in "${!fwMarked[@]}"; do
+        if [[ -z ${fwName[$id]+x} ]]; then
+            fwIds+=("$id")
+            fwName[$id]=$(jq -r --arg id "$id" 'first(.Devices[] | select(.DeviceId == $id) | .Name // empty) // $id | gsub("[[:cntrl:]]"; "")' "$fwScanFile" 2>/dev/null)
+            [[ -z ${fwName[$id]} ]] && fwName[$id]=$id
+        fi
+        if ! state=$(fwScanState "$id"); then
+            fwNew[$id]=${fwMarked[$id]}
+            fwResult[$id]="not confirmed: no scan after the reboot"
+            continue
+        fi
+        IFS=$us read -r nowversion _ <<< "$state"
+        if [[ -n $nowversion && $nowversion == "${fwMarked[$id]}" ]]; then
+            fwOld[$id]=$nowversion
+            fwNew[$id]=""
+            fwResult[$id]="Done"
+        else
+            fwOld[$id]=${nowversion:-no version}
+            fwNew[$id]=${fwMarked[$id]}
+            fwResult[$id]="failed: the firmware did not apply the capsule"
+        fi
+    done
+    if [[ -n $fwScanFile ]]; then
+        rm -f "$marker" 2>/dev/null || echo ' * Could not remove \EFI\fog\fwupdate-staged from the ESP'
+    fi
+fi
 
 if [[ ${#fwIds[@]} -gt 0 ]]; then
     echo
@@ -259,22 +270,7 @@ if [[ ${#fwIds[@]} -gt 0 ]]; then
     echo "   +-----------------------------------------+"
     for id in "${fwIds[@]}"; do
         if [[ ${fwResult[$id]} == installed ]]; then
-            # The verdict comes from the fresh scan, never from the exit
-            # code. UpdateState is a number in the JSON, and 4 is
-            # FWUPD_UPDATE_STATE_NEEDS_REBOOT; a new fwupd process reads it
-            # back from its history.
-            if [[ -z $fwScanFile || ! -s $fwScanFile ]]; then
-                fwResult[$id]="not confirmed: no scan after the install"
-            else
-                IFS=$us read -r nowversion nowstate <<< "$(jq -r --arg id "$id" 'first(.Devices[] | select(.DeviceId == $id)) // {} | [(.Version // ""), (.UpdateState // 0)] | '"$jqfields" "$fwScanFile" 2>/dev/null)"
-                if [[ -n $nowversion && $nowversion == "${fwNew[$id]}" ]]; then
-                    fwResult[$id]="Done"
-                elif [[ $nowstate == 4 ]]; then
-                    fwResult[$id]="pending reboot"
-                else
-                    fwResult[$id]="failed: ${fwWhy[$id]:-the version did not change}"
-                fi
-            fi
+            fwResult[$id]=$(fwVerdict "$id" "${fwNew[$id]}" "${fwWhy[$id]}")
         fi
         if [[ -n ${fwNew[$id]} ]]; then
             printf '   %s  %s -> %s  %s\n' "${fwName[$id]}" "${fwOld[$id]}" "${fwNew[$id]}" "${fwResult[$id]}"
@@ -283,7 +279,21 @@ if [[ ${#fwIds[@]} -gt 0 ]]; then
         fi
     done
 fi
+
+# The ESP is unmounted before the task ends or reboots.
+if [[ -n $FWUPD_UEFI_ESP_PATH ]] && ! umount "$esp" > /dev/null 2>&1; then
+    echo " * Could not unmount the EFI system partition"
+fi
 echo
 echo " * Press [Enter] key to continue"
 read -t 300 -p ""
+if [[ -n $rebootNow ]]; then
+    # No fog.nonimgcomplete: the task stays open, so the host returns to it
+    # after the firmware applies the capsule. reboot, not S99fog's shutdown
+    # choice: a power-off would not come back to the task.
+    echo " * Rebooting so the firmware applies the capsule; the task stays open"
+    sync
+    reboot -f
+    exit 0
+fi
 . /bin/fog.nonimgcomplete
