@@ -81,6 +81,9 @@ if [[ -n $mode && $mode != +(*debug*) && -z $type ]]; then
         firmware)
             fog.firmware
             ;;
+        netdiscovery)
+            fog.netdiscovery
+            ;;
         fwupdate)
             fog.fwupdate
             ;;
