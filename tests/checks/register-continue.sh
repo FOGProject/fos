@@ -54,6 +54,7 @@ cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#/proc/cmdline#$CMDLINE#g" \
     -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
+    -e "s#/tmp/fogcontent\.#$SANDBOX/fogcontent.#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"
@@ -167,7 +168,7 @@ err=""
 b64=$(echo "$MAC" | base64)
 grep -Fxq "http://fog.example/fog/status/hostgetkey.php mac=$b64" "$SANDBOX/keycalls" 2>/dev/null \
     || err="hostgetkey was not asked for the base64 MAC: $(cat "$SANDBOX/keycalls" 2>/dev/null)"
-grep -Fxq "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY" "$SANDBOX/hostinfo.calls" 2>/dev/null \
+grep -Fxq "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY&content=1" "$SANDBOX/hostinfo.calls" 2>/dev/null \
     || err="$err; hostinfo did not get the key: $(cat "$SANDBOX/hostinfo.calls" 2>/dev/null)"
 note "2. the key is fetched with the MAC and sent to hostinfo" "$err"
 
@@ -441,9 +442,10 @@ err=""
 note "17d. hinfo.continue is 0600 (umask 022) and hinfo.txt is removed" "$err"
 
 # hostinfo.php keeps the boot's storage node only when told the boot came
-# through the boot menu. Check 2 pins the registration call without it.
+# through the boot menu. Check 2 pins the registration call without taskinfo=1.
+# Both calls carry content=1: their reply goes through writeHostInfoOverride().
 err=""
-grep -Fxq "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY&taskinfo=1" "$SANDBOX/hostinfo.calls" 2>/dev/null \
+grep -Fxq "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY&taskinfo=1&content=1" "$SANDBOX/hostinfo.calls" 2>/dev/null \
     || err="hostinfo was not told taskinfo=1: $(cat "$SANDBOX/hostinfo.calls" 2>/dev/null)"
 note "17d2. loadTaskInfo sends taskinfo=1 to hostinfo" "$err"
 

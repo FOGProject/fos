@@ -256,6 +256,9 @@ putDataBack() {
             ;;
     esac
 }
+# HTTPS or NFS for the image data, decided before the partition table or any disk
+# is written (fos#126). On HTTPS, imagePath now names the staged mirror in /tmp.
+stageContentImage
 findHDDInfo
 # SMART health before anything is written. Always recorded; warns or stops only when the server sends diskcheck (#2354)
 if [[ $imgType == mpa ]]; then
@@ -267,4 +270,7 @@ fi
 verifySelectedDisk
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
 [[ $imgPartitionType != mbr ]] && putDataBack || echo " * Skipping partition restore (MBR Only)"
+# completeTasking sources the post-download scripts in this shell. They must not
+# see the token, the ct* variables or the mirror, and they read imagePath.
+contentCleanup
 completeTasking

@@ -30,6 +30,27 @@
 # the probe and the warning happen once per boot rather than once per call.
 statefile=/tmp/fog.tls
 
+#   fog.curl --node-pin <pin> <curl arguments...>
+#
+# The call a deploy makes to a storage node for the image (ADR-0020). The pin is
+# the one the FOG server sent in the hostinfo reply, for that node. It is used
+# in place of fogpin=, which names the FOG server and not the node. There is
+# no fallback: an empty pin refuses (exit 2, no request), and the verified and
+# insecure modes are never used. A mismatch exits 90.
+if [[ $1 == --node-pin ]]; then
+    nodepin="$2"
+    shift
+    [[ $# -gt 0 ]] && shift
+    if [[ -z $nodepin ]]; then
+        echo " * No TLS pin for the storage node. Refusing to talk to it." >&2
+        exit 2
+    fi
+    curl -k --pinnedpubkey "sha256//${nodepin//=/}=" "$@"
+    rc=$?
+    [[ $rc -eq 90 ]] && echo " * The storage node's TLS key does not match the pin the FOG server sent. Refusing to talk to it." >&2
+    exit $rc
+fi
+
 # The kernel command-line parser in funcs.sh and S40network splits on "=", so
 # it drops the base64 padding. A SHA-256 is 32 bytes, which is always 43
 # base64 characters and one "=". Strip what is left of the padding and put it

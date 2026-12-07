@@ -113,6 +113,81 @@ init. Removing the kernel variables first would leave every pinned init with
 no task data. Phase 1 makes the new path real, and the kernel line keeps every
 old init working while the new one takes over.
 
+## Amendment: the four HTTPS content values (fos#126)
+
+The reply can carry `fogcontenturl`, `fogcontentpin`, `fogcontenttoken` and
+`fogcontentmanifest` (fogproject ADR 0046). The token opens one storage node for
+one task, so it must not reach a script that someone else wrote.
+
+- `writeHostInfoOverride()` writes these four statements to
+  `/tmp/fogcontent.vars` (mode 0600) and never to `hinfo.continue`. Every script
+  sources `hinfo.continue`, and no script sources `fogcontent.vars`. A line inside
+  another statement's quoted value is part of that statement, so it never reaches
+  the file. The one re-fetch runs the same split (`splitHostInfoReply`) with
+  `/dev/null` in place of `hinfo.continue`, so it writes only
+  `fogcontent.vars`.
+- FOS asks for them with `content=1`. `loadTaskInfo()` and `continueIntoTask()`
+  send it. The USB path in `bin/fog` does not, because it sources the whole reply.
+  The server sends the four empty, and mints no token, without `content=1`. An
+  older FOS never sends it, so it never receives a token.
+- `readContentVars()` parses `fogcontent.vars` as text. It never sources the file
+  and never reads the shell variables of the same names. It accepts the file only
+  when it holds exactly one line per name and each line matches its grammar. It
+  sets `ctUrl`, `ctPin`, `ctToken` and `ctManifest`, runs `export -n` on them, and
+  leaves all four empty on any other input, on a USB boot, or when one of the four
+  names carries an attribute from outside (readonly, nameref, integer). Empty
+  means NFS. `contentOn()` is true only when all four are set and each name is a
+  plain global (`declare -p` shows `declare --`), so a leftover from the kernel
+  line never takes the HTTPS branch.
+- Fail closed. Only the FOG server decides that a deploy uses NFS, by sending the
+  four values empty (also after the one re-fetch). Once they are set, every failure
+  before the manifest matches, and every staged-fetch failure, fails the task
+  with a line that names the storage node and the reason: a 403, 404, 503 or other
+  code, a curl error, a pin mismatch, an unparseable manifest, a failed re-fetch,
+  a second 401, a file over its size cap. Nothing a storage node answers moves the
+  deploy to NFS. The admin's way back is to uncheck "Serve images over HTTPS" on the
+  node, and the line says so. The one NFS fallback that remains is the 16 MiB
+  metadata cap, because the size comes from the manifest the FOG server named.
+- The re-fetch follows the same rule. Only all four values empty means NFS.
+  Anything else from the re-fetch (a value that fails its grammar, some values
+  empty, no values at all) fails the task.
+- A failed stream leaves nothing bootable. partclone writes a stream to the disk
+  before its sha256 can be checked. So a failed HTTPS stream or restore (a
+  transfer error, a short stream, a hash mismatch) runs `wipefs -a` on its target
+  before `handleError`. The error line says whether the erase worked. The NFS
+  path is unchanged.
+- `contentNamePlain()` reads the attributes from `declare -p` with parameter
+  expansion, and `readContentVars()` takes each name and value the same way. No
+  path reads `BASH_REMATCH`, because the kernel line can make it readonly.
+- Right after the kernel line, `funcs.sh` enters POSIX mode by assignment,
+  removes every function named for a bash builtin (`fogBuiltinNames`), turns
+  every builtin back on and removes every alias, then leaves POSIX mode.
+  The guard removes a simple kernel-line function, alias or disabled builtin
+  that shadows a bash builtin. `contentShellSafe()` repeats the POSIX entry and
+  `unset -f` in a subshell, checks that `enable -n` and `alias` print nothing,
+  and changes nothing in the caller. HTTPS stays off when it fails (for
+  example, a readonly `POSIXLY_CORRECT` or a readonly shadow function).
+  The guard is a check against a simple shadow. It is not a boundary. A kernel
+  line built to defeat it can do so. Example one: a read-only function that
+  `funcs.sh` defines later. Example two: read-only `unalias`, `enable` and
+  `unset` shadows, plus a kernel-line alias. Example three: a read-only
+  `POSIXLY_CORRECT` with `expand_aliases` on. The kernel line already runs any
+  command as an admin, so all of these are inside the boundary below.
+- Every staged fetch passes `--max-filesize <manifest size>`, and the manifest
+  fetch passes 16 MiB, so a node cannot fill `/tmp` (RAM) by sending more than it
+  named.
+- `contentCleanup()` removes the file, the header, the manifest, the hash files
+  and the mirror, and unsets the four names. It runs before the post-download
+  scripts and in `handleError()`.
+- The boundary: the kernel line already runs commands in FOS through the `eval`
+  loop at the top of `funcs.sh`. Whoever can write the kernel line (an admin who
+  edits a host, a task type or `FOG_KERNEL_ARGS`) already controls the boot. This
+  is the same trust the `installDebugSshKeys()` comment states for `web=`. The text
+  parse makes sure no value from the kernel line, stale or mistyped, reaches the
+  download. It is not a defense against that admin.
+
+Guarded by `tests/checks/https-deploy.sh`.
+
 ## Consequences
 
 - Each FOS task boot makes two more requests (`hostgetkey.php`,

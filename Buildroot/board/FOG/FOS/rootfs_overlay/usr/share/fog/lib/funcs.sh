@@ -12,6 +12,64 @@ for var in $(cat /proc/cmdline); do
     [[ -z $var ]] && continue;
     eval "export ${var}" 2>/dev/null
 done
+# The kernel line can define a function named for a builtin (declare, unset,
+# builtin). It can export that function to every child process. It can alias a
+# builtin, or turn one off. Any of these makes the builtin do nothing. Then
+# the ct* assignments and checks for the HTTPS deploy (fos#126) would keep
+# values from the kernel line. So every such function and alias goes here.
+# This block runs before anything below runs a builtin.
+# POSIX mode finds a special builtin (unset) before a function of that name.
+# An assignment is not a command, so no function can stop either step.
+# POSIX mode also expands aliases. So these lines quote each command name
+# (\unset) and run no keyword until unalias. unalias runs before
+# fogBuiltinNames is defined. So this order stops a simple alias from
+# rewriting it. A step that can fail (a readonly function or variable) runs
+# in a subshell first. In POSIX mode the failure ends the shell.
+# contentShellSafe() repeats the POSIX entry and unset -f in a subshell,
+# checks that enable -n and alias print nothing, and changes nothing in the
+# caller. HTTPS stays off when it fails. The guard is not a boundary. The
+# kernel line still runs commands here; see the boundary in the HTTPS section.
+#
+# BASHOPTS is a variable, so no function or alias can change what it reads.
+# Entering and leaving POSIX mode changes shopt options. In bash 5.2 and
+# later, inherit_errexit stays on. interactive_comments and sourcepath stay
+# on. shift_verbose and expand_aliases go off. The restore below puts back
+# each of these options except expand_aliases. A post-download script with
+# set -e then sees the shell it saw before this block.
+fogShellOpts="$BASHOPTS"
+( POSIXLY_CORRECT=1 ) 2>/dev/null && POSIXLY_CORRECT=1
+( \unset -f unalias ) 2>/dev/null && \unset -f unalias
+( \unset -f enable ) 2>/dev/null && \unset -f enable
+\enable unalias 2>/dev/null
+\unalias -a 2>/dev/null
+#
+# $@ is the command to run with every bash builtin name as its arguments
+fogBuiltinNames() {
+    "$@" . : [ alias bg bind break builtin caller cd command compgen complete \
+        compopt continue declare dirs disown echo enable eval exec exit export \
+        false fc fg getopts hash help history jobs kill let local logout \
+        mapfile popd printf pushd pwd read readarray readonly return set shift \
+        shopt source suspend test times trap true type typeset ulimit umask \
+        unalias unset wait
+}
+( fogBuiltinNames \unset -f ) 2>/dev/null && fogBuiltinNames \unset -f
+fogBuiltinNames \enable 2>/dev/null
+( \unset POSIXLY_CORRECT ) 2>/dev/null && \unset POSIXLY_CORRECT
+# POSIX mode changes these options without updating BASHOPTS, so the value
+# saved above is the value before the guard. Leaving POSIX mode turns
+# expand_aliases off in a script. When the guard enters POSIX mode, it leaves
+# it, and expand_aliases is off. Otherwise expand_aliases keeps the value it
+# had. If unalias could not run (enable and unalias both turned off), an alias
+# is left. With expand_aliases on, that alias could rewrite contentShellSafe()
+# below.
+for fogOpt in inherit_errexit interactive_comments shift_verbose sourcepath; do
+    if [[ :$fogShellOpts: == *:"$fogOpt":* ]]; then
+        shopt -s "$fogOpt"
+    else
+        shopt -u "$fogOpt"
+    fi
+done 2>/dev/null
+unset fogOpt fogShellOpts 2>/dev/null
 ### If USB Boot device we need a way to get the kernel args properly
 [[ $boottype == usb && -f /tmp/hinfo.txt ]] && . /tmp/hinfo.txt
 # continueIntoTask() writes this file when a registration runs straight into its
@@ -1065,10 +1123,450 @@ checkStreamIdentity() {
     fi
     echo " * Multicast stream $got"
 }
+# ---- Image data over HTTPS (fos#126, fogproject ADR 0046 step 1) ----------------
+#
+# When the hostinfo reply carries a content URL, a pin, a token and a manifest
+# digest, fog.download streams each partition image from the storage node over
+# HTTPS and checks it against the manifest. Any value empty means NFS, as before.
+#
+# The four values never reach the shell environment. writeHostInfoOverride()
+# puts them in /tmp/fogcontent.vars, which no script sources. readContentVars()
+# parses that file as text into ctUrl, ctPin, ctToken and ctManifest, which are
+# never exported. FOS never reads the fogcontent* names from the environment.
+#
+# The boundary: the kernel line already runs commands in FOS through the eval
+# loop at the top of this file, so whoever can write the kernel line (an admin
+# who edits a host, a task type or FOG_KERNEL_ARGS) already controls the boot.
+# This is the same trust the installDebugSshKeys() comment states for web=. The
+# text parse makes sure no value from the kernel line, stale or mistyped,
+# reaches the download. It is not a defense against that admin.
+
+# True when the builtin guard after the kernel line (top of this file)
+# holds in this shell: POSIX mode can be entered, no function named for a
+# builtin is left (a readonly one cannot be removed), no builtin is turned off,
+# and no alias is defined. It repeats the POSIX entry and unset -f in a
+# subshell, and checks that enable -n and alias print nothing. So it changes
+# nothing here. False keeps HTTPS off.
+contentShellSafe() {
+    (
+        POSIXLY_CORRECT=1
+        [[ -o posix ]] || exit 1
+        fogBuiltinNames unset -f || exit 1
+        d=$(enable -n) && [[ -z $d ]] || exit 1
+        d=$(alias) && [[ -z $d ]]
+    ) 2>/dev/null
+}
+# True when a ct* name is a plain global or unset: `declare -p` shows
+# `declare --`. A kernel argument can give a name any other attribute (readonly,
+# nameref, integer, exported, ...). A nameref would send an assignment to
+# another variable, so such a name is never assigned, exported or unset by name.
+# With "allowx" an exported name is accepted too: readContentVars() clears that
+# attribute with export -n.
+#
+# $1 is the name
+# $2 is "allowx" (optional)
+contentNamePlain() {
+    local d="" flags=""
+    d=$(declare -p "$1" 2>/dev/null) || return 0
+    # Parameter expansion, not a regex: a kernel argument can make BASH_REMATCH
+    # readonly, and then every capture reads the same text.
+    [[ $d == "declare -"* ]] || return 1
+    d="${d#declare }"
+    flags="${d%% *}"
+    [[ $flags == -- ]] && return 0
+    [[ $2 == allowx && $flags == -x ]] && return 0
+    return 1
+}
+# Sets the four ct* variables empty and not exported. A name with an attribute
+# from outside is left alone: assigning to a readonly one ends the shell, and
+# assigning to a nameref changes another variable.
+clearContentVars() {
+    local n=""
+    for n in ctUrl ctPin ctToken ctManifest; do
+        contentNamePlain "$n" allowx || continue
+        declare -g "$n=" 2>/dev/null
+        export -n "$n" 2>/dev/null
+    done
+}
+# True when HTTPS content is on for this deploy: the builtin guard holds, all
+# four values are set, and each name is a plain global (no readonly, nameref,
+# integer or exported attribute).
+contentOn() {
+    local n=""
+    contentShellSafe || return 1
+    for n in ctUrl ctPin ctToken ctManifest; do
+        contentNamePlain "$n" || return 1
+    done
+    [[ -n $ctUrl && -n $ctPin && -n $ctToken && -n $ctManifest ]]
+}
+# Reads /tmp/fogcontent.vars as text and sets ctUrl, ctPin, ctToken and
+# ctManifest. The file is accepted only when it holds exactly one line for each
+# of the four names and each line matches its grammar. Anything else, a missing
+# file, a USB boot, or a ct* name with an attribute from outside (readonly,
+# nameref, integer; a kernel argument can make one), leaves all four empty and
+# returns 1, and the deploy uses NFS. When the builtin guard does not hold, it
+# returns 1 before it reads anything: the builtins it would clear with may not
+# run, and contentOn() stays false.
+readContentVars() {
+    local LC_ALL=C
+    local file="/tmp/fogcontent.vars"
+    local reLine="^export (fogcontent[a-z]+)='([^']*)'\$"
+    local reUrl='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/([A-Za-z0-9._~-]+/)*service/content\.php$'
+    local rePin='^[A-Za-z0-9+/]{43}=$'
+    local reHex='^[0-9a-f]{64}$'
+    local line="" name="" val="" n=""
+    local q="'"
+    local url="" pin="" token="" digest=""
+    local nurl=0 npin=0 ntoken=0 ndigest=0 bad=0
+    contentShellSafe || return 1
+    for n in ctUrl ctPin ctToken ctManifest; do
+        if ! contentNamePlain "$n" allowx; then
+            clearContentVars
+            return 1
+        fi
+    done
+    if [[ $boottype != usb && -f $file && ! -L $file ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            # The match only says yes or no. The name and the value come from
+            # parameter expansion, never from BASH_REMATCH, which a kernel
+            # argument can make readonly.
+            if [[ $line =~ $reLine ]]; then
+                name="${line#export }"
+                name="${name%%=*}"
+                val="${line#*=$q}"
+                val="${val%$q}"
+            else
+                bad=1
+                continue
+            fi
+            case $name in
+                fogcontenturl)
+                    nurl=$((nurl + 1))
+                    # The server never builds a . or .. component.
+                    [[ $val =~ $reUrl && $val != */./* && $val != */../* ]] && url="$val" || bad=1
+                    ;;
+                fogcontentpin)
+                    npin=$((npin + 1))
+                    [[ $val =~ $rePin ]] && pin="$val" || bad=1
+                    ;;
+                fogcontenttoken)
+                    ntoken=$((ntoken + 1))
+                    [[ $val =~ $reHex ]] && token="$val" || bad=1
+                    ;;
+                fogcontentmanifest)
+                    ndigest=$((ndigest + 1))
+                    [[ $val =~ $reHex ]] && digest="$val" || bad=1
+                    ;;
+                *)
+                    bad=1
+                    ;;
+            esac
+        done < "$file"
+    else
+        bad=1
+    fi
+    if [[ $bad -ne 0 || $nurl -ne 1 || $npin -ne 1 || $ntoken -ne 1 || $ndigest -ne 1 ]]; then
+        url="" pin="" token="" digest=""
+    fi
+    # An assignment that fails (a readonly name the attribute check did not
+    # see) must not leave the other values set: clear all four and use NFS.
+    if ! declare -g ctUrl="$url" 2>/dev/null ||
+        ! declare -g ctPin="$pin" 2>/dev/null ||
+        ! declare -g ctToken="$token" 2>/dev/null ||
+        ! declare -g ctManifest="$digest" 2>/dev/null; then
+        clearContentVars
+        return 1
+    fi
+    # A bare "declare +x" inside a function makes a local and leaves the global
+    # exported, so use export -n. curl, partclone and every child process must
+    # never inherit these.
+    export -n ctUrl ctPin ctToken ctManifest 2>/dev/null
+    contentOn
+}
+# Removes everything HTTPS content left in /tmp, empties and unsets the ct*
+# variables, and puts imagePath back to its NFS form. Runs before the
+# post-download scripts and in handleError. A kernel argument that defines a
+# function named unset cannot keep the token alive: the builtin guard at the top
+# of this file removed it.
+contentCleanup() {
+    rm -rf /tmp/fogcontent.vars /tmp/fogcontent.hdr /tmp/fogcontent.manifest /tmp/fogcontent.img
+    rm -f /tmp/fogcontent.sum.*
+    clearContentVars
+    # -n: if a kernel argument made a name a nameref, unset the nameref and not
+    # the variable it points at.
+    unset -n ctUrl ctPin ctToken ctManifest 2>/dev/null
+    unset -v ctUrl ctPin ctToken ctManifest 2>/dev/null
+    if [[ $imagePath == /tmp/fogcontent.img || $imagePath == /tmp/fogcontent.img/* ]]; then
+        imagePath="/images/$img"
+    fi
+    return 0
+}
+# One line, then NFS for the whole deploy.
+#
+# $1 is the reason
+#
+# Only the FOG server decides this, by sending the four values empty. Nothing a
+# storage node answers may move a deploy to NFS: see contentFail().
+contentFallback() {
+    echo " * Reading the image over NFS: $1"
+    contentCleanup
+}
+# Fails the task when HTTPS is on and the storage node cannot serve the image.
+# Fail closed (fos#126): the deploy never moves to NFS because of what a storage
+# node did. The admin's way back to NFS is to uncheck "Serve images over HTTPS"
+# on the node. $ctNode is the host of the content URL, the only name of the node
+# FOS has.
+#
+# $1 is the reason
+contentFail() {
+    handleError "* HTTPS image read from storage node ${ctNode:-unknown} failed ($1). Fix the node's web service, or uncheck \"Serve images over HTTPS\" on it to deploy over NFS."
+}
+# One GET to the storage node, with the bearer token read from the header file.
+# Sets $contentCode to the HTTP code and returns curl's exit status. No -f, so
+# the code is visible.
+#
+# $1 is the file to write
+# $2 is the URL
+# $3 is the most bytes curl may write (optional). A node cannot fill /tmp (RAM)
+#    by sending more than it named.
+contentGet() {
+    local rc=0
+    contentCode=$(fog.curl --node-pin "$ctPin" -s -H @/tmp/fogcontent.hdr ${3:+--max-filesize "$3"} -o "$1" -w '%{http_code}' "$2")
+    rc=$?
+    return $rc
+}
+# The request header file. The token never goes on a command line: curl reads
+# the header from this file (-H @file), and nothing prints it.
+contentWriteHeader() {
+    rm -f /tmp/fogcontent.hdr
+    (
+        umask 077
+        printf 'Authorization: Bearer %s\n' "$ctToken" > /tmp/fogcontent.hdr
+    )
+}
+# The URL of one image file on the storage node.
+#
+# $1 is the path relative to the image folder
+contentFileUrl() {
+    local enc=""
+    enc=$(jq -rn --arg p "$1" '$p | @uri')
+    printf '%s?op=file&imageid=%s&path=%s' "$ctUrl" "$imgid" "$enc"
+}
+# Prints one field (sha256 or size) the manifest lists for a path. Prints
+# nothing when the path is not in the manifest.
+#
+# $1 is the path relative to the image folder
+# $2 is the field
+contentManifestField() {
+    jq -r --arg p "$1" --arg f "$2" 'first(.files[] | select(.path == $p) | .[$f] | tostring) // empty' /tmp/fogcontent.manifest 2>/dev/null
+}
+# True when a manifest path is a partition stream, which is not staged but
+# streamed into partclone. Every other file is metadata and is staged in /tmp.
+# Only a name in the image folder itself can be a stream. The ${img}* rule
+# applies only to a dd image or the xp/vista single-file layout, where
+# $contentWide is 1: applied to every type, it would turn d1.mbr into a
+# placeholder for an image named d1.
+#
+# $1 is the path relative to the image folder
+contentIsStream() {
+    local rel="$1"
+    [[ $rel == */* ]] && return 1
+    case $rel in
+        d*p*.img*|sys.img.*|rec.img.*)
+            return 0
+            ;;
+    esac
+    [[ $contentWide -eq 1 && -n $img && $rel == "$img"* ]] && return 0
+    return 1
+}
+# Asks the server again for the four values, once, after a 401 on the manifest
+# or a manifest that does not match its digest.
+# taskinfo=1 keeps the node the boot recorded. The reply is split with
+# /dev/null as the hinfo.continue side, so only /tmp/fogcontent.vars is written
+# and /tmp/hinfo.continue (it carries export mode= after a registration) is not
+# touched.
+#
+# Returns 0 with new values, 1 when the re-fetch itself failed, 2 when the
+# server sends the four values empty (it offers nothing, so NFS), and 3 when
+# the values are set but not usable (fail closed: only four empty values mean
+# NFS).
+contentRefetch() {
+    rm -f /tmp/fogcontent.vars /tmp/fogcontent.hdr
+    clearContentVars
+    if ! fetchHostInfo strict "&taskinfo=1&content=1"; then
+        rm -f /tmp/hinfo.txt
+        return 1
+    fi
+    splitHostInfoReply /tmp/hinfo.txt /dev/null
+    # The reply holds hostadpass.
+    rm -f /tmp/hinfo.txt
+    if ! readContentVars; then
+        # The four lines the server prints when it offers nothing, sorted.
+        [[ $(LC_ALL=C sort /tmp/fogcontent.vars 2>/dev/null) == "$(printf "export fogcontent%s=''\n" manifest pin token url)" ]] && return 2
+        return 3
+    fi
+    contentSetNode
+    contentWriteHeader
+}
+# Sets $ctNode, the storage node's host and port from the content URL.
+contentSetNode() {
+    ctNode="${ctUrl#https://}"
+    ctNode="${ctNode%%/*}"
+}
+# Decides HTTPS or NFS for this deploy, before any disk is written, and on HTTPS
+# builds /tmp/fogcontent.img as a mirror of /images/$img and points imagePath at
+# it. Called once by bin/fog.download.
+#
+# The manifest comes from the storage node, and its sha256 must equal the digest
+# the FOG server put in the hostinfo reply, so no storage node is trusted for
+# integrity. A mismatch (like a 401) runs one hostinfo re-fetch and one retry; a
+# mismatch that survives it is fatal. Fail closed: once the four values are set,
+# every failure fails the task (contentFail). Only the FOG server sending the
+# values empty, and the 16 MiB metadata cap, deploy over NFS. Every file hash
+# after that comes from the manifest. Metadata files are fetched into the
+# mirror and hashed. Partition streams get an empty placeholder, so the
+# existence checks and the globs see them, and writeImage() streams them.
+stageContentImage() {
+    local code=""
+    local rc=0
+    local refetched=0
+    local why=""
+    local got=""
+    local records=""
+    local b64="" size="" sha="" rel="" have=""
+    local mirror="/tmp/fogcontent.img"
+    # The most bytes FOS stages in /tmp (RAM) for one file: the manifest, or one
+    # metadata file.
+    local capBytes=16777216
+    local okparse='(.files | type == "array") and all(.files[]; type == "object" and (.path | type == "string") and (.size | type == "number" and . >= 0 and . == floor) and (.sha256 | type == "string" and test("^[0-9a-f]{64}$")))'
+    local okpath='all(.files[].path; length > 0 and (startswith("/") | not) and (test("[[:cntrl:]]") | not) and (split("/") | all(.[]; . != "" and . != "." and . != "..")))'
+    contentWide=0
+    readContentVars || { contentFallback "the server offered no usable HTTPS content"; return 0; }
+    if [[ $mc == yes ]]; then
+        contentFallback "multicast"
+        return 0
+    fi
+    contentSetNode
+    contentWriteHeader
+    while :; do
+        rm -f /tmp/fogcontent.manifest
+        # The manifest is capped at 16 MiB. A node cannot fill /tmp with more.
+        contentGet /tmp/fogcontent.manifest "$ctUrl?op=manifest&imageid=$imgid" "$capBytes"
+        rc=$?
+        code="$contentCode"
+        if [[ $rc -eq 0 && $code == 200 ]]; then
+            read -r got _ <<< "$(sha256sum /tmp/fogcontent.manifest)"
+            [[ $got == "$ctManifest" ]] && break
+            # The manifest is not the one the server named. An image recaptured
+            # between the boot's hostinfo.php call and this request makes the
+            # first digest stale, so the one re-fetch (shared with a 401) asks
+            # for the current one. A mismatch that survives it is fatal: the
+            # node serves a manifest the FOG server did not name, and NFS on
+            # that node is not to be trusted either.
+            if [[ $refetched -eq 1 ]]; then
+                handleError "The storage node ${ctNode} served a manifest that is not the one the FOG server named (${FUNCNAME[0]})\n   Args Passed: $*"
+            fi
+            why="the manifest differs from the one the server named"
+        elif [[ $rc -eq 0 && $code == 401 && $refetched -eq 0 ]]; then
+            why="the node refused the token"
+        elif [[ $rc -eq 0 && $code == 401 ]]; then
+            contentFail "the node refused the new token (HTTP 401)"
+        elif [[ $rc -eq 90 ]]; then
+            contentFail "the node's TLS key does not match the pin the server sent (curl exit 90)"
+        elif [[ $rc -ne 0 ]]; then
+            contentFail "the manifest request failed (curl exit $rc)"
+        else
+            contentFail "the manifest request answered HTTP $code"
+        fi
+        # Only a first 401 or a first manifest mismatch reaches this point:
+        # every other answer failed the task above. They share the one
+        # re-fetch, so a boot never runs it twice.
+        refetched=1
+        contentRefetch
+        case $? in
+            0) ;;
+            1) contentFail "$why, and the server could not be asked again" ;;
+            2) contentFallback "the server now offers no HTTPS content"; return 0 ;;
+            *) contentFail "$why, and the server's new values are not valid" ;;
+        esac
+    done
+    if ! jq -e "$okparse" /tmp/fogcontent.manifest >/dev/null 2>&1; then
+        contentFail "the manifest did not parse"
+    fi
+    if ! jq -e "$okpath" /tmp/fogcontent.manifest >/dev/null 2>&1; then
+        handleError "The manifest from storage node ${ctNode} lists a path that is not a plain relative path (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    if [[ $imgType == dd ]]; then
+        contentWide=1
+    elif [[ $osClass == @(xp|vista) ]] && jq -e --arg p "$img" 'any(.files[]; .path == $p)' /tmp/fogcontent.manifest >/dev/null 2>&1; then
+        contentWide=1
+    fi
+    records=$(jq -r '.files[] | [(.path | @base64), (.size | tostring), .sha256] | join(" ")' /tmp/fogcontent.manifest)
+    rm -rf "$mirror"
+    mkdir -p "$mirror" || contentFail "could not create $mirror"
+    while read -r b64 size sha; do
+        [[ -z $b64 ]] && continue
+        rel=$(printf '%s' "$b64" | base64 -d)
+        mkdir -p "$(dirname "$mirror/$rel")" 2>/dev/null || contentFail "could not stage $rel"
+        if contentIsStream "$rel"; then
+            : > "$mirror/$rel" || contentFail "could not stage $rel"
+            continue
+        fi
+        # /tmp is RAM, and the manifest lists every regular file in the folder.
+        # The size comes from the manifest the FOG server named, so a node
+        # cannot trigger this fall back to NFS.
+        if [[ $size -gt $capBytes ]]; then
+            contentFallback "$rel is larger than 16 MiB"
+            return 0
+        fi
+        if [[ $size -eq 0 ]]; then
+            # curl reads --max-filesize 0 as no limit, so an empty file is not
+            # fetched. It is created here, and its hash is still checked below.
+            : > "$mirror/$rel" || contentFail "could not stage $rel"
+        else
+            contentGet "$mirror/$rel" "$(contentFileUrl "$rel")" "$size"
+            rc=$?
+            code="$contentCode"
+            if [[ $rc -ne 0 || $code != 200 ]]; then
+                contentFail "could not fetch $rel (curl exit $rc, HTTP $code)"
+            fi
+        fi
+        read -r got _ <<< "$(sha256sum "$mirror/$rel")"
+        have=$(wc -c < "$mirror/$rel")
+        if [[ $got != "$sha" || $((have)) -ne $size ]]; then
+            handleError "The storage node ${ctNode} holds $rel with different content from its own manifest (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+    done <<< "$records"
+    imagePath="$mirror"
+    echo " * Reading the image from the storage node over HTTPS"
+    return 0
+}
+# A failed HTTPS stream leaves nothing bootable (fos#126). partclone writes a
+# stream to the disk before its sha256 can be checked, so a transfer error, a
+# short stream or a hash mismatch erases the target's signatures (wipefs -a)
+# before the task fails. Otherwise the next local boot could start a
+# half-written or altered system. The error line says whether the erase worked.
+#
+# $1 is the target (the partition or LV being restored)
+# $2 is the reason
+# $3 is the rest of the error line (Info:, Args Passed:)
+contentWipeFail() {
+    local erased="$1 was erased (wipefs -a), so it cannot boot what was written"
+    wipefs -a "$1" >/dev/null 2>&1 || erased="erasing $1 (wipefs -a) failed, so it may still hold what was written"
+    handleError "$2; $erased (${FUNCNAME[1]})$3"
+}
 writeImage()  {
     local file="$1"
     local target="$2"
     local mc="$3"
+    local ctWriter=""
+    local -a ctRels=()
+    local ctRel=""
+    local ctFile=""
+    local ctN=0
+    local ctGot=""
+    local ctWant=""
+    local ctRc=0
     [[ -z $target ]] && handleError "No target to place image passed (${FUNCNAME[0]})\n   Args Passed: $*"
     mkfifo /tmp/pigz1
     case $mc in
@@ -1098,7 +1596,34 @@ writeImage()  {
             ;;
         *)
             [[ -z $file ]] && handleError "No source file passed (${FUNCNAME[0]})\n   Args Passed: $*"
-            cat $file >/tmp/pigz1 &
+            if contentOn; then
+                # $file is a glob over the mirror's placeholders. Each match is
+                # streamed from its manifest path, in the order the shell
+                # expands them.
+                for ctFile in $file; do
+                    [[ $ctFile == /tmp/fogcontent.img/* && -e $ctFile ]] || handleError "No staged image file from storage node ${ctNode} matches $file (${FUNCNAME[0]})\n   Args Passed: $*"
+                    ctRel="${ctFile#/tmp/fogcontent.img/}"
+                    [[ -n $(contentManifestField "$ctRel" sha256) ]] || handleError "$ctRel is not in the manifest from storage node ${ctNode} (${FUNCNAME[0]})\n   Args Passed: $*"
+                    ctRels+=("$ctRel")
+                done
+                rm -f /tmp/fogcontent.sum.*
+                # One writer, one open of the FIFO, so the reader sees a single
+                # stream across split files. Each pipeline runs in the foreground
+                # of this subshell, so wait returns only after every hash file is
+                # written. The first failure ends the subshell non-zero.
+                (
+                    set -o pipefail
+                    exec 3>/tmp/pigz1
+                    ctN=0
+                    for ctRel in "${ctRels[@]}"; do
+                        fog.curl --node-pin "$ctPin" -sf -H @/tmp/fogcontent.hdr "$(contentFileUrl "$ctRel")" | tee /dev/fd/3 | sha256sum > "/tmp/fogcontent.sum.$ctN" || exit 1
+                        ctN=$((ctN + 1))
+                    done
+                ) &
+                ctWriter=$!
+            else
+                cat $file >/tmp/pigz1 &
+            fi
             ;;
     esac
     local format=$imgLegacy
@@ -1131,10 +1656,42 @@ writeImage()  {
             # If this fails, try uncompressed form.
             #[[ ! $? -eq 0 ]] && cat </tmp/pigz1 | partclone.restore -O ${target} --ignore_crc -N -f 1 || true
             ;;
+        *)
+            # No reader opened the FIFO, so the HTTPS writer is blocked on its
+            # open and a wait would hang the task forever. End it and fail.
+            if [[ -n $ctWriter ]]; then
+                kill "$ctWriter" 2>/dev/null
+                handleError "Unknown image format $format (${FUNCNAME[0]})\n   Args Passed: $*"
+            fi
+            ;;
     esac
     exitcode=$?
     set +o pipefail
+    if [[ ! $exitcode -eq 0 && -n $ctWriter ]]; then
+        # The writer may be blocked on the FIFO. Do not leave it behind.
+        kill "$ctWriter" 2>/dev/null
+        # A short stream from the node ends the restore here, after part of
+        # it reached the target.
+        contentWipeFail "$target" "Image failed to restore over HTTPS from storage node ${ctNode} and exited with exit code $exitcode" "\n   Info: $(cat /tmp/partclone.log)\n   Args Passed: $*"
+    fi
     [[ ! $exitcode -eq 0 ]] && handleError "Image failed to restore and exited with exit code $exitcode (${FUNCNAME[0]})\n   Info: $(cat /tmp/partclone.log)\n   Args Passed: $*"
+    if [[ -n $ctWriter ]]; then
+        # The writer's status was never read before. A curl failure, a code
+        # other than 200 or a pin mismatch is fatal, and so is a hash that
+        # differs from the manifest. The disk is written, so there is no NFS
+        # fallback here, and the target is erased first.
+        wait "$ctWriter"
+        ctRc=$?
+        [[ $ctRc -ne 0 ]] && contentWipeFail "$target" "The image transfer over HTTPS from storage node ${ctNode} failed (exit $ctRc)" "\n   Args Passed: $*"
+        ctN=0
+        for ctRel in "${ctRels[@]}"; do
+            read -r ctGot _ < "/tmp/fogcontent.sum.$ctN" 2>/dev/null
+            ctWant=$(contentManifestField "$ctRel" sha256)
+            [[ $ctGot == "$ctWant" ]] || contentWipeFail "$target" "The image data for $ctRel from storage node ${ctNode} differs from the manifest" "\n   Args Passed: $*"
+            ctN=$((ctN + 1))
+        done
+        rm -f /tmp/fogcontent.sum.*
+    fi
     rm -rf /tmp/pigz1 /tmp/mcraw >/dev/null 2>&1
 }
 # Gets the valid restore parts. They're only
@@ -2902,9 +3459,10 @@ resolveShutdown() {
 continueIntoTask() {
     local ok=0
     [[ -z $web ]] && return 0
-    rm -f /tmp/hinfo.continue
-    # "strict": a reply that is not a key ends it here.
-    fetchHostInfo strict || { rm -f /tmp/hinfo.txt; return 0; }
+    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars
+    # "strict": a reply that is not a key ends it here. content=1 asks for the
+    # HTTPS content values; this reply goes through writeHostInfoOverride().
+    fetchHostInfo strict "&content=1" || { rm -f /tmp/hinfo.txt; return 0; }
     # Matched as a whole line and never sourced: an error body is not shell.
     if grep -Fxq "[[ -z \$samebootok ]] && export samebootok='1'" /tmp/hinfo.txt \
         && [[ ${sbEnrollWrote:-0} -eq 0 ]]; then
@@ -2932,10 +3490,27 @@ continueIntoTask() {
 # and a backslash escapes the next character; inside quotes everything is literal
 # up to the next single quote. A statement ends at a newline outside quotes. A
 # statement still open at the end of the file is incomplete and is dropped.
+#
+# The four fogcontent* statements (ADR 0046, fos#126) go to /tmp/fogcontent.vars and
+# never to /tmp/hinfo.continue. hinfo.continue is sourced by every script, so a
+# token written there would reach the post-download scripts and every child
+# process. fogcontent.vars is sourced by nothing: readContentVars() parses it as
+# text. A line inside another statement's quoted value is part of that statement,
+# so it never reaches fogcontent.vars.
 writeHostInfoOverride() {
+    splitHostInfoReply /tmp/hinfo.txt /tmp/hinfo.continue
+}
+# The awk shared by writeHostInfoOverride() and the re-fetch in
+# contentRefetch(), which passes /dev/null as $2 so it writes only
+# /tmp/fogcontent.vars and never touches /tmp/hinfo.continue.
+#
+# $1 is the reply file
+# $2 is the file for every statement except the four fogcontent* ones
+splitHostInfoReply() {
+    rm -f /tmp/fogcontent.vars
     (
         umask 077
-        awk '
+        awk -v varsfile=/tmp/fogcontent.vars '
             # True when v is one escapeshellarg() token: single-quoted segments joined
             # only by \047, and nothing else (no ; and no unquoted text).
             function oneToken(v,    i, j, n) {
@@ -2960,6 +3535,10 @@ writeHostInfoOverride() {
                 if (n1 != n2 || n1 == "hostadpass" || n1 == "hostproductkey")
                     return
                 if (!oneToken(substr(s, RLENGTH + 1))) return
+                if (n1 == "fogcontenturl" || n1 == "fogcontentpin" || n1 == "fogcontenttoken" || n1 == "fogcontentmanifest") {
+                    print substr(s, index(s, "&& ") + 3) > varsfile
+                    return
+                }
                 print substr(s, index(s, "&& ") + 3)
             }
             BEGIN { q = "\047" }
@@ -2981,7 +3560,7 @@ writeHostInfoOverride() {
                 emit(stmt)
                 stmt = ""
             }
-        ' /tmp/hinfo.txt > /tmp/hinfo.continue
+        ' "$1" > "$2"
     )
 }
 # Reads the task settings from the server when the kernel line has taskinfo=1.
@@ -2995,11 +3574,14 @@ writeHostInfoOverride() {
 # variable. A USB boot already reads hostinfo.php in bin/fog.
 loadTaskInfo() {
     [[ $taskinfo == 1 && $boottype != usb && -n $web ]] || return 0
-    rm -f /tmp/hinfo.continue
+    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars
     # taskinfo=1 tells hostinfo.php that this boot came through the boot menu.
     # It then answers with the storage node that boot recorded, and does not
     # ask the plugins again. A same-boot registration does not send it.
-    if fetchHostInfo strict "&taskinfo=1" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+    # content=1 asks for the HTTPS content values (ADR-0023 amendment). The
+    # server sends them empty without it. This reply goes through
+    # writeHostInfoOverride(), which keeps them out of hinfo.continue.
+    if fetchHostInfo strict "&taskinfo=1&content=1" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
         writeHostInfoOverride
         echo " * Task settings read from the server"
     else
@@ -3151,6 +3733,8 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    # The token must not outlive the task, report or no report.
+    contentCleanup
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                         An error has been detected!                        #"
