@@ -120,72 +120,18 @@ query="${url#*\?}"
 op="${query#op=}"; op="${op%%&*}"
 path="${query##*&path=}"
 path=$(printf '%b' "${path//%/\\x}")
-tree="${query#*tree=}"; tree="${tree%%&*}"
-# The script trees (fogproject#2545): each request is an event too, so the
-# order against the restore and the mounts is visible.
-case $op in
-    scripts) echo "SCRIPTS $tree" >> "$SANDBOX/events.log" ;;
-    script) echo "SCRIPT $tree $path" >> "$SANDBOX/events.log" ;;
-esac
 if [[ -n $NODE_FORCE_CODE ]]; then
     code="$NODE_FORCE_CODE"
 elif [[ -n $NODE_FORCE_PATH && $op == file && $path == "$NODE_FORCE_PATH" && ! -e $SANDBOX/forced.mark ]]; then
     # $NODE_FORCE_PATH_CODE once, for the first request of that path only.
     : > "$SANDBOX/forced.mark"
     code="$NODE_FORCE_PATH_CODE"
-elif [[ -n $NODE_SCRIPTS_CODE && $op == scripts ]]; then
-    code="$NODE_SCRIPTS_CODE"
-elif [[ -n $NODE_SCRIPT_CODE && $op == script ]]; then
-    code="$NODE_SCRIPT_CODE"
 elif [[ " $NODE_TOKENS " != *" $tok "* ]]; then
     code=401
 else
     case $op in
         manifest) src="$NODE/manifest.json" ;;
         file) src="$NODE/files/$path" ;;
-        scripts|script)
-            # The folder of the tree, as fogproject ContentEndpoint::_scriptsDir()
-            # picks it: postinit is postinitscripts when it holds a regular
-            # fog.postinit, else dev/postinitscripts.
-            case $tree in
-                postdownload) dir=postdownloadscripts ;;
-                postinit)
-                    dir=dev/postinitscripts
-                    [[ -f $NODE/store/postinitscripts/fog.postinit && ! -L $NODE/store/postinitscripts/fog.postinit ]] && dir=postinitscripts
-                    ;;
-                *) dir="" ;;
-            esac
-            if [[ -z $dir ]]; then
-                src=""
-            elif [[ $op == scripts && -n $NODE_SCRIPTS_LISTING ]]; then
-                src="$NODE_SCRIPTS_LISTING"
-            elif [[ $op == scripts ]]; then
-                # The body ContentEndpoint::_scripts() prints: dir, then the
-                # regular files (no symlink) sorted by path in byte order, each
-                # with path, size and sha256. A missing folder or a symlink
-                # lists no files.
-                src="$SANDBOX/listing.out"
-                {
-                    if [[ -d $NODE/store/$dir && ! -L $NODE/store/$dir ]]; then
-                        (
-                            cd "$NODE/store/$dir" || exit 1
-                            find . -type f | sed 's#^\./##' | LC_ALL=C sort | while IFS= read -r f; do
-                                jq -cn --arg p "$f" --argjson z "$(wc -c < "$f")" --arg s "$(sha256sum "$f" | cut -d' ' -f1)" \
-                                    '{path: $p, size: $z, sha256: $s}'
-                            done
-                        )
-                    fi
-                } | jq -cs --arg d "$dir" '{dir: $d, files: .}' > "$src"
-            else
-                src="$NODE/store/$dir/$path"
-                [[ -L $src ]] && src=""
-                if [[ -n $src && -n $NODE_SCRIPT_TAMPER && -f $src ]]; then
-                    # The same size, one byte changed.
-                    { printf 'X'; tail -c +2 "$src"; } > "$SANDBOX/tampered.out"
-                    src="$SANDBOX/tampered.out"
-                fi
-            fi
-            ;;
     esac
     [[ -n $src && -f $src ]] || code=404
 fi
@@ -249,29 +195,6 @@ buildManifest() {
     )
     MSHA=$(sha256sum "$NODE/manifest.json" | cut -d' ' -f1)
 }
-# The node's script trees (fogproject#2545), under its store root. Each script
-# writes events, and runs a helper beside it, which needs the exec bit. The
-# files are mode 600 here, so only FOS's chmod 755 makes them executable.
-buildStore() {
-    rm -rf "$NODE/store"
-    mkdir -p "$NODE/store/postdownloadscripts/lib" "$NODE/store/dev/postinitscripts/sub"
-    cat > "$NODE/store/postdownloadscripts/fog.postdownload" <<'EOS'
-echo "POSTDOWNLOAD imagePath=[$imagePath] token=[${ctToken+set}] path=[$postdownpath] from=https" >> "$SANDBOX/events.log"
-echo "MODES $(stat -c %a "${postdownpath}fog.postdownload" "${postdownpath}lib/helper.sh" | tr '\n' ' ')" >> "$SANDBOX/events.log"
-"${postdownpath}lib/helper.sh" >> "$SANDBOX/events.log" 2>&1
-[[ -f $SANDBOX/images/drivers/x ]] && echo "DRIVERS [$(cat "$SANDBOX/images/drivers/x")]" >> "$SANDBOX/events.log"
-EOS
-    cat > "$NODE/store/dev/postinitscripts/fog.postinit" <<'EOS'
-echo "POSTINIT path=[$postinitpath] token=[${ctToken+set}] url=[${ctUrl+set}] hdr=[$([[ -e $SANDBOX/tmp/fogcontent.hdr ]] && echo yes || echo no)] vars=[$([[ -e $SANDBOX/tmp/fogcontent.vars ]] && echo yes || echo no)] from=https" >> "$SANDBOX/events.log"
-echo "MODES $(stat -c %a "${postinitpath}fog.postinit" "${postinitpath}sub/helper.sh" | tr '\n' ' ')" >> "$SANDBOX/events.log"
-"${postinitpath}sub/helper.sh" >> "$SANDBOX/events.log" 2>&1
-declare -x PIFOO=https
-EOS
-    printf '#!/bin/bash\necho "HELPER ran"\n' > "$NODE/store/postdownloadscripts/lib/helper.sh"
-    printf '#!/bin/bash\necho "HELPER ran"\n' > "$NODE/store/dev/postinitscripts/sub/helper.sh"
-    find "$NODE/store" -type f -exec chmod 600 {} +
-}
-buildStore
 
 # One hostinfo reply, in the shape hostinfo.php prints: a statement per field,
 # the value through escapeshellarg(). $1 = file. $2..$5 = url pin token digest
@@ -1308,16 +1231,12 @@ bash \"\${DLRUN:-\$SANDBOX/dl/fog.download}\""
     EV=$(cat "$SANDBOX/events.log" 2>/dev/null)
 }
 IMG12="$SANDBOX/images/win"
-# HTTPS: the post-download tree over HTTPS before the restore, then the share
-# read-only for data, and the post-download scripts from the staged folder in
-# /tmp, never from /images (fogproject#2545)
-STAGED12="$SANDBOX/tmp/fogscripts/postdownloadscripts/"
-HTTPS_POST="$(printf 'POSTDOWNLOAD imagePath=[%s] token=[] path=[%s] from=https\nMODES 755 755 \nHELPER ran' "$IMG12" "$STAGED12")"
-HTTPS_HEAD="$(printf 'SCRIPTS postdownload\nSCRIPT postdownload fog.postdownload\nSCRIPT postdownload lib/helper.sh\nRESTORE yes\nUMOUNT images\nNFSMOUNT -t nfs ro,nolock,rsize=32768,noatime images')"
-HTTPS_EV="$HTTPS_HEAD"$'\n'"$HTTPS_POST"
+# HTTPS: the restore, then the share read-only for data. The scripts are not
+# part of this harness: tests/checks/fos-scripts.sh covers them.
+HTTPS_EV="$(printf 'RESTORE yes\nUMOUNT images\nNFSMOUNT -t nfs ro,nolock,rsize=32768,noatime images')"
 dl_run "$SANDBOX/reply12.txt" "" NODE_TOKENS="$TOKEN"
 check "$RC" 0 'HTTPS deploy through fog.download: completes'
-check "$EV" "$HTTPS_EV" 'HTTPS deploy: the post-download tree is fetched before the restore; after it, the share is mounted read-only, and the scripts run from the staged folder with imagePath on the share and no token'
+check "$EV" "$HTTPS_EV" 'HTTPS deploy: the restore, then the share is mounted read-only'
 hasnt "$EV" "CHECKMOUNT" 'HTTPS deploy: fog.checkmount never runs'
 hasnt "$OUT" "Checking Mounted File System" 'HTTPS deploy: no .mntcheck test'
 check "$(grep -c -e '-t nfs' "$SANDBOX/mount.log")" 1 'HTTPS deploy: one NFS mount, after the restore'
@@ -1333,136 +1252,38 @@ dl_run "$SANDBOX/reply12.txt" "" NODE_FORCE_CODE=404
 check "$RC" 1 'HTTPS deploy with a 404 from the node: the task fails'
 has "$OUT" "HTTPS image read from storage node 10.0.0.5 failed (the manifest request answered HTTP 404)" 'HTTPS deploy with a 404: the contentFail() line'
 hasnt "$EV" "MOUNT" 'HTTPS deploy with a 404: no NFS mount'
-# HTTPS, and the share mount fails: one line, and the HTTPS copy of the
-# post-download scripts still runs (fogproject#2545; the fos#253 late mount
-# failed the task here)
+# HTTPS, and the share mount fails: one line, and the deploy completes
+# (the fos#253 late mount failed the task here)
 dl_run "$SANDBOX/reply12.txt" "" NFS_MOUNT_FAIL=1
 check "$RC" 0 'HTTPS deploy with a failed share mount: the task completes'
 has "$OUT" " * No NFS share for the post-download scripts' data: mount: mounting" 'HTTPS deploy with a failed share mount: the one line, with the reason'
-has "$EV" "$HTTPS_POST" 'HTTPS deploy with a failed share mount: the staged scripts run'
 # HTTPS, and the share has no .mntcheck: no test, the deploy completes, no
 # blame.php. Nothing is bound over its real postdownloadscripts folder.
 mkdir -p "$SANDBOX/share/postdownloadscripts"
 dl_run "$SANDBOX/reply12.txt" ""
 rm -rf "$SANDBOX/share"
 check "$RC" 0 'HTTPS deploy with no .mntcheck on the share: the task completes'
-check "$EV" "$HTTPS_EV" 'HTTPS deploy with no .mntcheck on the share: no bind, and the staged scripts run'
+check "$EV" "$HTTPS_EV" 'HTTPS deploy with no .mntcheck on the share: no bind'
 hasnt "$(cat "$SANDBOX/argv.log" 2>/dev/null)" "blame.php" 'HTTPS deploy with no .mntcheck: no blame.php request'
 # HTTPS, and the read-only share has no postdownloadscripts folder: nothing is
-# made on the share, and the staged scripts still run (no EROFS failure after
-# the disk is written)
+# made on the share (no EROFS failure after the disk is written)
 mkdir -p "$SANDBOX/share/drivers"
 dl_run "$SANDBOX/reply12.txt" "" NFS_RO_STRICT=1
 chmod u+w "$SANDBOX/images"
 rm -rf "$SANDBOX/share"
 check "$RC" 0 'HTTPS deploy, read-only share with no postdownloadscripts folder: the deploy completes'
-check "$EV" "$HTTPS_EV" 'HTTPS deploy, read-only share with no postdownloadscripts folder: no bind, and the staged scripts run'
+check "$EV" "$HTTPS_EV" 'HTTPS deploy, read-only share with no postdownloadscripts folder: no bind'
 check "$([[ -e $SANDBOX/images/postdownloadscripts ]] && echo made || echo absent)" absent 'HTTPS deploy, read-only share with no postdownloadscripts folder: nothing is made on the share'
-# HTTPS, and the share holds its own fog.postdownload: in a folder, behind a
-# symlink, or with an empty listing. FOS binds nothing and never sources a
-# path under /images on an HTTPS deploy, so the NFS copy never runs.
-NFS_POST='echo "POSTDOWNLOAD from=nfs" >> "$SANDBOX/events.log"'
-nfs_share() { # <folder|symlink>
-    rm -rf "$SANDBOX/share"
-    if [[ $1 == folder ]]; then
-        mkdir -p "$SANDBOX/share/postdownloadscripts"
-        printf '%s\n' "$NFS_POST" > "$SANDBOX/share/postdownloadscripts/fog.postdownload"
-    else
-        mkdir -p "$SANDBOX/share/other"
-        printf '%s\n' "$NFS_POST" > "$SANDBOX/share/other/fog.postdownload"
-        ln -s other "$SANDBOX/share/postdownloadscripts"
-    fi
-}
-for shape in folder symlink; do
-    nfs_share "$shape"
-    dl_run "$SANDBOX/reply12.txt" ""
-    check "$RC" 0 "HTTPS deploy with a $shape on the share: the deploy completes"
-    check "$EV" "$HTTPS_EV" "HTTPS deploy with a $shape on the share: no bind, the staged scripts run, and the NFS fog.postdownload never runs"
-done
-mv "$NODE/store/postdownloadscripts" "$SANDBOX/store.pd"
-for shape in folder symlink; do
-    nfs_share "$shape"
-    dl_run "$SANDBOX/reply12.txt" ""
-    check "$RC" 0 "HTTPS deploy with an empty listing and a $shape on the share: the deploy completes"
-    hasnt "$EV" "POSTDOWNLOAD" "HTTPS deploy with an empty listing and a $shape on the share: no post-download script runs"
-done
-rm -rf "$SANDBOX/share"
-mv "$SANDBOX/store.pd" "$NODE/store/postdownloadscripts"
-# fog.download stages in a folder other than the one completeTasking() reads
-# (the two /tmp/fogscripts literals drifted apart): the guard fails the task,
-# so the staged scripts never silently go unrun.
-sed -e "s#stageContentScripts postdownload $SANDBOX/tmp/fogscripts\$#stageContentScripts postdownload $SANDBOX/tmp/fogscripts2#" \
-    "$DLS/fog.download" > "$DLS/fog.download.drift"
-check "$(grep -c "fogscripts2\$" "$DLS/fog.download.drift")" 1 'drift copy: the stage call names a different folder'
-dl_run "$SANDBOX/reply12.txt" "" DLRUN="$DLS/fog.download.drift"
-rm -rf "$SANDBOX/tmp/fogscripts2"
-check "$RC" 1 'HTTPS deploy, staged folder not the one completeTasking reads: the task fails'
-has "$OUT" "The staged post-download scripts are not in $SANDBOX/tmp/fogscripts/postdownloadscripts/" 'HTTPS deploy, staged folder not the one completeTasking reads: the guard line'
-hasnt "$EV" "POSTDOWNLOAD" 'HTTPS deploy, staged folder not the one completeTasking reads: no post-download script runs'
 # HTTPS, and a post-download script reads data outside its folder: the share
-# is still mounted for it (option (b) of fogproject#2545)
+# is still mounted for it. The scripts themselves are covered by
+# tests/checks/fos-scripts.sh.
 mkdir -p "$SANDBOX/share/drivers"
 printf 'drv\n' > "$SANDBOX/share/drivers/x"
 dl_run "$SANDBOX/reply12.txt" ""
-rm -rf "$SANDBOX/share"
 check "$RC" 0 'HTTPS deploy with data on the share: the deploy completes'
-has "$EV" "$(printf '%s\nDRIVERS [drv]' "$HTTPS_POST")" 'HTTPS deploy with data on the share: the HTTPS copy of the script reads /images/drivers over NFS'
-# The post-download tree comes before the inventory and every disk write.
-scripts_at=$(grep -n '^    stageContentScripts postdownload' "$DL" | cut -d: -f1)
-inv_at=$(grep -n '^\. /bin/fog\.inventory' "$DL" | cut -d: -f1)
-check "$([[ -n $scripts_at && -n $inv_at && $scripts_at -lt $inv_at ]] && echo before)" before 'fog.download stages the post-download tree before fog.inventory'
-# HTTPS, and the post-download tree fails, in each way: the task fails before
-# the restore, with a line that names the node. No NFS mount, no NFS read of
-# the scripts, no hostinfo.php re-fetch.
-pd_fail() { # <label> <reason fragment> <env assignment...>
-    local label="$1" reason="$2"
-    shift 2
-    dl_run "$SANDBOX/reply12.txt" "" "$@"
-    check "$RC" 1 "post-download tree, $label: the task fails"
-    has "$OUT" "HTTPS image read from storage node 10.0.0.5 failed ($reason" "post-download tree, $label: the line names the node and the reason"
-    hasnt "$EV" "RESTORE" "post-download tree, $label: no restore"
-    hasnt "$EV" "MOUNT" "post-download tree, $label: no NFS mount"
-    hasnt "$EV" "POSTDOWNLOAD" "post-download tree, $label: no post-download script runs"
-    check "$(grep -c 'hostinfo\.php' "$SANDBOX/argv.log")" 0 "post-download tree, $label: no hostinfo.php re-fetch"
-}
-pd_fail 'a 401 on the listing' 'the postdownload scripts listing request answered HTTP 401' NODE_SCRIPTS_CODE=401
-pd_fail 'a 404 on the listing (an older server)' 'the node does not serve the scripts over HTTPS (HTTP 404); update the FOG server' NODE_SCRIPTS_CODE=404
-pd_fail 'a 503 on the listing' 'the postdownload scripts listing request answered HTTP 503' NODE_SCRIPTS_CODE=503
-pd_fail 'a 413 on the listing' 'the postdownload scripts listing request answered HTTP 413' NODE_SCRIPTS_CODE=413
-pd_fail 'a 401 on a file' 'could not fetch the postdownload script fog.postdownload (curl exit 0, HTTP 401)' NODE_SCRIPT_CODE=401
-pd_fail 'a 404 on a file' 'could not fetch the postdownload script fog.postdownload (curl exit 0, HTTP 404)' NODE_SCRIPT_CODE=404
-pd_fail 'a 503 on a file' 'could not fetch the postdownload script fog.postdownload (curl exit 0, HTTP 503)' NODE_SCRIPT_CODE=503
-pd_fail 'a hash mismatch' 'the postdownload script fog.postdownload differs from the node' NODE_SCRIPT_TAMPER=1
-# Listings the node could send: each one is checked before any file is fetched.
-PD_SHA=$(sha256sum "$NODE/store/postdownloadscripts/fog.postdownload" | cut -d' ' -f1)
-PD_SIZE=$(wc -c < "$NODE/store/postdownloadscripts/fog.postdownload")
-pd_listing() { # <file> <jq filter>
-    jq -cn --argjson z "$PD_SIZE" --arg s "$PD_SHA" "$2" > "$1"
-}
-pd_listing "$SANDBOX/l.size" '{dir: "postdownloadscripts", files: [{path: "fog.postdownload", size: ($z + 1), sha256: $s}]}'
-pd_fail 'a size mismatch' 'the postdownload script fog.postdownload differs from the node' NODE_SCRIPTS_LISTING="$SANDBOX/l.size"
-pd_listing "$SANDBOX/l.dir" '{dir: "dev/postinitscripts", files: [{path: "fog.postdownload", size: $z, sha256: $s}]}'
-pd_fail 'the post-init folder as dir' 'the postdownload scripts listing names a folder that is not the postdownload scripts folder' NODE_SCRIPTS_LISTING="$SANDBOX/l.dir"
-pd_listing "$SANDBOX/l.dir2" '{dir: "../postdownloadscripts", files: []}'
-pd_fail 'a dir outside the store' 'the postdownload scripts listing names a folder that is not the postdownload scripts folder' NODE_SCRIPTS_LISTING="$SANDBOX/l.dir2"
-pd_listing "$SANDBOX/l.path" '{dir: "postdownloadscripts", files: [{path: "../fog.postdownload", size: $z, sha256: $s}]}'
-pd_fail 'a path outside the folder' 'the postdownload scripts listing names a path that is not a plain relative path' NODE_SCRIPTS_LISTING="$SANDBOX/l.path"
-pd_listing "$SANDBOX/l.parse" '{dir: "postdownloadscripts", files: [{path: "fog.postdownload", size: "12", sha256: $s}]}'
-pd_fail 'a listing that does not parse' 'the postdownload scripts listing did not parse' NODE_SCRIPTS_LISTING="$SANDBOX/l.parse"
-pd_listing "$SANDBOX/l.count" '{dir: "postdownloadscripts", files: [range(1001) | {path: "f\(.)", size: 0, sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]}'
-pd_fail 'over the file count cap (1001 files)' 'the postdownload scripts are over a cap' NODE_SCRIPTS_LISTING="$SANDBOX/l.count"
-pd_listing "$SANDBOX/l.file" '{dir: "postdownloadscripts", files: [{path: "big", size: 16777217, sha256: $s}]}'
-pd_fail 'over the per-file cap (16 MiB + 1)' 'the postdownload scripts are over a cap' NODE_SCRIPTS_LISTING="$SANDBOX/l.file"
-pd_listing "$SANDBOX/l.total" '{dir: "postdownloadscripts", files: [range(5) | {path: "f\(.)", size: 16777216, sha256: $s}]}'
-pd_fail 'over the total cap (5 x 16 MiB)' 'the postdownload scripts are over a cap' NODE_SCRIPTS_LISTING="$SANDBOX/l.total"
-# At the caps exactly: the checks pass, and the first file is fetched.
-pd_listing "$SANDBOX/l.atcap" '{dir: "postdownloadscripts", files: [range(4) | {path: "f\(.)", size: 16777216, sha256: $s}]}'
-dl_run "$SANDBOX/reply12.txt" "" NODE_SCRIPTS_LISTING="$SANDBOX/l.atcap"
-has "$EV" "SCRIPT postdownload f0" 'a listing at the total cap (4 x 16 MiB) passes the cap check'
-# The listing request is capped at 1 MiB, and the per-file fetch at the listed size.
-dl_run "$SANDBOX/reply12.txt" ""
-has "$(cat "$SANDBOX/argv.log")" "--max-filesize 1048576 " 'the listing request passes --max-filesize 1048576'
-has "$(cat "$SANDBOX/argv.log")" "--max-filesize $PD_SIZE " 'a script request passes --max-filesize <listed size>'
+check "$EV" "$HTTPS_EV" 'HTTPS deploy with data on the share: the share is mounted read-only after the restore'
+check "$(cat "$SANDBOX/images/drivers/x" 2>/dev/null)" drv 'HTTPS deploy with data on the share: /images/drivers is readable over NFS'
+rm -rf "$SANDBOX/share"
 # contentDeploy readonly on the kernel line: the task fails before the restore
 dl_run "$SANDBOX/reply12.txt" 'a;readonly${IFS}contentDeploy=0;b=1'
 check "$RC" 1 'a readonly contentDeploy: the task fails'
@@ -1769,7 +1590,7 @@ boot_case() {
     EV=$(cat "$SANDBOX/events.log" 2>/dev/null)
     check "$(fetchcount)" "$want" "$label: $want hostinfo.php call(s)"
     has "$EV" "RESTORE yes" "$label: the deploy runs over HTTPS"
-    has "$EV" "POSTDOWNLOAD" "$label: the deploy completes"
+    has "$EV" "NFSMOUNT -t nfs ro," "$label: the deploy completes"
 }
 export NODE_TOKENS="$TOKEN"
 boot_case 'a task boot (taskinfo=1)' "$DLCMD taskinfo=1" "$TASKBOOT" 1 "$SANDBOX/reply16.txt"
@@ -1785,134 +1606,7 @@ boot_case 'a registration (fog.auto.reg) with a first 401 on the manifest' "$DLC
 export NODE_TOKENS="$TOKEN"
 rm -f "$SANDBOX/bin/fog.download"
 
-# ---- 17. the post-init scripts (fogproject#2545) --------------------------------
-# The real bin/fog runs from a sandbox copy, with the section 1 sandbox funcs.sh
-# (/tmp/ and /imagesinit rewritten). fog.curl is the node, mount and umount are
-# the section 12 doubles, and $SANDBOX/share is the node's NFS export. The task
-# entry points are doubles that write one event, and say whether
-# /tmp/fogcontent.vars is still there.
-sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
-    -e "s#/imagesinit#$SANDBOX/imagesinit#g" \
-    -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs.sh#" \
-    "$OVERLAY/bin/fog" > "$SANDBOX/fogmain"
-for f in fog.download fog.upload fog.wipe; do
-    printf '#!/bin/bash\necho "DISPATCH %s vars=[$([[ -e $SANDBOX/tmp/fogcontent.vars ]] && echo yes || echo no)]" >> "$SANDBOX/events.log"\necho "${PIFOO-unset}" > "$SANDBOX/pifoo.out"\n' "$f" > "$SANDBOX/bin/$f"
-    chmod +x "$SANDBOX/bin/$f"
-done
-# The share holds a .mntcheck and its own fog.postinit.
-pi_share() {
-    rm -rf "$SANDBOX/share"
-    mkdir -p "$SANDBOX/share/dev/postinitscripts"
-    : > "$SANDBOX/share/.mntcheck"
-    printf '%s\n' 'echo "POSTINIT path=[$postinitpath] from=nfs" >> "$SANDBOX/events.log"' 'declare -x PIFOO=nfs' > "$SANDBOX/share/dev/postinitscripts/fog.postinit"
-}
-# pi_run <reply file or -> <extra kernel args> [env assignment...] -> OUT, RC, EV
-pi_run() {
-    local reply="$1" extra="$2"
-    shift 2
-    rm -rf "$SANDBOX/imagesinit" "$SANDBOX/events.log" "$SANDBOX/mount.log" "$SANDBOX/pifoo.out"
-    mkdir -p "$SANDBOX/imagesinit"
-    case_run "$BASECMD storage=10.0.0.5:/images/ $extra" <<<"$([[ $# -gt 0 ]] && printf 'export %s\n' "$@")
-[[ $reply != - ]] && install_reply \"$reply\"
-bash \"\$SANDBOX/fogmain\""
-    EV=$(cat "$SANDBOX/events.log" 2>/dev/null)
-}
-pi_share
-SI="$SANDBOX/imagesinit"
-# HTTPS deploy: no NFS mount, the staged fog.postinit runs from the staged
-# folder with no token, header or ct* value, and the values file stays for
-# fog.download.
-pi_run "$SANDBOX/reply12.txt" "type=down"
-check "$RC" 0 'post-init, HTTPS deploy: bin/fog goes on to the task'
-check "$EV" "$(printf 'UMOUNT imagesinit\nSCRIPTS postinit\nSCRIPT postinit fog.postinit\nSCRIPT postinit sub/helper.sh\nPOSTINIT path=[%s/dev/postinitscripts/] token=[] url=[] hdr=[no] vars=[yes] from=https\nMODES 755 755 \nHELPER ran\nDISPATCH fog.download vars=[yes]' "$SI")" 'post-init, HTTPS deploy: the staged fog.postinit runs with $postinitpath on the staged folder, no ctToken, no header file, and the values file kept; then fog.download'
-check "$(grep -c -e '-t nfs' "$SANDBOX/mount.log")" 0 'post-init, HTTPS deploy: no mount -t nfs'
-check "$(find "$SI" -mindepth 1 | wc -l)" 0 'post-init, HTTPS deploy: the staged tree is removed after the scripts'
-has "$OUT" "Running post init scripts" 'post-init, HTTPS deploy: the dots line'
-check "$(cat "$SANDBOX/pifoo.out" 2>/dev/null)" https 'post-init, HTTPS deploy: a declare -x in fog.postinit reaches the task (bin/fog sources it at the top level)'
-# postinitscripts/ with a regular fog.postinit wins over dev/postinitscripts/
-mkdir -p "$NODE/store/postinitscripts"
-cp -p "$NODE/store/dev/postinitscripts/fog.postinit" "$NODE/store/postinitscripts/fog.postinit"
-pi_run "$SANDBOX/reply12.txt" "type=down"
-check "$RC" 0 'post-init, HTTPS deploy from postinitscripts/: bin/fog goes on to the task'
-has "$EV" "POSTINIT path=[$SI/postinitscripts/] token=[]" 'post-init, HTTPS deploy from postinitscripts/: $postinitpath is the staged postinitscripts/ folder'
-check "$(find "$SI" -mindepth 1 | wc -l)" 0 'post-init, HTTPS deploy from postinitscripts/: the staged tree is removed'
-rm -rf "$NODE/store/postinitscripts"
-# a tree with no fog.postinit: nothing is sourced
-mv "$NODE/store/dev/postinitscripts/fog.postinit" "$SANDBOX/fog.postinit.keep"
-pi_run "$SANDBOX/reply12.txt" "type=down"
-mv "$SANDBOX/fog.postinit.keep" "$NODE/store/dev/postinitscripts/fog.postinit"
-check "$RC" 0 'post-init, HTTPS deploy with no fog.postinit: bin/fog goes on to the task'
-check "$EV" "$(printf 'UMOUNT imagesinit\nSCRIPTS postinit\nSCRIPT postinit sub/helper.sh\nDISPATCH fog.download vars=[yes]')" 'post-init, HTTPS deploy with no fog.postinit: nothing is sourced'
-hasnt "$OUT" "No such file" 'post-init, HTTPS deploy with no fog.postinit: no error line'
-# the post-init tree fails, in each way: the task fails with a line that names
-# the node, before the task entry point. No NFS mount, no hostinfo.php call.
-pi_fail() { # <label> <reason fragment> <env assignment...>
-    local label="$1" reason="$2"
-    shift 2
-    pi_run "$SANDBOX/reply12.txt" "type=down" "$@"
-    check "$RC" 1 "post-init tree, $label: the task fails"
-    has "$OUT" "HTTPS image read from storage node 10.0.0.5 failed ($reason" "post-init tree, $label: the line names the node and the reason"
-    hasnt "$EV" "NFSMOUNT" "post-init tree, $label: no NFS mount"
-    hasnt "$EV" "POSTINIT" "post-init tree, $label: no post-init script runs"
-    hasnt "$EV" "DISPATCH" "post-init tree, $label: the task stops"
-    check "$(grep -c 'hostinfo\.php' "$SANDBOX/argv.log")" 0 "post-init tree, $label: no hostinfo.php re-fetch"
-}
-pi_fail 'a 401 on the listing' 'the postinit scripts listing request answered HTTP 401' NODE_SCRIPTS_CODE=401
-pi_fail 'a 404 on the listing (an older server)' 'the node does not serve the scripts over HTTPS (HTTP 404); update the FOG server' NODE_SCRIPTS_CODE=404
-pi_fail 'a 503 on the listing' 'the postinit scripts listing request answered HTTP 503' NODE_SCRIPTS_CODE=503
-pi_fail 'a 401 on a file' 'could not fetch the postinit script fog.postinit (curl exit 0, HTTP 401)' NODE_SCRIPT_CODE=401
-pi_fail 'a 404 on a file' 'could not fetch the postinit script fog.postinit (curl exit 0, HTTP 404)' NODE_SCRIPT_CODE=404
-pi_fail 'a 503 on a file' 'could not fetch the postinit script fog.postinit (curl exit 0, HTTP 503)' NODE_SCRIPT_CODE=503
-pi_fail 'a hash mismatch' 'the postinit script fog.postinit differs from the node' NODE_SCRIPT_TAMPER=1
-PI_SHA=$(sha256sum "$NODE/store/dev/postinitscripts/fog.postinit" | cut -d' ' -f1)
-PI_SIZE=$(wc -c < "$NODE/store/dev/postinitscripts/fog.postinit")
-jq -cn --argjson z "$PI_SIZE" --arg s "$PI_SHA" '{dir: "dev/postinitscripts", files: [{path: "fog.postinit", size: ($z + 1), sha256: $s}]}' > "$SANDBOX/l.pisize"
-pi_fail 'a size mismatch' 'the postinit script fog.postinit differs from the node' NODE_SCRIPTS_LISTING="$SANDBOX/l.pisize"
-jq -cn '{dir: "postdownloadscripts", files: []}' > "$SANDBOX/l.pidir"
-pi_fail 'the post-download folder as dir' 'the postinit scripts listing names a folder that is not the postinit scripts folder' NODE_SCRIPTS_LISTING="$SANDBOX/l.pidir"
-jq -cn --arg s "$PI_SHA" '{dir: "dev/postinitscripts", files: [{path: "big", size: 16777217, sha256: $s}]}' > "$SANDBOX/l.picap"
-pi_fail 'over the per-file cap' 'the postinit scripts are over a cap' NODE_SCRIPTS_LISTING="$SANDBOX/l.picap"
-# a share still mounted at /imagesinit is never written into
-rm -rf "$SI" "$SANDBOX/events.log"
-case_run "$BASECMD storage=10.0.0.5:/images/ type=down" <<'EOF'
-install_reply "$SANDBOX/reply12.txt"
-mkdir -p "$SANDBOX/imagesinit/dev/postinitscripts"
-printf 'keep\n' > "$SANDBOX/imagesinit/dev/postinitscripts/fog.postinit"
-bash "$SANDBOX/fogmain"
-EOF
-check "$RC" 1 'post-init, HTTPS deploy with the folder already there: the task fails'
-has "$OUT" "already exists" 'post-init, HTTPS deploy with the folder already there: the line says so'
-check "$(cat "$SI/dev/postinitscripts/fog.postinit")" keep 'post-init, HTTPS deploy with the folder already there: nothing is written into it'
-# Every other boot mounts the share and sources its fog.postinit, as before:
-# capture, a non-imaging task, multicast, and a deploy with no usable values.
-NFS_PI="$(printf 'UMOUNT imagesinit\nNFSMOUNT -t nfs nolock,rsize=32768,wsize=32768,noatime imagesinit\nPOSTINIT path=[%s/dev/postinitscripts/] from=nfs\nUMOUNT imagesinit' "$SI")"
-pi_run "$SANDBOX/reply12.txt" "type=up"
-check "$EV" "$NFS_PI"$'\nDISPATCH fog.upload vars=[yes]' 'post-init, capture: the NFS mount and its fog.postinit, as before'
-check "$(cat "$SANDBOX/pifoo.out" 2>/dev/null)" nfs 'post-init, capture: a declare -x in fog.postinit reaches the task, as before'
-pi_run "$SANDBOX/reply12.txt" "mode=wipe"
-check "$EV" "$NFS_PI"$'\nDISPATCH fog.wipe vars=[yes]' 'post-init, a non-imaging task: the NFS mount and its fog.postinit, as before'
-pi_run "$SANDBOX/reply12.txt" "type=down mc=yes"
-check "$EV" "$NFS_PI"$'\nDISPATCH fog.download vars=[yes]' 'post-init, multicast: the NFS mount and its fog.postinit, as before'
-pi_run "$SANDBOX/empty12.txt" "type=down"
-check "$EV" "$NFS_PI"$'\nDISPATCH fog.download vars=[yes]' 'post-init, a deploy with four empty values: the NFS mount and its fog.postinit, as before'
-pi_run - "type=down"
-check "$EV" "$NFS_PI"$'\nDISPATCH fog.download vars=[no]' 'post-init, a deploy with no values file: the NFS mount and its fog.postinit, as before'
-# a failed NFS mount still prints Skipped and goes on
-pi_run "$SANDBOX/reply12.txt" "type=up" NFS_MOUNT_FAIL=1
-check "$RC" 0 'post-init, capture with a failed mount: bin/fog goes on'
-has "$OUT" "Skipped" 'post-init, capture with a failed mount: Skipped'
-# The share has .mntcheck but no fog.postinit in either folder: nothing is
-# sourced. Before, bin/fog ran ". fog.postinit" with an empty $postinitpath,
-# which searches PATH; a fog.postinit planted on PATH shows that.
-rm -f "$SANDBOX/share/dev/postinitscripts/fog.postinit"
-printf '%s\n' 'echo "POSTINIT relative" >> "$SANDBOX/events.log"' > "$SANDBOX/bin/fog.postinit"
-pi_run "$SANDBOX/reply12.txt" "type=up"
-rm -f "$SANDBOX/bin/fog.postinit"
-check "$RC" 0 'post-init, capture, share with no fog.postinit: bin/fog goes on'
-check "$EV" "$(printf 'UMOUNT imagesinit\nNFSMOUNT -t nfs nolock,rsize=32768,wsize=32768,noatime imagesinit\nUMOUNT imagesinit\nDISPATCH fog.upload vars=[yes]')" 'post-init, capture, share with no fog.postinit: the share is unmounted, and no relative fog.postinit is sourced'
-hasnt "$OUT" "No such file" 'post-init, capture, share with no fog.postinit: no error line'
-rm -rf "$SANDBOX/share"
-rm -f "$SANDBOX/bin/fog.download" "$SANDBOX/bin/fog.upload" "$SANDBOX/bin/fog.wipe"
+# The post-init scripts are covered by tests/checks/fos-scripts.sh.
 
 if [[ $fails -gt 0 ]]; then
     echo "FAILED: $fails"

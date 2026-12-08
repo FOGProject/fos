@@ -216,44 +216,61 @@ one task, so it must not reach a script that someone else wrote.
 
 Guarded by `tests/checks/https-deploy.sh`.
 
-### Addendum: the post-init and post-download scripts (fogproject#2545)
+### Addendum: the post-init and post-download scripts come from the FOG server
 
-On an HTTPS deploy (a deploy, not multicast, with usable content values), FOS
-fetches both script trees from the storage node over HTTPS, with the same pin
-and token.
+This replaces the node fetch of fogproject#2545 (`stageContentScripts()`, which
+never reached a FOS release). A host that reaches NFS on a storage node can
+write the script folders in the share, and FOS runs those scripts as root.
+So FOS no longer reads a script from a share when the FOG server serves it.
 
-- `stageContentScripts <tree> <base>` reads `op=scripts`, checks the listing
-  (parse, folder name, the path grammar of `contentPathsOk()`, the caps), and
-  fetches each file with `--max-filesize <size>`. Each file must match its
-  sha256 and size. Each file gets mode 755. Every failure fails the task
-  (`contentFail()`). A 404 on the listing means an older FOG server.
-- The scripts are trusted the same way as the share: the listing comes from
-  the storage node, and the FOG server does not sign it. The hash check
-  detects a damaged transfer, not a hostile node.
-- Post-init: `preparePostInitScripts()` stages the tree in `/imagesinit`,
-  removes the header file, unsets the `ct*` names, and sets `$postinitpath`.
-  `bin/fog` then sources `fog.postinit` at its top level, so a `declare` in a
-  script stays global. `finishPostInitScripts()` removes the staged tree. Every
-  other boot mounts the share over NFS, as before.
+- The FOG server sends `fosscripts=<storage group id>` on the kernel line and
+  in the `hostinfo.php` reply. `fosScriptsFromServer()` accepts it only as a
+  plain global (an exported name is fine) of 1 to 10 digits. Any other value,
+  and any other attribute (readonly, nameref, integer), fails the boot.
+- `fetchFosScripts <tree> <base>` reads
+  `${web}service/fosscripts.php?op=scripts&tree=<tree>&group=<id>`, checks the
+  listing (parse, folder name, the path grammar of `contentPathsOk()`, the
+  caps), and fetches each file with `op=script` and `--max-filesize <size>`.
+  Each file must match its sha256 and size, and gets mode 755. A 200 with an
+  empty list stages an empty folder, and nothing runs. Every other answer and
+  every failed check fails the task (`handleError()`), with the reason and the
+  fix. A 503 means the group's script set is not imported.
+- Every request goes through `fog.curl --strict`: the pinned mode (`fogpin=`)
+  or the verified mode, never `-k` without a pin. Where the chain does not
+  verify and no pin is set, `--strict` exits 2 with no request, and the boot
+  fails. Integrity comes from TLS to the FOG server, not from a token.
+- Post-init: `preparePostInitScripts()` stages the tree in `/imagesinit` and
+  mounts nothing. `bin/fog` sources `fog.postinit` at its top level, so a
+  `declare` in a script stays global. `finishPostInitScripts()` removes the
+  staged tree.
 - Post-download: `fog.download` stages the tree in `/tmp/fogscripts` before
-  any disk write. `completeTasking()` sources `fog.postdownload` only from
-  that folder, never from a path under `/images`. After the restore, the share
-  is mounted read-only, best effort, for data such as `/images/drivers`. A
-  failed mount prints one line. Nothing is bound over
-  `/images/postdownloadscripts`. The share can swap a folder there for a
-  symlink between a check and a mount, and a bind follows a symlink. A script
-  must name its own files through `${postdownpath}`. A hard-coded
-  `/images/postdownloadscripts/...` path reads the NFS share, if it is
-  mounted, and nothing checks that share.
-- `completeTasking()` fails the task when `${postdownpath}` is not
-  `$contentScriptsDir/`. `bin/fog.download` and `completeTasking()` both hold
-  the `/tmp/fogscripts` literal, so the guard catches a change to only one.
-- On the NFS post-init path, a share with `.mntcheck` and no `fog.postinit`
-  sources nothing. Before, `bin/fog` sourced a relative `fog.postinit` with an
-  empty `$postinitpath`, which searches `PATH`.
+  any disk write, on every deploy (unicast or multicast, NFS or HTTPS).
+  `completeTasking()` sources `fog.postdownload` only from that folder, never
+  from a path under `/images`, and fails the task when `${postdownpath}` is not
+  `$fosScriptsDir/`. `bin/fog.download` and `completeTasking()` both hold the
+  `/tmp/fogscripts` literal, so the guard catches a change to only one. On an
+  HTTPS deploy the share is still mounted read-only after the restore, best
+  effort, for data such as `/images/drivers`. Nothing is bound over
+  `/images/postdownloadscripts`. A script must name its own files through
+  `${postdownpath}`. A hard-coded `/images/postdownloadscripts/...` path reads
+  the NFS share, and nothing checks that share.
+- No `fosscripts` means an older FOG server: FOS reads the share as before.
+  On the NFS path, a share with `.mntcheck` and no `fog.postinit` sources
+  nothing. With an `http` `web=`, FOS fetches from the same endpoint over plain HTTP,
+  with the same size and sha256 checks. There is no TLS key to pin, but an HTTP
+  netboot already trusts the network for the kernel and the init. The script
+  editor writes only to the FOG server, so a share read would run stale
+  scripts (Tom, 2026-12-08).
 - Behavior change: on an HTTPS deploy, a failed late share mount or a missing
-  `.mntcheck` no longer fails the task. The image is already written and
+  `.mntcheck` does not fail the task. The image is already written and
   checked.
+- Behavior change: a FOS that cannot verify the FOG server's TLS key and has no
+  `fogpin=` fails the boot at post-init. Before, it continued in insecure mode.
+
+An older FOS ignores `fosscripts=` and keeps reading the share. The kernel line
+can be rewritten by whoever controls the boot menu, as the boundary above says.
+
+Guarded by `tests/checks/fos-scripts.sh`.
 
 ## Amendment: the report token (fogproject#2549)
 

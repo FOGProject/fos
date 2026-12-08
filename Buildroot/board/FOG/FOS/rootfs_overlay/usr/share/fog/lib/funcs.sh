@@ -1318,7 +1318,7 @@ readContentVars() {
 # function named unset cannot keep the token alive: the builtin guard at the top
 # of this file removed it.
 contentCleanup() {
-    rm -rf /tmp/fogcontent.vars /tmp/fogcontent.hdr /tmp/fogcontent.manifest /tmp/fogcontent.img /tmp/fogcontent.scripts
+    rm -rf /tmp/fogcontent.vars /tmp/fogcontent.hdr /tmp/fogcontent.manifest /tmp/fogcontent.img
     rm -f /tmp/fogcontent.sum.*
     contentUnsetVars
     if [[ $imagePath == /tmp/fogcontent.img || $imagePath == /tmp/fogcontent.img/* ]]; then
@@ -1326,9 +1326,7 @@ contentCleanup() {
     fi
     return 0
 }
-# Empties and unsets the four ct* variables. contentCleanup() runs it, and so
-# does preparePostInitScripts(), which must keep /tmp/fogcontent.vars for
-# fog.download.
+# Empties and unsets the four ct* variables. contentCleanup() runs it.
 contentUnsetVars() {
     clearContentVars
     # -n: if a kernel argument made a name a nameref, unset the nameref and not
@@ -1461,7 +1459,7 @@ contentSetNode() {
 # True when every .files[].path in a JSON file (an image manifest or a script
 # listing) is a plain relative path: not empty, no leading /, no control
 # character, and no empty, . or .. segment. Used by stageContentImage() and
-# stageContentScripts().
+# fetchFosScripts().
 #
 # $1 is the JSON file
 contentPathsOk() {
@@ -1640,96 +1638,133 @@ stageContentImage() {
     echo " * Reading the image from the storage node over HTTPS"
     return 0
 }
-# Fetches one script tree from the storage node over HTTPS and stages it in
-# <base>/<dir> (fogproject#2545). <dir> is the folder the listing names under
-# the node's store root: postdownloadscripts, or postinitscripts or
-# dev/postinitscripts. Sets $contentScriptsDir to <base>/<dir>. Each staged
-# file is mode 755, as a script that runs a bundled helper needs (the NFS
-# copies are 775).
+# Decides where the scripts FOS runs as root come from. Returns 0 when the FOG
+# server serves them ($fosscripts is the storage group, sent by the server on
+# the kernel line or in the hostinfo.php reply), and 1 when the share is read
+# as before. The share is read only when the FOG server sent no $fosscripts
+# (an older server). An http web= fetches from the FOG server too, over plain
+# HTTP with the same size and sha256 checks: an HTTP netboot already trusts
+# the network for the kernel and the init, and the script editor writes only
+# to the FOG server's store.
 #
-# Needs contentOn() and the header file (contentSetNode, contentWriteHeader).
-# The listing comes from the node, and each file must match the size and the
-# sha256 it lists. A 200 with no files stages an empty folder. Fail closed:
-# every other answer, and every failed check, fails the task (contentFail).
-# There is no hostinfo.php re-fetch: the scripts have no generation, so a 401
-# means the task ended. There is no NFS fallback.
+# $fosscripts is accepted only as a plain global (the kernel line exports it,
+# so an exported name is fine) that holds 1 to 10 digits. Any other value, and
+# any other attribute (readonly, nameref, integer), fails the boot.
+fosScriptsFromServer() {
+    contentNamePlain fosscripts allowx || handleError "The kernel line gave the variable fosscripts an attribute (readonly, nameref, ...). Remove fosscripts from the kernel arguments (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -v fosscripts ]] || return 1
+    if [[ $fosscripts != +([0-9]) || ${#fosscripts} -gt 10 ]]; then
+        handleError "The FOG server sent a storage group for the scripts that is not a number (fosscripts=$fosscripts). Fix the FOG server or remove fosscripts from the kernel arguments (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    case $web in
+        https://*|http://*)
+            return 0
+            ;;
+    esac
+    handleError "web= is not an http or https URL (${web:-empty}), so FOS cannot fetch the scripts from the FOG server (${FUNCNAME[0]})\n   Args Passed: $*"
+}
+# Fails the task for a script fetch. The reason says what went wrong, and the
+# fix says what to do.
+#
+# $1 is the tree
+# $2 is the reason
+# $3 is the fix
+fosScriptsFail() {
+    handleError "* The $1 scripts from the FOG server failed: $2. $3"
+}
+# Fetches one script tree from the FOG server ($web: HTTPS, or HTTP on an
+# HTTP netboot) and stages it in
+# <base>/<dir>. <dir> is the folder the listing names:
+# postinitscripts or postdownloadscripts. Sets $fosScriptsDir to <base>/<dir>.
+# Each staged file is mode 755, as a script that runs a bundled helper needs.
+#
+# The request goes through fog.curl --strict: on HTTPS, pinned by fogpin=, or
+# the chain verified, and never -k without a pin. On HTTP there is no TLS. The listing must name the folder of the
+# tree, plain relative paths, and stay inside the caps (1000 files, 16 MiB per
+# file, 64 MiB per tree; /tmp is RAM). Each file must match the size and the
+# sha256 it lists. A 200 with no files stages an empty folder, and nothing
+# runs. Every other answer, and every failed check, fails the task. A share is
+# never read and no script is written into a folder that exists.
 #
 # $1 is the tree: postdownload or postinit
 # $2 is the folder to stage it under
-stageContentScripts() {
+fetchFosScripts() {
     local tree="$1"
     local base="$2"
-    local list="/tmp/fogcontent.scripts"
+    local list="/tmp/fosscripts.list"
+    local url="${web}service/fosscripts.php"
     local rc=0
     local code=""
-    local dir=""
+    local want=""
     local records=""
     local b64="" size="" sha="" rel="" got="" have="" enc=""
     local okparse='(.dir | type == "string") and (.files | type == "array") and all(.files[]; type == "object" and (.path | type == "string") and (.size | type == "number" and . >= 0 and . == floor) and (.sha256 | type == "string" and test("^[0-9a-f]{64}$")))'
-    # The folder must be the one of the tree. postinit follows the order of
-    # the NFS block: postinitscripts, else dev/postinitscripts.
-    local okdir='($t == "postdownload" and .dir == "postdownloadscripts") or ($t == "postinit" and (.dir == "postinitscripts" or .dir == "dev/postinitscripts"))'
-    # The caps of the node (fogproject ContentEndpoint): 1000 files, 16 MiB
-    # per file, 64 MiB per tree. /tmp is RAM.
     local okcaps='(.files | length) <= 1000 and all(.files[]; .size <= 16777216) and ([.files[].size] | add // 0) <= 67108864'
-    contentScriptsDir=""
-    if ! contentOn || [[ ! -f /tmp/fogcontent.hdr ]]; then
-        contentFail "the $tree scripts were asked for with no HTTPS content set up"
-    fi
+    local fixserver="Check the FOG server's web service and the script store (/opt/fog/fos-scripts)."
+    local fixtls="Make the FOG server send fogpin=, or give it a certificate the init trusts."
+    case $tree in
+        postinit) want=postinitscripts ;;
+        postdownload) want=postdownloadscripts ;;
+        *) handleError "Unknown script tree $tree (${FUNCNAME[0]})\n   Args Passed: $*" ;;
+    esac
+    fosScriptsDir=""
     rm -f "$list"
     # The listing is capped at 1 MiB.
-    contentGet "$list" "$ctUrl?op=scripts&tree=$tree" 1048576
+    code=$(fog.curl --strict -s --max-filesize 1048576 -o "$list" -w '%{http_code}' "$url?op=scripts&tree=$tree&group=$fosscripts")
     rc=$?
-    code="$contentCode"
-    if [[ $rc -eq 90 ]]; then
-        contentFail "the node's TLS key does not match the pin the server sent (curl exit 90)"
+    if [[ $rc -eq 2 ]]; then
+        fosScriptsFail "$tree" "no request was sent: the TLS key of the FOG server cannot be checked" "$fixtls"
+    elif [[ $rc -eq 90 ]]; then
+        fosScriptsFail "$tree" "the FOG server's TLS key does not match fogpin= (curl exit 90)" "$fixtls"
     elif [[ $rc -ne 0 ]]; then
-        contentFail "the $tree scripts listing request failed (curl exit $rc)"
+        fosScriptsFail "$tree" "the listing request failed (curl exit $rc)" "$fixserver"
     elif [[ $code == 404 ]]; then
-        contentFail "the node does not serve the scripts over HTTPS (HTTP 404); update the FOG server"
+        fosScriptsFail "$tree" "the listing request answered HTTP 404, an unknown tree or storage group $fosscripts" "Check the storage group of the storage node, and update the FOG server."
+    elif [[ $code == 503 ]]; then
+        fosScriptsFail "$tree" "the listing request answered HTTP 503, the script set of storage group $fosscripts is not imported" "Import it with the Import from the master node button of the script editor, or run the installer again."
+    elif [[ $code == 413 ]]; then
+        fosScriptsFail "$tree" "the listing request answered HTTP 413, the scripts are over a cap (1000 files, 16 MiB per file, 64 MiB in total)" "Remove files from the script set."
     elif [[ $code != 200 ]]; then
-        contentFail "the $tree scripts listing request answered HTTP $code"
+        fosScriptsFail "$tree" "the listing request answered HTTP $code" "$fixserver"
     fi
-    jq -e "$okparse" "$list" >/dev/null 2>&1 || contentFail "the $tree scripts listing did not parse"
-    jq -e --arg t "$tree" "$okdir" "$list" >/dev/null 2>&1 || contentFail "the $tree scripts listing names a folder that is not the $tree scripts folder"
-    contentPathsOk "$list" || contentFail "the $tree scripts listing names a path that is not a plain relative path"
-    jq -e "$okcaps" "$list" >/dev/null 2>&1 || contentFail "the $tree scripts are over a cap (1000 files, 16 MiB per file, 64 MiB in total)"
-    dir=$(jq -r '.dir' "$list")
+    jq -e "$okparse" "$list" >/dev/null 2>&1 || fosScriptsFail "$tree" "the listing did not parse" "$fixserver"
+    jq -e --arg w "$want" '.dir == $w' "$list" >/dev/null 2>&1 || fosScriptsFail "$tree" "the listing names a folder that is not the $tree scripts folder" "$fixserver"
+    contentPathsOk "$list" || fosScriptsFail "$tree" "the listing names a path that is not a plain relative path" "$fixserver"
+    jq -e "$okcaps" "$list" >/dev/null 2>&1 || fosScriptsFail "$tree" "the scripts are over a cap (1000 files, 16 MiB per file, 64 MiB in total)" "Remove files from the script set."
     records=$(jq -r '.files[] | [(.path | @base64), (.size | tostring), .sha256] | join(" ")' "$list")
     rm -f "$list"
-    contentScriptsDir="$base/$dir"
+    fosScriptsDir="$base/$want"
     # A kernel argument can make the name readonly. Its value then is not the
     # folder staged here.
-    [[ $contentScriptsDir == "$base/$dir" ]] || contentFail "the variable contentScriptsDir did not keep its value"
+    [[ $fosScriptsDir == "$base/$want" ]] || fosScriptsFail "$tree" "the variable fosScriptsDir did not keep its value" "Remove fosScriptsDir from the kernel arguments."
     # A folder that is already there can be a share that is still mounted.
     # Nothing is written into it.
-    if [[ -e $contentScriptsDir || -L $contentScriptsDir ]]; then
-        contentFail "could not stage the $tree scripts: $contentScriptsDir already exists"
+    if [[ -e $fosScriptsDir || -L $fosScriptsDir ]]; then
+        fosScriptsFail "$tree" "$fosScriptsDir already exists" "Restart the task."
     fi
-    mkdir -p "$contentScriptsDir" 2>/dev/null || contentFail "could not create $contentScriptsDir"
+    mkdir -p "$fosScriptsDir" 2>/dev/null || fosScriptsFail "$tree" "could not create $fosScriptsDir" "Restart the task."
     while read -r b64 size sha; do
         [[ -z $b64 ]] && continue
         rel=$(printf '%s' "$b64" | base64 -d)
-        mkdir -p "$(dirname "$contentScriptsDir/$rel")" 2>/dev/null || contentFail "could not stage the $tree script $rel"
+        mkdir -p "$(dirname "$fosScriptsDir/$rel")" 2>/dev/null || fosScriptsFail "$tree" "could not stage the script $rel" "Restart the task."
         if [[ $size -eq 0 ]]; then
             # curl reads --max-filesize 0 as no limit, so an empty file is not
             # fetched. Its hash is still checked below.
-            : > "$contentScriptsDir/$rel" || contentFail "could not stage the $tree script $rel"
+            : > "$fosScriptsDir/$rel" || fosScriptsFail "$tree" "could not stage the script $rel" "Restart the task."
         else
             enc=$(jq -rn --arg p "$rel" '$p | @uri')
-            contentGet "$contentScriptsDir/$rel" "$ctUrl?op=script&tree=$tree&path=$enc" "$size"
+            code=$(fog.curl --strict -s --max-filesize "$size" -o "$fosScriptsDir/$rel" -w '%{http_code}' "$url?op=script&tree=$tree&group=$fosscripts&path=$enc")
             rc=$?
-            code="$contentCode"
             if [[ $rc -ne 0 || $code != 200 ]]; then
-                contentFail "could not fetch the $tree script $rel (curl exit $rc, HTTP $code)"
+                fosScriptsFail "$tree" "could not fetch the script $rel (curl exit $rc, HTTP $code)" "$fixserver"
             fi
         fi
-        read -r got _ <<< "$(sha256sum "$contentScriptsDir/$rel")"
-        have=$(wc -c < "$contentScriptsDir/$rel")
+        read -r got _ <<< "$(sha256sum "$fosScriptsDir/$rel")"
+        have=$(wc -c < "$fosScriptsDir/$rel")
         if [[ $got != "$sha" || $((have)) -ne $size ]]; then
-            contentFail "the $tree script $rel differs from the node's own listing"
+            fosScriptsFail "$tree" "the script $rel differs from the listing" "Check the script store of the FOG server, and restart the task."
         fi
-        chmod 755 "$contentScriptsDir/$rel" || contentFail "could not set the mode of the $tree script $rel"
+        chmod 755 "$fosScriptsDir/$rel" || fosScriptsFail "$tree" "could not set the mode of the script $rel" "Restart the task."
     done <<< "$records"
     return 0
 }
@@ -1738,33 +1773,26 @@ stageContentScripts() {
 # inside a function would make a declare, typeset or local in a script
 # function-local. finishPostInitScripts() runs after the source.
 #
-# On an HTTPS deploy (a deploy, not multicast, with usable content values) the
-# scripts come from the storage node over HTTPS (fogproject#2545): nothing is
-# mounted, the tree is staged in /imagesinit, and $postinitpath names the
-# staged folder. The header file and the ct* variables are gone before this
-# returns, so before any script runs. /tmp/fogcontent.vars stays, because
-# fog.download reads it next. Returns 0 only when the staged tree holds a
+# When the FOG server sent $fosscripts (fosScriptsFromServer), the tree comes
+# from the FOG server over HTTPS: nothing is mounted, the tree is
+# staged in /imagesinit, and $postinitpath names the staged folder. Any
+# failure fails the task. Returns 0 only when the staged tree holds a
 # fog.postinit.
 #
-# Every other boot mounts the share over NFS as before: a non-deploy task,
-# multicast, a USB boot, no usable content values, and a registration that
-# continues into a deploy (no task exists yet). Returns 0 when the share
-# mounted, holds .mntcheck, and holds a fog.postinit.
+# Without it (an older FOG server) the share is mounted over
+# NFS as before. Returns 0 when the share mounted, holds .mntcheck, and holds
+# a fog.postinit.
 #
-# Sets $postinitFrom to https, nfs (the share is mounted) or none.
+# Sets $postinitFrom to server, nfs (the share is mounted) or none.
 preparePostInitScripts() {
     postinitFrom=none
     dots "Running post init scripts"
     [[ ! -d /imagesinit ]] && mkdir /imagesinit >/dev/null 2>&1
     umount /imagesinit >/dev/null 2>&1
-    if [[ $type == down && $mc != yes ]] && readContentVars; then
-        contentSetNode
-        contentWriteHeader
-        stageContentScripts postinit /imagesinit
-        postinitFrom=https
-        rm -f /tmp/fogcontent.hdr
-        contentUnsetVars
-        postinitpath="$contentScriptsDir/"
+    if fosScriptsFromServer; then
+        fetchFosScripts postinit /imagesinit
+        postinitFrom=server
+        postinitpath="$fosScriptsDir/"
         [[ -f ${postinitpath}fog.postinit ]]
         return
     fi
@@ -1790,12 +1818,12 @@ preparePostInitScripts() {
 finishPostInitScripts() {
     local top=""
     case $postinitFrom in
-        https)
+        server)
             # Only a staged folder under /imagesinit is removed, never
             # /imagesinit itself.
-            top="${contentScriptsDir#/imagesinit/}"
+            top="${fosScriptsDir#/imagesinit/}"
             top="${top%%/*}"
-            [[ $contentScriptsDir == /imagesinit/?* && -n $top ]] && rm -rf "/imagesinit/$top"
+            [[ $fosScriptsDir == /imagesinit/?* && -n $top ]] && rm -rf "/imagesinit/$top"
             echo "Done"
             ;;
         nfs)
@@ -3518,14 +3546,14 @@ completeTasking() {
             # The report token (fogproject#2549) must not reach the
             # post-download scripts. No report post runs after this point.
             rm -f /tmp/fogreport.vars
-            if [[ $contentDeploy == 1 ]]; then
-                # HTTPS deploy (fogproject#2545): only the copy that
-                # stageContentScripts checked, never a path under /images. The
-                # share is not checked, and it can move a symlink there at any
-                # time. bin/fog.download holds the same /tmp/fogscripts
-                # literal (its stageContentScripts call): change both together.
+            if fosScriptsFromServer; then
+                # The FOG server serves the scripts: only the copy
+                # that fetchFosScripts checked, never a path under /images.
+                # The share is writable by any host. bin/fog.download holds
+                # the same /tmp/fogscripts literal (its fetchFosScripts
+                # call): change both together.
                 postdownpath="/tmp/fogscripts/postdownloadscripts/"
-                [[ $postdownpath == "$contentScriptsDir/" ]] || handleError "The staged post-download scripts are not in $postdownpath (${FUNCNAME[0]})\n   Args Passed: $*"
+                [[ $postdownpath == "$fosScriptsDir/" ]] || handleError "The staged post-download scripts are not in $postdownpath (${FUNCNAME[0]})\n   Args Passed: $*"
                 [[ -f ${postdownpath}fog.postdownload ]] && . ${postdownpath}fog.postdownload
             elif [[ -f /images/postdownloadscripts/fog.postdownload ]]; then
                 postdownpath="/images/postdownloadscripts/"
