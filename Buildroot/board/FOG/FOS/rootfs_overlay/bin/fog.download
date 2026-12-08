@@ -26,6 +26,12 @@ else
     contentDeploy=0
     [[ $contentDeploy == 0 ]]
 fi || handleError "The variable contentDeploy did not keep the value fog.download assigned. Remove contentDeploy from the kernel arguments ($0)\n   Args Passed: $*"
+# HTTPS deploy: the post-download scripts come from the node over HTTPS too,
+# before any disk is written (fogproject#2545). /tmp/fogscripts is outside
+# /tmp/fogcontent.*, so contentCleanup keeps it.
+if [[ $contentDeploy == 1 ]]; then
+    stageContentScripts postdownload /tmp/fogscripts
+fi
 # NFS deploy: mount the share before the restore, as always.
 if [[ $contentDeploy == 0 ]]; then
     . /bin/fog.mount
@@ -291,19 +297,25 @@ verifySelectedDisk
 # completeTasking sources the post-download scripts in this shell. They must not
 # see the token, the ct* variables or the mirror, and they read imagePath.
 contentCleanup
-# HTTPS deploy: mount the share now, for the post-download scripts only. No
-# fog.checkmount here: its blame.php call puts the task back in the queue, and
-# the image is already written and checked. A failed mount or a missing
-# .mntcheck fails the task instead (fogproject#2498).
+# HTTPS deploy: the share is mounted read-only, best effort, only for data the
+# post-download scripts read outside their own folder (such as
+# /images/drivers). No fog.checkmount and no .mntcheck test: the image is
+# already written and checked. The staged HTTPS folder is then bound over
+# /images/postdownloadscripts, also when it is empty, so the NFS copy of a
+# script is never sourced (fogproject#2545).
 if [[ $contentDeploy == 1 ]]; then
-    . /bin/fog.mount
-    dots "Checking Mounted File System"
-    if [[ ! -f /images/.mntcheck ]]; then
-        echo "Failed"
-        debugPause
-        handleError "Could not verify mount point for the post-download scripts ($0)\n   Args Passed: $*"
+    mkdir -p /images >/dev/null 2>&1
+    umount /images >/dev/null 2>&1
+    ensureStorageFamily
+    # -t nfs is load-bearing, and proto= must stay out. See the comments in fog.mount.
+    mount -t nfs -o ro,nolock,rsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1
+    if [[ $? -ne 0 ]]; then
+        echo " * No NFS share for the post-download scripts' data: $(tr -d '\0' < /tmp/mount-output | tr '\n' ' ')"
     fi
-    echo "Done"
-    debugPause
+    # A folder or a symlink on the share is bound over. An absent one is made.
+    if [[ ! -e /images/postdownloadscripts && ! -L /images/postdownloadscripts ]]; then
+        mkdir -p /images/postdownloadscripts >/dev/null 2>&1 || handleError "Could not create /images/postdownloadscripts for the post-download scripts ($0)\n   Args Passed: $*"
+    fi
+    mount -o bind /tmp/fogscripts/postdownloadscripts /images/postdownloadscripts >/tmp/mount-output 2>&1 || handleError "Could not bind the post-download scripts over /images/postdownloadscripts ($0)\n   Args Passed: $*\n    Reason: $(tr -d '\0' < /tmp/mount-output)"
 fi
 completeTasking
