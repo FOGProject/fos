@@ -176,6 +176,18 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Reuse the Latest release's kernel when no kernel input changed since
+      # its commit (fos#260). Every build step below runs only on
+      # reuse=false. Any failure in the check builds. See the script.
+      # This workflow file is not a kernel input: a change to how these jobs
+      # run build.sh (a flag, a signing key) must also change a kernel input,
+      # or the release reuses the old kernel.
+      - name: Reuse the Latest kernel if its inputs are unchanged
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/reuse-kernel.sh arm64 arm_Image arm_Image.sha256 arm_dtbs.tar.gz arm_dtbs.tar.gz.sha256
+
       # Kernel ccache, the same steps as create_experimental_release.yml
       # (the reasoning is there, on build_kernel_arm64). A release restores
       # what the experimental builds saved on master, and the reverse.
@@ -183,6 +195,7 @@ jobs:
       # the save. A plain actions/cache step saves in its post phase, after
       # every other step.
       - name: Restore kernel ccache
+        if: steps.reuse.outputs.reuse != 'true'
         id: kcache
         uses: actions/cache/restore@v5
         with:
@@ -192,6 +205,7 @@ jobs:
             kernel-ccache-arm64-
 
       - name: Put ccache in front of the compiler
+        if: steps.reuse.outputs.reuse != 'true'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache
           mkdir -p "$HOME/ccache-bin"
@@ -204,19 +218,22 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build arm64 kernel
+        if: steps.reuse.outputs.reuse != 'true'
         run: ./build.sh --install-dep -nka arm64
 
       - name: Show kernel ccache statistics
+        if: steps.reuse.outputs.reuse != 'true'
         run: ccache --show-stats
 
       - name: Save kernel ccache
-        if: steps.kcache.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.reuse != 'true' && steps.kcache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: ~/.kernel-ccache-arm64
           key: ${{ steps.kcache.outputs.cache-primary-key }}
 
       - uses: actions/create-github-app-token@v3
+        if: steps.reuse.outputs.reuse != 'true'
         id: prune-token
         # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
         continue-on-error: true
@@ -229,6 +246,7 @@ jobs:
 
       # Delete the kernel ccache entries of older hashes. Never fails the build.
       - name: Prune superseded kernel ccaches
+        if: steps.reuse.outputs.reuse != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.prune-token.outputs.token }}
@@ -257,8 +275,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Kernel reuse: see build_kernel_arm64.
+      - name: Reuse the Latest kernel if its inputs are unchanged
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/reuse-kernel.sh x86 bzImage32 bzImage32.sha256
+
       # Kernel ccache: see build_kernel_arm64.
       - name: Restore kernel ccache
+        if: steps.reuse.outputs.reuse != 'true'
         id: kcache
         uses: actions/cache/restore@v5
         with:
@@ -268,6 +294,7 @@ jobs:
             kernel-ccache-x86-
 
       - name: Put ccache in front of the compiler
+        if: steps.reuse.outputs.reuse != 'true'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache
           mkdir -p "$HOME/ccache-bin"
@@ -280,19 +307,22 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build x86 kernel
+        if: steps.reuse.outputs.reuse != 'true'
         run: ./build.sh --install-dep -nka x86
 
       - name: Show kernel ccache statistics
+        if: steps.reuse.outputs.reuse != 'true'
         run: ccache --show-stats
 
       - name: Save kernel ccache
-        if: steps.kcache.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.reuse != 'true' && steps.kcache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: ~/.kernel-ccache-x86
           key: ${{ steps.kcache.outputs.cache-primary-key }}
 
       - uses: actions/create-github-app-token@v3
+        if: steps.reuse.outputs.reuse != 'true'
         id: prune-token
         # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
         continue-on-error: true
@@ -304,6 +334,7 @@ jobs:
           repositories: "fos"
 
       - name: Prune superseded kernel ccaches
+        if: steps.reuse.outputs.reuse != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.prune-token.outputs.token }}
@@ -332,8 +363,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Kernel reuse: see build_kernel_arm64.
+      - name: Reuse the Latest kernel if its inputs are unchanged
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/reuse-kernel.sh x64 bzImage bzImage.sha256
+
       # Kernel ccache: see build_kernel_arm64.
       - name: Restore kernel ccache
+        if: steps.reuse.outputs.reuse != 'true'
         id: kcache
         uses: actions/cache/restore@v5
         with:
@@ -343,6 +382,7 @@ jobs:
             kernel-ccache-x64-
 
       - name: Put ccache in front of the compiler
+        if: steps.reuse.outputs.reuse != 'true'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache
           mkdir -p "$HOME/ccache-bin"
@@ -355,19 +395,22 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build x64 kernel
+        if: steps.reuse.outputs.reuse != 'true'
         run: ./build.sh --install-dep -nka x64
 
       - name: Show kernel ccache statistics
+        if: steps.reuse.outputs.reuse != 'true'
         run: ccache --show-stats
 
       - name: Save kernel ccache
-        if: steps.kcache.outputs.cache-hit != 'true'
+        if: steps.reuse.outputs.reuse != 'true' && steps.kcache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: ~/.kernel-ccache-x64
           key: ${{ steps.kcache.outputs.cache-primary-key }}
 
       - uses: actions/create-github-app-token@v3
+        if: steps.reuse.outputs.reuse != 'true'
         id: prune-token
         # A failed mint leaves GH_TOKEN empty; the prune then fails, tolerated.
         continue-on-error: true
@@ -379,6 +422,7 @@ jobs:
           repositories: "fos"
 
       - name: Prune superseded kernel ccaches
+        if: steps.reuse.outputs.reuse != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.prune-token.outputs.token }}
