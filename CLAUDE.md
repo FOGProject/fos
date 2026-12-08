@@ -220,7 +220,7 @@ tests/checks/tmp-size.sh                 # /tmp is real tmpfs, sized from ramdis
 tests/checks/perftest.sh                 # Performance Test task: rates, sampled image, dev/ share, bottleneck (fos#55)
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
-tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download, kernel-line fogcontent* names unset (13), staged 401 re-fetch (14), 503 fail-closed (15), one hostinfo.php call per boot (16), post-download scripts over HTTPS from the staged folder only, never /images, with no share folder, a failed bind or a symlink (12), post-init scripts over HTTPS with the token gone first and a declare -x reaching the task (17) (fos#126, fogproject#2545; ADR-0020, ADR-0023)
+tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download, kernel-line fogcontent* names unset (13), staged 401 re-fetch (14), 503 fail-closed (15), one hostinfo.php call per boot (16), post-download scripts over HTTPS from the staged folder only, never /images, no bind, with no share folder, a share folder or a symlink, and the staged-folder guard (12), post-init scripts over HTTPS with the token gone first and a declare -x reaching the task, and no relative fog.postinit from a share without one (17) (fos#126, fogproject#2545; ADR-0020, ADR-0023)
 tests/checks/kernel-line.sh              # the kernel-line loop in funcs.sh and S40network: a failing word (a=x;b=1, i915.modeset=0) never ends a set -e shell, and the next word still sets (fos#254)
 tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
 tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule staged on the ESP then judged after the reboot, BitLocker/ESP/no-cod skips, dbx left to fog.fwdbx, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
@@ -525,9 +525,12 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `preparePostInitScripts()` removed the header and the `ct*` names. Do not
   move that source into a function: a `declare` in a script would turn local.
   `completeTasking()` sources `fog.postdownload` only from
-  `/tmp/fogscripts/postdownloadscripts/`, never from `/images`. The late share
-  mount and the bind over a real `/images/postdownloadscripts` folder are best
-  effort; a symlink there is never bound. The report token is fogproject#2549.
+  `/tmp/fogscripts/postdownloadscripts/`, never from `/images`, and fails the
+  task when that is not `$contentScriptsDir/`. The late share mount is best
+  effort. Do not bind anything over `/images/postdownloadscripts`: the share
+  can swap in a symlink between the check and the mount. A script uses
+  `${postdownpath}`; a hard-coded `/images/postdownloadscripts/` path reads the
+  unchecked share. The report token is fogproject#2549.
   `fetchHostInfo()` sends `report=1` on every call. `moveReportToken()` then
   moves the `fogreporttoken` statement to `/tmp/fogreport.vars`. It does this
   before any caller reads `hinfo.txt`. A failed move removes both files.

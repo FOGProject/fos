@@ -1749,7 +1749,7 @@ stageContentScripts() {
 # Every other boot mounts the share over NFS as before: a non-deploy task,
 # multicast, a USB boot, no usable content values, and a registration that
 # continues into a deploy (no task exists yet). Returns 0 when the share
-# mounted and holds .mntcheck.
+# mounted, holds .mntcheck, and holds a fog.postinit.
 #
 # Sets $postinitFrom to https, nfs (the share is mounted) or none.
 preparePostInitScripts() {
@@ -1778,6 +1778,10 @@ preparePostInitScripts() {
         postinitpath="/imagesinit/postinitscripts/"
     elif [[ -f /imagesinit/dev/postinitscripts/fog.postinit ]]; then
         postinitpath="/imagesinit/dev/postinitscripts/"
+    else
+        # No fog.postinit in either folder: nothing to source. Before, bin/fog
+        # sourced a relative fog.postinit with an empty $postinitpath.
+        return 1
     fi
     return 0
 }
@@ -3489,9 +3493,10 @@ completeTasking() {
             rm -f /tmp/fogreport.vars
             if [[ $contentDeploy == 1 ]]; then
                 # HTTPS deploy (fogproject#2545): only the copy that
-                # stageContentScripts checked, never a path under /images. A
-                # bind onto /images/postdownloadscripts follows a symlink there,
-                # and the share can move that symlink after the bind.
+                # stageContentScripts checked, never a path under /images. The
+                # share is not checked, and it can move a symlink there at any
+                # time. bin/fog.download holds the same /tmp/fogscripts
+                # literal (its stageContentScripts call): change both together.
                 postdownpath="/tmp/fogscripts/postdownloadscripts/"
                 [[ $postdownpath == "$contentScriptsDir/" ]] || handleError "The staged post-download scripts are not in $postdownpath (${FUNCNAME[0]})\n   Args Passed: $*"
                 [[ -f ${postdownpath}fog.postdownload ]] && . ${postdownpath}fog.postdownload

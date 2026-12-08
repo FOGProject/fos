@@ -239,9 +239,18 @@ and token.
   any disk write. `completeTasking()` sources `fog.postdownload` only from
   that folder, never from a path under `/images`. After the restore, the share
   is mounted read-only, best effort, for data such as `/images/drivers`. A
-  failed mount prints one line. The staged folder is bound over a real
-  `/images/postdownloadscripts` folder, best effort. A symlink there is never
-  bound, because a bind follows it.
+  failed mount prints one line. Nothing is bound over
+  `/images/postdownloadscripts`. The share can swap a folder there for a
+  symlink between a check and a mount, and a bind follows a symlink. A script
+  must name its own files through `${postdownpath}`. A hard-coded
+  `/images/postdownloadscripts/...` path reads the NFS share, if it is
+  mounted, and nothing checks that share.
+- `completeTasking()` fails the task when `${postdownpath}` is not
+  `$contentScriptsDir/`. `bin/fog.download` and `completeTasking()` both hold
+  the `/tmp/fogscripts` literal, so the guard catches a change to only one.
+- On the NFS post-init path, a share with `.mntcheck` and no `fog.postinit`
+  sources nothing. Before, `bin/fog` sourced a relative `fog.postinit` with an
+  empty `$postinitpath`, which searches `PATH`.
 - Behavior change: on an HTTPS deploy, a failed late share mount or a missing
   `.mntcheck` no longer fails the task. The image is already written and
   checked.

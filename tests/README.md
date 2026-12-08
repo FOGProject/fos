@@ -294,12 +294,15 @@ tests/checks/https-deploy.sh
                               # one hostinfo.php call per boot. Also the script
                               # trees over HTTPS (fogproject#2545). Case 12:
                               # fog.download sources fog.postdownload only from
-                              # the staged /tmp folder, never /images: with no
-                              # share folder on a read-only share, a failed
-                              # bind, a symlink, or an empty listing over an NFS
-                              # copy. Case 17: bin/fog stages fog.postinit with
-                              # the token gone first, and a declare -x in it
-                              # reaches the dispatched task. Each listing
+                              # the staged /tmp folder, never /images, and
+                              # binds nothing: with no share folder on a
+                              # read-only share, a share folder, a symlink, or
+                              # an empty listing over an NFS copy. A drifted
+                              # stage folder fails the task. Case 17: bin/fog
+                              # stages fog.postinit with the token gone first,
+                              # and a declare -x in it reaches the dispatched
+                              # task; a share with .mntcheck and no
+                              # fog.postinit sources nothing. Each listing
                               # failure (401, 404, 503, 413, hash, size, dir,
                               # path, caps) fails the task. NFS paths unchanged
 tests/checks/kernel-line.sh

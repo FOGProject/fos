@@ -1248,8 +1248,9 @@ printf 'echo "CHECKMOUNT" >> "$SANDBOX/events.log"\n' > "$SANDBOX/bin/fog.checkm
 # writes one event. An NFS mount copies $SANDBOX/share (the node's export) into
 # the target; $NFS_MOUNT_FAIL fails it, and with $NFS_RO_STRICT a ro mount
 # leaves the target read-only, as a read-only NFS mount is. A bind mount
-# resolves a symlink target as the kernel does and replaces what the target
-# shows with the source; a target that does not exist, or $BIND_FAIL, fails it.
+# writes a BIND event, so an exact sequence shows any bind; it resolves a
+# symlink target as the kernel does and replaces what the target shows with
+# the source.
 cat > "$SANDBOX/bin/mount" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$SANDBOX/mount.log"
@@ -1265,7 +1266,6 @@ done
 src="${args[0]}"; dst="${args[1]}"
 if [[ $o == bind ]]; then
     echo "BIND ${dst#"$SANDBOX"/}" >> "$SANDBOX/events.log"
-    [[ -n $BIND_FAIL ]] && { echo "mount: $dst: permission denied." >&2; exit 32; }
     real=$(readlink -f "$dst")
     [[ -d $real && -d $src ]] || { echo "mount: $dst: mount point does not exist." >&2; exit 32; }
     rm -rf "$real"
@@ -1341,12 +1341,12 @@ check "$RC" 0 'HTTPS deploy with a failed share mount: the task completes'
 has "$OUT" " * No NFS share for the post-download scripts' data: mount: mounting" 'HTTPS deploy with a failed share mount: the one line, with the reason'
 has "$EV" "$HTTPS_POST" 'HTTPS deploy with a failed share mount: the staged scripts run'
 # HTTPS, and the share has no .mntcheck: no test, the deploy completes, no
-# blame.php. Its real postdownloadscripts folder gets the best-effort bind.
+# blame.php. Nothing is bound over its real postdownloadscripts folder.
 mkdir -p "$SANDBOX/share/postdownloadscripts"
 dl_run "$SANDBOX/reply12.txt" ""
 rm -rf "$SANDBOX/share"
 check "$RC" 0 'HTTPS deploy with no .mntcheck on the share: the task completes'
-check "$EV" "$HTTPS_HEAD"$'\nBIND images/postdownloadscripts\n'"$HTTPS_POST" 'HTTPS deploy with no .mntcheck on the share: the staged folder is bound over the real folder, and the staged scripts run'
+check "$EV" "$HTTPS_EV" 'HTTPS deploy with no .mntcheck on the share: no bind, and the staged scripts run'
 hasnt "$(cat "$SANDBOX/argv.log" 2>/dev/null)" "blame.php" 'HTTPS deploy with no .mntcheck: no blame.php request'
 # HTTPS, and the read-only share has no postdownloadscripts folder: nothing is
 # made on the share, and the staged scripts still run (no EROFS failure after
@@ -1358,10 +1358,9 @@ rm -rf "$SANDBOX/share"
 check "$RC" 0 'HTTPS deploy, read-only share with no postdownloadscripts folder: the deploy completes'
 check "$EV" "$HTTPS_EV" 'HTTPS deploy, read-only share with no postdownloadscripts folder: no bind, and the staged scripts run'
 check "$([[ -e $SANDBOX/images/postdownloadscripts ]] && echo made || echo absent)" absent 'HTTPS deploy, read-only share with no postdownloadscripts folder: nothing is made on the share'
-# HTTPS, and the share holds its own fog.postdownload: in a folder whose bind
-# fails, behind a symlink (never bound), or in a folder with an empty listing.
-# FOS never sources a path under /images on an HTTPS deploy, so the NFS copy
-# never runs.
+# HTTPS, and the share holds its own fog.postdownload: in a folder, behind a
+# symlink, or with an empty listing. FOS binds nothing and never sources a
+# path under /images on an HTTPS deploy, so the NFS copy never runs.
 NFS_POST='echo "POSTDOWNLOAD from=nfs" >> "$SANDBOX/events.log"'
 nfs_share() { # <folder|symlink>
     rm -rf "$SANDBOX/share"
@@ -1374,24 +1373,32 @@ nfs_share() { # <folder|symlink>
         ln -s other "$SANDBOX/share/postdownloadscripts"
     fi
 }
-nfs_share folder
-dl_run "$SANDBOX/reply12.txt" "" BIND_FAIL=1
-check "$RC" 0 'HTTPS deploy with a failed bind: the deploy completes'
-has "$OUT" " * Could not bind the post-download scripts over $SANDBOX/images/postdownloadscripts: mount:" 'HTTPS deploy with a failed bind: one line, with the reason'
-check "$EV" "$HTTPS_HEAD"$'\nBIND images/postdownloadscripts\n'"$HTTPS_POST" 'HTTPS deploy with a failed bind: the staged scripts run, and the NFS fog.postdownload never runs'
-nfs_share symlink
-dl_run "$SANDBOX/reply12.txt" ""
-check "$RC" 0 'HTTPS deploy with a symlink on the share: the deploy completes'
-check "$EV" "$HTTPS_EV" 'HTTPS deploy with a symlink on the share: no bind, the staged scripts run, and the NFS fog.postdownload never runs'
+for shape in folder symlink; do
+    nfs_share "$shape"
+    dl_run "$SANDBOX/reply12.txt" ""
+    check "$RC" 0 "HTTPS deploy with a $shape on the share: the deploy completes"
+    check "$EV" "$HTTPS_EV" "HTTPS deploy with a $shape on the share: no bind, the staged scripts run, and the NFS fog.postdownload never runs"
+done
 mv "$NODE/store/postdownloadscripts" "$SANDBOX/store.pd"
 for shape in folder symlink; do
     nfs_share "$shape"
-    dl_run "$SANDBOX/reply12.txt" "" BIND_FAIL=1
+    dl_run "$SANDBOX/reply12.txt" ""
     check "$RC" 0 "HTTPS deploy with an empty listing and a $shape on the share: the deploy completes"
     hasnt "$EV" "POSTDOWNLOAD" "HTTPS deploy with an empty listing and a $shape on the share: no post-download script runs"
 done
 rm -rf "$SANDBOX/share"
 mv "$SANDBOX/store.pd" "$NODE/store/postdownloadscripts"
+# fog.download stages in a folder other than the one completeTasking() reads
+# (the two /tmp/fogscripts literals drifted apart): the guard fails the task,
+# so the staged scripts never silently go unrun.
+sed -e "s#stageContentScripts postdownload $SANDBOX/tmp/fogscripts\$#stageContentScripts postdownload $SANDBOX/tmp/fogscripts2#" \
+    "$DLS/fog.download" > "$DLS/fog.download.drift"
+check "$(grep -c "fogscripts2\$" "$DLS/fog.download.drift")" 1 'drift copy: the stage call names a different folder'
+dl_run "$SANDBOX/reply12.txt" "" DLRUN="$DLS/fog.download.drift"
+rm -rf "$SANDBOX/tmp/fogscripts2"
+check "$RC" 1 'HTTPS deploy, staged folder not the one completeTasking reads: the task fails'
+has "$OUT" "The staged post-download scripts are not in $SANDBOX/tmp/fogscripts/postdownloadscripts/" 'HTTPS deploy, staged folder not the one completeTasking reads: the guard line'
+hasnt "$EV" "POSTDOWNLOAD" 'HTTPS deploy, staged folder not the one completeTasking reads: no post-download script runs'
 # HTTPS, and a post-download script reads data outside its folder: the share
 # is still mounted for it (option (b) of fogproject#2545)
 mkdir -p "$SANDBOX/share/drivers"
@@ -1894,6 +1901,16 @@ check "$EV" "$NFS_PI"$'\nDISPATCH fog.download vars=[no]' 'post-init, a deploy w
 pi_run "$SANDBOX/reply12.txt" "type=up" NFS_MOUNT_FAIL=1
 check "$RC" 0 'post-init, capture with a failed mount: bin/fog goes on'
 has "$OUT" "Skipped" 'post-init, capture with a failed mount: Skipped'
+# The share has .mntcheck but no fog.postinit in either folder: nothing is
+# sourced. Before, bin/fog ran ". fog.postinit" with an empty $postinitpath,
+# which searches PATH; a fog.postinit planted on PATH shows that.
+rm -f "$SANDBOX/share/dev/postinitscripts/fog.postinit"
+printf '%s\n' 'echo "POSTINIT relative" >> "$SANDBOX/events.log"' > "$SANDBOX/bin/fog.postinit"
+pi_run "$SANDBOX/reply12.txt" "type=up"
+rm -f "$SANDBOX/bin/fog.postinit"
+check "$RC" 0 'post-init, capture, share with no fog.postinit: bin/fog goes on'
+check "$EV" "$(printf 'UMOUNT imagesinit\nNFSMOUNT -t nfs nolock,rsize=32768,wsize=32768,noatime imagesinit\nUMOUNT imagesinit\nDISPATCH fog.upload vars=[yes]')" 'post-init, capture, share with no fog.postinit: the share is unmounted, and no relative fog.postinit is sourced'
+hasnt "$OUT" "No such file" 'post-init, capture, share with no fog.postinit: no error line'
 rm -rf "$SANDBOX/share"
 rm -f "$SANDBOX/bin/fog.download" "$SANDBOX/bin/fog.upload" "$SANDBOX/bin/fog.wipe"
 

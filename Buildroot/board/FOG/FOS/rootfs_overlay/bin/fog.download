@@ -28,7 +28,8 @@ else
 fi || handleError "The variable contentDeploy did not keep the value fog.download assigned. Remove contentDeploy from the kernel arguments ($0)\n   Args Passed: $*"
 # HTTPS deploy: the post-download scripts come from the node over HTTPS too,
 # before any disk is written (fogproject#2545). /tmp/fogscripts is outside
-# /tmp/fogcontent.*, so contentCleanup keeps it.
+# /tmp/fogcontent.*, so contentCleanup keeps it. completeTasking() in funcs.sh
+# holds the same /tmp/fogscripts literal: change both together.
 if [[ $contentDeploy == 1 ]]; then
     stageContentScripts postdownload /tmp/fogscripts
 fi
@@ -311,13 +312,8 @@ if [[ $contentDeploy == 1 ]]; then
     if [[ $? -ne 0 ]]; then
         echo " * No NFS share for the post-download scripts' data: $(tr -d '\0' < /tmp/mount-output | tr '\n' ' ')"
     fi
-    # Best effort, for a script that names a helper by its full
-    # /images/postdownloadscripts path: the staged folder is bound over a real
-    # folder there. A symlink is not bound, because a bind follows it. Nothing
-    # is sourced through this path.
-    if [[ -d /images/postdownloadscripts && ! -L /images/postdownloadscripts ]]; then
-        mount -o bind "$contentScriptsDir" /images/postdownloadscripts >/tmp/mount-output 2>&1 \
-            || echo " * Could not bind the post-download scripts over /images/postdownloadscripts: $(tr -d '\0' < /tmp/mount-output | tr '\n' ' ')"
-    fi
+    # Nothing is bound over /images/postdownloadscripts: the share can turn
+    # that folder into a symlink between a check and a mount, and a bind
+    # follows a symlink. A script names its own files through ${postdownpath}.
 fi
 completeTasking
