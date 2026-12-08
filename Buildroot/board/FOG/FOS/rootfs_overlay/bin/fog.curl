@@ -51,6 +51,18 @@ if [[ $1 == --node-pin ]]; then
     exit $rc
 fi
 
+#   fog.curl --strict <curl arguments...>
+#
+# The call fetchFosScripts() makes for the scripts FOS runs as root. It uses
+# the pinned mode or the verified mode and nothing else. Where the chain does
+# not verify and no fogpin= is set, it prints one line and exits 2 with no
+# request. It never uses -k without a pin.
+strict=0
+if [[ $1 == --strict ]]; then
+    strict=1
+    shift
+fi
+
 # The kernel command-line parser in funcs.sh and S40network splits on "=", so
 # it drops the base64 padding. A SHA-256 is 32 bytes, which is always 43
 # base64 characters and one "=". Strip what is left of the padding and put it
@@ -78,10 +90,18 @@ if [[ -z $mode && -n $web ]]; then
         # next call probes again.
         60|77)
             mode=insecure
-            echo " * WARNING: cannot verify the TLS certificate of ${web}. Continuing without verification, as FOS always has. A FOG server that sends fogpin= removes this warning." >&2
+            # A strict call records nothing and warns of nothing here: the
+            # next call that may use -k probes again and warns then.
+            if [[ $strict -eq 0 ]]; then
+                echo " * WARNING: cannot verify the TLS certificate of ${web}. Continuing without verification, as FOS always has. A FOG server that sends fogpin= removes this warning." >&2
+            fi
             ;;
     esac
-    [[ -n $mode ]] && echo "$mode" > "$statefile"
+    [[ -n $mode && $strict -eq 0 ]] && echo "$mode" > "$statefile"
+fi
+if [[ $strict -eq 1 && $mode == insecure ]]; then
+    echo " * Cannot verify the TLS certificate of ${web}, and the kernel command line has no fogpin=. Refusing to fetch the scripts FOS runs as root. Make the FOG server send fogpin=, or give it a certificate the init trusts." >&2
+    exit 2
 fi
 [[ $mode == insecure ]] && exec curl -k "$@"
 exec curl "$@"
