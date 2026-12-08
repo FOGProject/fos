@@ -8,6 +8,10 @@ if [[ $boottype == usb && ! -z $web ]]; then
     fetchHostInfo
     mac="$hostInfoMac"
     [[ -f /tmp/hinfo.txt ]] && . /tmp/hinfo.txt
+    # The reply carries the four fogcontent* names empty, because this request
+    # does not ask for them. Unset them again, as funcs.sh does after the
+    # kernel line.
+    clearCmdlineContentNames
 fi
 dots "Running post init scripts"
 [[ ! -d /imagesinit ]] && mkdir /imagesinit >/dev/null 2>&1

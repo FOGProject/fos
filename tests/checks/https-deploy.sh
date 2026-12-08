@@ -20,7 +20,13 @@
 #     task with a line that names the node. Only the server sending the four
 #     empty, or a metadata file over 16 MiB, moves the deploy to NFS;
 #   * a failed stream erases its target (wipefs -a) before the task fails;
-#   * the token is in no argument list, no output and no file after the deploy.
+#   * the token is in no argument list, no output and no file after the deploy;
+#   * funcs.sh unsets the four fogcontent* names the kernel line exports, and a
+#     readonly one never ends the shell;
+#   * a first 401 on a staged file shares the one re-fetch with the manifest;
+#   * a 503 fails the task everywhere, with no NFS read;
+#   * one hostinfo.php call per boot, plus the one re-fetch: every call ends the
+#     task's content token on the server.
 #
 # Mechanism mirrors tests/checks/debug-ssh-keys.sh: a sandbox copy of funcs.sh
 # with /proc/cmdline and /tmp/ rewritten, so the real kernel argument import and
@@ -109,15 +115,19 @@ echo "$url" >> "$SANDBOX/requests.log"
 tok=$(sed -n 's/^Authorization: Bearer //p' "$hdr" 2>/dev/null)
 code=200
 src=""
+query="${url#*\?}"
+op="${query#op=}"; op="${op%%&*}"
+path="${query##*&path=}"
+path=$(printf '%b' "${path//%/\\x}")
 if [[ -n $NODE_FORCE_CODE ]]; then
     code="$NODE_FORCE_CODE"
+elif [[ -n $NODE_FORCE_PATH && $op == file && $path == "$NODE_FORCE_PATH" && ! -e $SANDBOX/forced.mark ]]; then
+    # $NODE_FORCE_PATH_CODE once, for the first request of that path only.
+    : > "$SANDBOX/forced.mark"
+    code="$NODE_FORCE_PATH_CODE"
 elif [[ " $NODE_TOKENS " != *" $tok "* ]]; then
     code=401
 else
-    query="${url#*\?}"
-    op="${query#op=}"; op="${op%%&*}"
-    path="${query##*&path=}"
-    path=$(printf '%b' "${path//%/\\x}")
     case $op in
         manifest) src="$NODE/manifest.json" ;;
         file) src="$NODE/files/$path" ;;
@@ -140,7 +150,14 @@ if [[ $code == 200 ]]; then
         cat "$src"
     fi
 elif [[ -n $out ]]; then
-    : > "$out"
+    # An error body of $NODE_ERROR_BODY_BYTES (default empty). Larger than
+    # --max-filesize: curl writes the cap, still reports the code, and exits 63.
+    if [[ -n $max && $max -gt 0 && ${NODE_ERROR_BODY_BYTES:-0} -gt $max ]]; then
+        head -c "$max" /dev/zero > "$out"
+        [[ -n $wfmt ]] && printf '%s' "$code"
+        exit 63
+    fi
+    head -c "${NODE_ERROR_BODY_BYTES:-0}" /dev/zero > "$out"
 fi
 [[ -n $wfmt ]] && printf '%s' "$code"
 [[ $fail -eq 1 && $code -ge 400 ]] && exit 22
@@ -219,7 +236,7 @@ BASECMD='loglevel=3 web=https://fog.example/fog/ mac=02:00:00:00:0e:11 img=win i
 case_run() {
     rm -rf "$SANDBOX/tmp"
     mkdir -p "$SANDBOX/tmp"
-    rm -f "$SANDBOX/argv.log" "$SANDBOX/requests.log" "$SANDBOX/fetch.calls" "$SANDBOX/restored" "$SANDBOX/wrote.log" "$SANDBOX/wipefs.log"
+    rm -f "$SANDBOX/argv.log" "$SANDBOX/requests.log" "$SANDBOX/fetch.calls" "$SANDBOX/restored" "$SANDBOX/wrote.log" "$SANDBOX/wipefs.log" "$SANDBOX/forced.mark"
     printf '%s\n' "$1" > "$SANDBOX/cmdline"
     local script
     script="$(cat)"
@@ -230,7 +247,7 @@ reqcount() {
     [[ -f $SANDBOX/requests.log ]] || { echo 0; return; }
     grep -c "$1" "$SANDBOX/requests.log" || true
 }
-fetchcount() { wc -l < "$SANDBOX/fetch.calls" 2>/dev/null || echo 0; }
+fetchcount() { { wc -l < "$SANDBOX/fetch.calls"; } 2>/dev/null || echo 0; }
 
 buildNode
 mkreply "$SANDBOX/reply.txt"
@@ -1219,6 +1236,314 @@ has "$OUT" "the variable contentDeploy" 'a nameref contentDeploy: the line names
 hasnt "$EV" "RESTORE" 'a nameref contentDeploy: no restore'
 hasnt "$EV" "MOUNT" 'a nameref contentDeploy: no mount'
 has "$EV" "EXIT victim=[keep]" 'a nameref contentDeploy: the variable it points at keeps its value'
+
+# ---- 13. kernel-line names are unset -----------------------------------------
+# funcs.sh unsets the four fogcontent* names that the kernel-line loop exports,
+# so no child of a shell that sources it sees one. A readonly name stays set and
+# is never read (section 5), and the unset never ends the shell.
+# kl_run <kernel command line> <shell setup> [commands after the source] -> OUT, RC
+kl_run() {
+    printf '%s\n' "$1" > "$SANDBOX/cmdline"
+    OUT=$(cd "$SANDBOX" && bash -c "$2"'
+. "$SANDBOX/funcs.sh" >/dev/null 2>&1
+'"${3-}"'
+echo "past=yes"
+for n in fogcontenturl fogcontentpin fogcontenttoken fogcontentmanifest; do
+    echo "declare_$n=[$(declare -p "$n" 2>/dev/null)]"
+done
+echo "env=[$(env | grep -c "^fogcontent")]"
+echo "child=[$(bash -c "env" | grep -c "^fogcontent")]"
+echo "victim=[${victim-unset}]"
+' 2>&1)
+    RC=$?
+}
+for n in fogcontenturl fogcontentpin fogcontenttoken fogcontentmanifest; do
+    kl_run "$BASECMD $n=x" ''
+    has "$OUT" "declare_$n=[]" "kernel line $n=x: the name is unset after funcs.sh"
+    has "$OUT" "env=[0]" "kernel line $n=x: env shows no fogcontent* name"
+    has "$OUT" "child=[0]" "kernel line $n=x: a child process sees no fogcontent* name"
+done
+# a nameref loses only its name; the variable it points at keeps its value
+kl_run "$BASECMD victim=keep a;declare\${IFS}-n\${IFS}fogcontenturl=victim;b=1" ''
+has "$OUT" "declare_fogcontenturl=[]" 'a kernel-line nameref fogcontenturl is unset'
+has "$OUT" "victim=[keep]" 'a kernel-line nameref fogcontenturl: the variable it points at keeps its value'
+# A readonly nameref cannot lose its name. unset -v would then unset the
+# variable it points at, so that step is skipped.
+kl_run "$BASECMD victim=keep a;declare\${IFS}-rn\${IFS}fogcontenturl=victim" ''
+check "$RC" 0 'a kernel-line readonly nameref fogcontenturl: sourcing funcs.sh does not end the shell'
+has "$OUT" "victim=[keep]" 'a kernel-line readonly nameref fogcontenturl: the variable it points at keeps its value'
+case_run "$BASECMD victim=keep a;declare\${IFS}-rn\${IFS}fogcontenturl=victim" <<'EOF'
+install_reply "$SANDBOX/reply.txt"
+osClass=win7; mc=""
+stageContentImage
+echo "on=$(contentOn && echo yes || echo no) url_is_reply=$([[ $ctUrl == "$T_URL" ]] && echo yes || echo no) victim=[${victim-unset}]"
+EOF
+has "$OUT" "on=yes url_is_reply=yes victim=[keep]" 'a kernel-line readonly nameref fogcontenturl: HTTPS with the reply values, and the variable it points at keeps its value'
+# contentCleanup() unsets the ct* names the same way: per name, probed in a
+# subshell, and no -v on a readonly nameref.
+kl_run "$BASECMD a;readonly\${IFS}ctToken=x" 'set -e;' 'contentCleanup >/dev/null 2>&1'
+check "$RC" 0 'contentCleanup with a readonly ctToken under set -e does not end the shell'
+has "$OUT" "past=yes" 'contentCleanup with a readonly ctToken under set -e: the shell goes on'
+kl_run "$BASECMD a;readonly\${IFS}POSIXLY_CORRECT=1 a;readonly\${IFS}ctToken=x" '' 'contentCleanup >/dev/null 2>&1'
+check "$RC" 0 'contentCleanup with a readonly ctToken in POSIX mode does not end the shell'
+has "$OUT" "past=yes" 'contentCleanup with a readonly ctToken in POSIX mode: the shell goes on'
+kl_run "$BASECMD victim=keep a;declare\${IFS}-rn\${IFS}ctToken=victim" '' 'contentCleanup >/dev/null 2>&1'
+has "$OUT" "victim=[keep]" 'contentCleanup with a readonly nameref ctToken: the variable it points at keeps its value'
+# A readonly name cannot be unset. Under set -e, or in POSIX mode (a readonly
+# POSIXLY_CORRECT), a failed unset would end the shell: the shell goes on, and
+# the readonly name stays set.
+kl_run "$BASECMD a;readonly\${IFS}fogcontenttoken=x" 'set -e;'
+check "$RC" 0 'a readonly fogcontenttoken under set -e: sourcing funcs.sh does not end the shell'
+has "$OUT" "past=yes" 'a readonly fogcontenttoken under set -e: the shell goes on past the call'
+has "$OUT" 'declare_fogcontenttoken=[declare -r fogcontenttoken="x"]' 'a readonly fogcontenttoken under set -e stays set'
+has "$OUT" "declare_fogcontenturl=[]" 'a readonly fogcontenttoken under set -e: the other names are still unset'
+kl_run "$BASECMD a;readonly\${IFS}POSIXLY_CORRECT=1 a;readonly\${IFS}fogcontenttoken=x" ''
+check "$RC" 0 'a readonly fogcontenttoken in POSIX mode: sourcing funcs.sh does not end the shell'
+has "$OUT" "past=yes" 'a readonly fogcontenttoken in POSIX mode: the shell goes on past the call'
+has "$OUT" 'declare_fogcontenttoken=[declare -r fogcontenttoken="x"]' 'a readonly fogcontenttoken in POSIX mode stays set'
+# a kernel-line token and a good reply: the deploy uses the reply's token over
+# HTTPS, and a post-download script sees no fogcontent* name in env or set
+mkreply "$SANDBOX/reply13.txt"
+export NODE_TOKENS="$TOKEN"
+case_run "$BASECMD fogcontenttoken=deadbeef" <<'EOF'
+install_reply "$SANDBOX/reply13.txt"
+osClass=win7; mc=""
+stageContentImage
+echo "on=$(contentOn && echo yes || echo no) token_is_reply=$([[ $ctToken == "$TOKEN_UNDER_TEST" ]] && echo yes || echo no)"
+contentCleanup
+. "$SANDBOX/postdownload.sh"
+echo "POST set=[$(set | grep -c '^fogcontent')]"
+EOF
+has "$OUT" "on=yes token_is_reply=yes" 'kernel-line fogcontenttoken and a good reply: HTTPS with the reply token'
+check "$(reqcount 'op=manifest')" 1 'kernel-line fogcontenttoken and a good reply: the node is asked for the manifest'
+has "$OUT" "POST env=[0]" 'kernel-line fogcontenttoken: a post-download script sees no fogcontent* name in env'
+has "$OUT" "POST set=[0]" 'kernel-line fogcontenttoken: a post-download script sees no fogcontent* name in set'
+
+# ---- 14. 401 on a staged file ------------------------------------------------
+# A first 401 on a staged metadata file shares the one re-fetch with the
+# manifest. The same digest: that file is fetched once more. A new digest:
+# everything is staged again from the new manifest. The re-fetch is spent after
+# that, so a second 401 fails the task.
+mkreply "$SANDBOX/reply14.txt"
+mkreply "$SANDBOX/reply14b.txt" "$URL" "$PIN" "$TOKEN2" "$MSHA"
+export NODE_TOKENS="$TOKEN"
+F401='export NODE_FORCE_PATH=d1.partitions NODE_FORCE_PATH_CODE=401'
+STAGE14='
+install_reply "$SANDBOX/reply14.txt"
+osClass=win7; mc=""
+stageContentImage
+echo "rc=$?"
+echo "imagePath=[$imagePath]"
+echo "on=$(contentOn && echo yes || echo no)"
+'
+export FAKE_REFETCH="$SANDBOX/reply14.txt"
+for body in 0 1000; do
+    label="a 401 on d1.partitions"
+    [[ $body -gt 0 ]] && label="$label with a body larger than its manifest size (curl exit 63)"
+    case_run "$BASECMD" <<<"$F401 NODE_ERROR_BODY_BYTES=$body$STAGE14"
+    check "$RC" 0 "$label: the stage completes"
+    check "$(fetchcount)" 1 "$label: exactly one hostinfo.php re-fetch"
+    check "$(cat "$SANDBOX/fetch.calls")" 'strict &taskinfo=1&content=1' "$label: the re-fetch keeps the node (taskinfo=1) and asks for content=1"
+    check "$(reqcount 'path=d1\.partitions')" 2 "$label: two requests for that file"
+    check "$(reqcount 'op=manifest')" 1 "$label: the manifest is not fetched again"
+    has "$OUT" "on=yes" "$label: HTTPS continues"
+    has "$OUT" "imagePath=[$MIR]" "$label: the deploy points at the mirror"
+    check "$(cat "$MIR/d1.partitions")" 'partitions text' "$label: the retried file is in the mirror"
+done
+# a second 401 on the same file after the re-fetch: the task fails, no more re-fetch
+export FAKE_REFETCH="$SANDBOX/reply14b.txt"
+case_run "$BASECMD" <<<"$F401$STAGE14"
+check "$RC" 99 'a second 401 on a staged file fails the task'
+has "$OUT" "could not fetch d1.partitions (curl exit 0, HTTP 401)" 'a second 401 on a staged file says so'
+check "$(fetchcount)" 1 'a second 401 on a staged file: no further re-fetch'
+check "$(reqcount 'path=d1\.partitions')" 2 'a second 401 on a staged file: one retry'
+hasnt "$OUT" "over NFS:" 'a second 401 on a staged file does not move to NFS'
+# a 401 on a staged file after the manifest's 401 spent the re-fetch
+export NODE_TOKENS="$TOKEN2"
+case_run "$BASECMD" <<<"$F401$STAGE14"
+check "$RC" 99 'a staged 401 after the manifest re-fetch fails the task'
+has "$OUT" "could not fetch d1.partitions (curl exit 0, HTTP 401)" 'a staged 401 after the manifest re-fetch says so'
+check "$(fetchcount)" 1 'a staged 401 after the manifest re-fetch: no further hostinfo.php call'
+check "$(reqcount 'op=manifest')" 2 'a staged 401 after the manifest re-fetch: the manifest was fetched twice'
+check "$(reqcount 'path=d1\.partitions')" 1 'a staged 401 after the manifest re-fetch: no retry'
+export NODE_TOKENS="$TOKEN"
+# the re-fetch names a new digest (the image was recaptured during the deploy):
+# the node's manifest moves on when the server is asked again
+jq '.generation = 2' "$SANDBOX/manifest.good" > "$SANDBOX/manifest.recaptured"
+mkreply "$SANDBOX/reply14r.txt" "$URL" "$PIN" "$TOKEN" "$(sha256sum "$SANDBOX/manifest.recaptured" | cut -d' ' -f1)"
+case_run "$BASECMD" <<<"$F401"$'\n''fetchHostInfo() {
+    echo "$*" >> "$SANDBOX/fetch.calls"
+    cp "$SANDBOX/manifest.recaptured" "$NODE/manifest.json"
+    cp "$SANDBOX/reply14r.txt" "$SANDBOX/tmp/hinfo.txt"
+}'"$STAGE14"
+cp "$SANDBOX/manifest.good" "$NODE/manifest.json"
+check "$RC" 0 'a re-fetch with a new digest: the stage completes'
+check "$(fetchcount)" 1 'a re-fetch with a new digest: exactly one hostinfo.php re-fetch'
+check "$(reqcount 'op=manifest')" 2 'a re-fetch with a new digest: the manifest is fetched again'
+for f in 'd1$' 'd1\.mbr' 'd1\.note%201\.txt' 'd1\.partitions'; do
+    check "$(reqcount "path=$f")" 2 "a re-fetch with a new digest: $f is staged again"
+done
+has "$OUT" "on=yes" 'a re-fetch with a new digest: HTTPS continues'
+has "$OUT" "imagePath=[$MIR]" 'a re-fetch with a new digest: the deploy points at the mirror'
+# The re-stage decides contentWide again. An xp image named d1: the first
+# manifest lists d1 (the single-file layout), so every d1* name is a stream
+# placeholder and x.cfg takes the 401. The new manifest does not list d1, so
+# d1.mbr is metadata again and is fetched.
+printf 'cfg\n' > "$NODE/files/x.cfg"
+buildManifest
+cp "$NODE/manifest.json" "$SANDBOX/manifest.wide"
+mkreply "$SANDBOX/reply14w.txt"
+jq 'del(.files[] | select(.path == "d1"))' "$SANDBOX/manifest.wide" > "$SANDBOX/manifest.narrow"
+mkreply "$SANDBOX/reply14n.txt" "$URL" "$PIN" "$TOKEN" "$(sha256sum "$SANDBOX/manifest.narrow" | cut -d' ' -f1)"
+case_run "$BASECMD img=d1" <<'EOF'
+export NODE_FORCE_PATH=x.cfg NODE_FORCE_PATH_CODE=401
+fetchHostInfo() {
+    echo "$*" >> "$SANDBOX/fetch.calls"
+    cp "$SANDBOX/manifest.narrow" "$NODE/manifest.json"
+    cp "$SANDBOX/reply14n.txt" "$SANDBOX/tmp/hinfo.txt"
+}
+install_reply "$SANDBOX/reply14w.txt"
+osClass=xp; mc=""
+stageContentImage
+echo "rc=$? wide=$contentWide"
+EOF
+rm -f "$NODE/files/x.cfg"
+buildManifest
+cp "$NODE/manifest.json" "$SANDBOX/manifest.good"
+check "$RC" 0 'a re-stage whose new manifest drops $img: the stage completes'
+has "$OUT" "rc=0 wide=0" 'a re-stage whose new manifest drops $img: contentWide is decided again'
+check "$(reqcount 'path=d1\.mbr')" 1 'a re-stage whose new manifest drops $img: d1.mbr is fetched as metadata'
+check "$(cat "$MIR/d1.mbr" 2>/dev/null)" 'mbr bytes' 'a re-stage whose new manifest drops $img: d1.mbr in the mirror is the real file, not a placeholder'
+unset FAKE_REFETCH
+# The re-fetch offers nothing (four empty values): NFS, through bin/fog.download.
+# The section 12 copy of fog.download sources a funcs.sh that runs its own
+# hostinfo.php calls, so that copy gets a fetchHostInfo double: it counts the
+# calls and installs $SANDBOX/replies/<n> as the reply to call n (none: it
+# fails). putDataBack() now records imagePath.
+cat > "$SANDBOX/fetchdouble.sh" <<'EOF'
+fetchHostInfo() {
+    echo "$*" >> "$SANDBOX/fetch.calls"
+    [[ -f $SANDBOX/replies/$(wc -l < "$SANDBOX/fetch.calls") ]] || return 1
+    cp "$SANDBOX/replies/$(wc -l < "$SANDBOX/fetch.calls")" "$SANDBOX/tmp/hinfo.txt"
+}
+EOF
+printf '. "$SANDBOX/fetchdouble.sh"\n' >> "$DLS/funcs.sh"
+cat > "$SANDBOX/stubs.sh" <<'EOF'
+findHDDInfo() { hd=/dev/fogtest; disks="$hd"; }
+diskHealthCheck() { :; }
+verifySelectedDisk() { :; }
+preparePartitions() { :; }
+putDataBack() { echo "RESTORE $(contentOn && echo yes || echo no) imagePath=[$imagePath]" >> "$SANDBOX/events.log"; }
+EOF
+# boot_reset <reply file>...: the replies to the hostinfo.php calls, in order
+boot_reset() {
+    local n=0 f
+    rm -rf "$SANDBOX/replies" "$SANDBOX/images/.mntcheck" "$SANDBOX/images/postdownloadscripts" "$SANDBOX/events.log"
+    mkdir -p "$SANDBOX/replies"
+    for f in "$@"; do
+        n=$((n + 1))
+        cp "$f" "$SANDBOX/replies/$n"
+    done
+}
+boot_reset "$SANDBOX/empty12.txt"
+case_run "$DLCMD" <<EOF
+$F401
+install_reply "$SANDBOX/reply12.txt"
+bash "$DLS/fog.download"
+EOF
+EV=$(cat "$SANDBOX/events.log" 2>/dev/null)
+check "$RC" 0 'a re-fetch with four empty values during staging: the task does not fail'
+has "$OUT" "Reading the image over NFS: the server now offers no HTTPS content" 'a re-fetch with four empty values during staging: one NFS line'
+check "$(fetchcount)" 1 'a re-fetch with four empty values during staging: one re-fetch'
+has "$EV" "RESTORE no imagePath=[$IMG12]" 'a re-fetch with four empty values during staging: putDataBack reads /images/<img>'
+
+# ---- 15. a 503 fails closed everywhere ---------------------------------------
+# These pin today's behavior (fos#252 C10): they pass before this change too.
+case_run "$BASECMD" <<<"export NODE_FORCE_PATH=d1.partitions NODE_FORCE_PATH_CODE=503$STAGE"
+check "$RC" 99 'a 503 on a staged file fails the task'
+has "$OUT" "could not fetch d1.partitions (curl exit 0, HTTP 503)" 'a 503 on a staged file: the contentFail line'
+check "$(fetchcount)" 0 'a 503 on a staged file: no re-fetch'
+hasnt "$OUT" "over NFS:" 'a 503 on a staged file does not move to NFS'
+hasnt "$OUT" "rc=0" 'a 503 on a staged file: the stage does not return'
+case_run "$BASECMD" <<<"export NODE_FORCE_PATH=d1p2.img.000 NODE_FORCE_PATH_CODE=503$WRITE"
+check "$RC" 99 'a 503 on a partition stream fails the task'
+check "$([[ $OUT == *"The image transfer over HTTPS from storage node 10.0.0.5 failed (exit 1)"* || $OUT == *"Image failed to restore over HTTPS from storage node 10.0.0.5"* ]] && echo yes || echo no)" yes 'a 503 on a partition stream: the contentWipeFail line'
+check "$(cat "$SANDBOX/wipefs.log" 2>/dev/null)" '-a /dev/fogtest2' 'a 503 on a partition stream runs wipefs -a on the target'
+hasnt "$OUT" "over NFS:" 'a 503 on a partition stream does not move to NFS'
+hasnt "$(cat "$SANDBOX/restored" 2>/dev/null)" "nfs bytes" 'a 503 on a partition stream reads nothing over NFS'
+
+# ---- 16. one hostinfo.php call per boot ----------------------------------------
+# ContentToken::forTask() (fogproject) ends the task's content token on every
+# hostinfo.php call, with or without content=1. So a second call in one boot
+# kills the deploy's token. The re-fetch after a first 401 is the one extra call.
+#
+# The source rule: every non-comment line under rootfs_overlay that names
+# fetchHostInfo, continueIntoTask or service/hostinfo.php, with the file and
+# the function it is in ("-" at top level). The definition lines do not count.
+# callSites <overlay root> <name>
+callSites() {
+    local f
+    grep -rlI -F -e "$2" "$1" | LC_ALL=C sort | while IFS= read -r f; do
+        awk -v n="$2" -v f="${f#"$1"/}" '
+            BEGIN { gsub(/[.]/, "[.]", n) }
+            /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { fn = $1; sub(/\(\).*/, "", fn) }
+            /^[[:space:]]*#/ { next }
+            $0 ~ ("^" n "\\(\\) *\\{") { next }
+            $0 ~ ("(^|[^A-Za-z0-9_])" n "([^A-Za-z0-9_]|$)") { print f " " (fn == "" ? "-" : fn) }
+            /^}/ { fn = "" }
+        ' "$f"
+    done | LC_ALL=C sort
+}
+SRC_MSG="every hostinfo.php call ends the task's content token (ContentToken::forTask()), so a new call kills the deploy's token"
+check "$(callSites "$OVERLAY" service/hostinfo.php)" 'usr/share/fog/lib/funcs.sh fetchHostInfo' "service/hostinfo.php is requested from one line, in fetchHostInfo(): $SRC_MSG"
+check "$(callSites "$OVERLAY" fetchHostInfo)" "$(printf '%s\n' 'bin/fog -' 'usr/share/fog/lib/funcs.sh contentRefetch' 'usr/share/fog/lib/funcs.sh continueIntoTask' 'usr/share/fog/lib/funcs.sh loadTaskInfo')" "fetchHostInfo is called from bin/fog, loadTaskInfo, continueIntoTask and contentRefetch only: $SRC_MSG"
+check "$(callSites "$OVERLAY" continueIntoTask)" "$(printf '%s\n' 'bin/fog.auto.reg -' 'bin/fog.man.reg -')" "continueIntoTask is called from bin/fog.man.reg and bin/fog.auto.reg only: $SRC_MSG"
+# The boots, with the real loadTaskInfo(), continueIntoTask(), contentRefetch()
+# and the section 12 copy of fog.download. fetchHostInfo, fog.curl, fog.mount
+# and fog.checkmount are doubles. continueIntoTask runs fog.download from PATH.
+printf '#!/bin/bash\nexec bash "$SANDBOX/dl/fog.download"\n' > "$SANDBOX/bin/fog.download"
+chmod +x "$SANDBOX/bin/fog.download"
+mkreply "$SANDBOX/reply16.txt"
+mkreply "$SANDBOX/reply16b.txt" "$URL" "$PIN" "$TOKEN2" "$MSHA"
+{ cat "$SANDBOX/reply16.txt"; printf "[[ -z \$samebootok ]] && export samebootok='1'\n"; } > "$SANDBOX/reg16.txt"
+TASKBOOT='
+. "$SANDBOX/fetchdouble.sh"
+loadTaskInfo
+bash "$SANDBOX/dl/fog.download"
+'
+MANREG='
+. "$SANDBOX/fetchdouble.sh"
+realdoimage=$(echo -n 1 | base64)
+[[ $realdoimage == "$(echo -n 1 | base64)" ]] && continueIntoTask
+'
+AUTOREG='
+. "$SANDBOX/fetchdouble.sh"
+continueIntoTask
+'
+# boot_case <label> <kernel line> <script> <expected calls> <reply file>...
+boot_case() {
+    local label="$1" cmd="$2" script="$3" want="$4"
+    shift 4
+    boot_reset "$@"
+    case_run "$cmd" <<<"$script"
+    EV=$(cat "$SANDBOX/events.log" 2>/dev/null)
+    check "$(fetchcount)" "$want" "$label: $want hostinfo.php call(s)"
+    has "$EV" "RESTORE yes" "$label: the deploy runs over HTTPS"
+    has "$EV" "POSTDOWNLOAD" "$label: the deploy completes"
+}
+export NODE_TOKENS="$TOKEN"
+boot_case 'a task boot (taskinfo=1)' "$DLCMD taskinfo=1" "$TASKBOOT" 1 "$SANDBOX/reply16.txt"
+check "$(cat "$SANDBOX/fetch.calls")" 'strict &taskinfo=1&content=1' 'a task boot: the call is loadTaskInfo with content=1'
+boot_case 'a registration into its deploy (fog.man.reg)' "$DLCMD" "$MANREG" 1 "$SANDBOX/reg16.txt"
+check "$(cat "$SANDBOX/fetch.calls")" 'strict &content=1' 'a registration (fog.man.reg): the call is continueIntoTask with content=1'
+boot_case 'a registration into its deploy (fog.auto.reg)' "$DLCMD" "$AUTOREG" 1 "$SANDBOX/reg16.txt"
+# a first 401 on the manifest: the node takes only the new token
+export NODE_TOKENS="$TOKEN2"
+boot_case 'a task boot with a first 401 on the manifest' "$DLCMD taskinfo=1" "$TASKBOOT" 2 "$SANDBOX/reply16.txt" "$SANDBOX/reply16b.txt"
+boot_case 'a registration (fog.man.reg) with a first 401 on the manifest' "$DLCMD" "$MANREG" 2 "$SANDBOX/reg16.txt" "$SANDBOX/reply16b.txt"
+boot_case 'a registration (fog.auto.reg) with a first 401 on the manifest' "$DLCMD" "$AUTOREG" 2 "$SANDBOX/reg16.txt" "$SANDBOX/reply16b.txt"
+export NODE_TOKENS="$TOKEN"
+rm -f "$SANDBOX/bin/fog.download"
 
 if [[ $fails -gt 0 ]]; then
     echo "FAILED: $fails"

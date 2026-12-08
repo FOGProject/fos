@@ -220,7 +220,7 @@ tests/checks/tmp-size.sh                 # /tmp is real tmpfs, sized from ramdis
 tests/checks/perftest.sh                 # Performance Test task: rates, sampled image, dev/ share, bottleneck (fos#55)
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
-tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download (fos#126; ADR-0020, ADR-0023)
+tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download, kernel-line fogcontent* names unset (13), staged 401 re-fetch (14), 503 fail-closed (15), one hostinfo.php call per boot (16) (fos#126; ADR-0020, ADR-0023)
 tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
 tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule staged on the ESP then judged after the reboot, BitLocker/ESP/no-cod skips, dbx left to fog.fwdbx, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
 tests/checks/firmware-dbx.sh             # fog.fwdbx: refused on BitLocker, on a revoked FOG shim or ESP *.efi (hash or X.509, real openssl), on an unchecked entry type; no --force (ADR-0025, fos#248)
@@ -498,7 +498,14 @@ and add a new ADR for any similarly hard-to-reverse decision:
   each name a plain global. HTTPS fails closed: only the server sending the four
   empty moves a deploy to NFS; any node failure fails the task with a line that
   names the node. After the one re-fetch, too, only all four empty means NFS;
-  anything else fails the task. A failed HTTPS stream or restore runs
+  anything else fails the task. The one re-fetch covers a first 401 on the
+  manifest or on a staged file (curl exit 0 or 63). After a staged 401, a new
+  digest stages everything again. Right after `hinfo.continue`, `funcs.sh`
+  unsets the four kernel-line `fogcontent*` names (`clearCmdlineContentNames()`).
+  Each unset is probed in a subshell first. A readonly name stays set and is
+  never read. FOS makes one `hostinfo.php` call per boot, plus that re-fetch.
+  Every call ends the task's token on the server, so do not add a caller. A
+  failed HTTPS stream or restore runs
   `wipefs -a` on its target before `handleError`; NFS is unchanged. Do not read
   `BASH_REMATCH` on this path: the kernel line can make it readonly. Right
   after the kernel line, `funcs.sh` removes every function named for a
