@@ -100,7 +100,7 @@ res=""
 sent=0
 while [[ -z $res ]]; do
     dots "Attempting to send inventory"
-    callServer "${web}service/inventory.php" "$poststring"
+    callServer "${web}service/inventory.php" "$poststring$(reportTokenField)"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
         echo "Failed"

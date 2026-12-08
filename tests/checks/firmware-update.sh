@@ -751,9 +751,15 @@ others_installed() {
 reset
 host_windows
 setcod
+# Each boot has its own report token (fogproject#2549): hostinfo.php mints a
+# new one at the second boot, and the first one stops working.
+TOKEN1=$(printf 'a1%.0s' {1..32})
+TOKEN2=$(printf 'b2%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$TOKEN1" > "$SANDBOX/tmp/fogreport.vars"
 run_fwu
 why=""
-[[ $(capsule_installs) -eq 1 ]] || why="the capsule was installed $(capsule_installs) times"
+[[ $(cat "$SANDBOX/tmp/fog.firmware.post" 2>/dev/null) == *"&fogreporttoken=$TOKEN1" ]] || why="the first pass did not post the first boot's report token"
+[[ $(capsule_installs) -eq 1 ]] || why="${why:+$why; }the capsule was installed $(capsule_installs) times"
 grep -qxF "1800 fwupdtool install $SANDBOX/tmp/fog-lvfs/$CAPSULE_CAB $CAPSULE_ID --no-safety-check --no-reboot-check" "$SANDBOX/timeout.calls" || why="${why:+$why; }no capsule install under timeout 1800 with both flags"
 cap_line=$(grep -n "^install .* $CAPSULE_ID " "$SANDBOX/fwupdtool.calls" | cut -d: -f1)
 other_line=$(grep -n '^install ' "$SANDBOX/fwupdtool.calls" | grep -v " $CAPSULE_ID " | tail -1 | cut -d: -f1)
@@ -775,9 +781,11 @@ note "capsule staged: after the other devices, marker on the ESP, scan posted, E
 # 21. The second pass, the capsule applied: the marked device is Done, it is
 # not staged again, the marker is removed, and the task completes.
 next_boot applied
+printf "export fogreporttoken='%s'\n" "$TOKEN2" > "$SANDBOX/tmp/fogreport.vars"
 run_fwu
 why=""
-[[ $OUT == *" * Checking the capsules staged before the reboot"* ]] || why="no second-pass line"
+[[ $(cat "$SANDBOX/tmp/fog.firmware.post" 2>/dev/null) == *"&fogreporttoken=$TOKEN2" ]] || why="the second pass did not post the second boot's report token"
+[[ $OUT == *" * Checking the capsules staged before the reboot"* ]] || why="${why:+$why; }no second-pass line"
 [[ $(capsule_installs) -eq 0 ]] || why="${why:+$why; }the marked capsule was staged again"
 [[ $OUT == *"   System Firmware  1.2.4  Done"* ]] || why="${why:+$why; }no Done line"
 [[ ! -e $MARKER ]] || why="${why:+$why; }the marker is still on the ESP"

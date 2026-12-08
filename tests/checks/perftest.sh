@@ -112,6 +112,32 @@ ck "9c storage is mounted read-only" "$(eq $? 0)"
 report=$(grep -n 'service/perftest.php' "$OVERLAY/bin/fog.perftest" | cut -d: -f1)
 complete=$(grep -n 'fog.nonimgcomplete' "$OVERLAY/bin/fog.perftest" | cut -d: -f1)
 ck "9d result is reported before the task completes" "$([[ -n $report && -n $complete && $report -lt $complete ]] && echo 1 || echo 0)"
+# 9e. fogproject#2549: the server records the result only with the report
+#     token. The post lines of fog.perftest run as shipped, with the real
+#     reportTokenField() reading a sandbox token file, and a callServer double
+#     that keeps the body it was given.
+postblock=$(awk '/^dots "Sending results to the FOG server"/ {on=1} on {print} on && /^fi$/ {exit}' "$OVERLAY/bin/fog.perftest")
+rtfield=$(awk '/^reportTokenField\(\) \{/ {on=1} on {print} on && /^}/ {exit}' "$OVERLAY/usr/share/fog/lib/funcs.sh" \
+    | sed "s#/tmp/fogreport\.#$tmp/fogreport.#g")
+perfpost() {
+    rm -f "$tmp/perftest.post"
+    (
+        dots() { :; }
+        debugPause() { :; }
+        callServer() { printf '%s %s' "$1" "$2" > "$tmp/perftest.post"; serverBody="##"; }
+        eval "$rtfield"
+        web="http://fog.example/fog/" mac="02:00:00:00:0E:11" hd=/dev/sda diskmbps=500
+        eval "$postblock"
+    ) >/dev/null 2>&1
+    cat "$tmp/perftest.post" 2>/dev/null
+}
+rtok=$(printf '5a%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$rtok" > "$tmp/fogreport.vars"
+got=$(perfpost)
+ck "9e the result post carries the report token" "$([[ -n $rtfield && $got == "http://fog.example/fog/service/perftest.php mac=02:00:00:00:0E:11&disk=/dev/sda&diskmbps=500&"*"&fogreporttoken=$rtok" ]] && echo 1 || echo 0)"
+rm -f "$tmp/fogreport.vars"
+got=$(perfpost)
+ck "9f with no token file the post has no token field" "$([[ $got == *"service/perftest.php mac="* && $got != *fogreporttoken* ]] && echo 1 || echo 0)"
 
 echo
 echo "passed: $((checked - fails))   failed: $fails"

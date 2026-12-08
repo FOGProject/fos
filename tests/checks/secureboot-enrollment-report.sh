@@ -54,6 +54,7 @@ mkdir -p "$SANDBOX/proc" "$SANDBOX/bin"
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 # Same ordering rule as tests/checks/secureboot.sh: the /tmp rule must run
@@ -133,6 +134,20 @@ note "1. a report posts mac, result, cert and state to the endpoint" "$err"
 err=""
 argv "--data" || err="--data not on the argv"
 note "2. the report is a POST carrying its body" "$err"
+
+# --- 2b. the report carries the boot's report token -----------------------
+# fogproject#2549: the server records nothing without it. Case 1 had no token
+# file, so it posted without the field, as to an older server.
+REPORT_TOKEN=$(printf '18%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$REPORT_TOKEN" > "$SANDBOX/fogreport.vars"
+rm -f "$SANDBOX/curl.argv"
+out=$(FAKE_CODE=200 FAKE_BODY="##ok" drive "db" "AA:BB")
+rm -f "$SANDBOX/fogreport.vars"
+err=""
+data=$(grep -m1 'result=' "$SANDBOX/curl.argv")
+[[ $data == *"&fogreporttoken=$REPORT_TOKEN" ]] || err="the post is '$data'"
+[[ $out == *"RC=0"* ]] || err="$err; rc not 0"
+note "2b. the report carries the report token" "$err"
 
 # --- 3. nothing is posted when there is nothing to say --------------------
 # Guards against a half-populated row: a blank fingerprint stored against a

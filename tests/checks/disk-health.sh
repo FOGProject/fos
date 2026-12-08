@@ -26,6 +26,7 @@ trap 'rm -rf "$SANDBOX"' EXIT
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"
@@ -296,6 +297,20 @@ why=""
 [[ $(posts deploy) -eq 1 ]] || why="no deploy record before the block"
 [[ $OUT == *RETURNED* ]] && why="${why:+$why; }block did not stop a deploy"
 note "deploy under block still stops, record sent first" "$why"
+
+# 16b. Every record carries the boot's report token (fogproject#2549), on a
+#      deploy and on a capture.
+REPORT_TOKEN=$(printf '07%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$REPORT_TOKEN" > "$SANDBOX/fogreport.vars"
+why=""
+for t in down up; do
+    FAKE_RC="/dev/sda=0 /dev/sdb=0"
+    RUN_TYPE=$t run_check "" /dev/sda /dev/sdb
+    n=$(grep -F 'service/diskhealth.php' "$SANDBOX/curl.all" 2>/dev/null | grep -c -- "&fogreporttoken=$REPORT_TOKEN")
+    [[ $n -eq 2 ]] || why="${why:+$why; }type=$t: $n of 2 records carry the report token"
+done
+rm -f "$SANDBOX/fogreport.vars"
+note "deploy and capture: every disk record carries the report token" "$why"
 
 # 17. The call site in fog.upload: after findHDDInfo, the same shape as
 #     fog.download. UPLOAD_SCRIPT lets the red-proof point it at a modified copy.

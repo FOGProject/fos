@@ -269,6 +269,22 @@ why=""
 [[ $enc == *%2B* || $enc == *%2F* ]] || why="${why:+$why; }the fixture does not exercise + or /"
 note "the body decodes (urldecode, base64 -d) to the compact JSON, byte for byte" "$why"
 
+# 8b. The report token from hostinfo.php rides on the post, after the
+# firmware value (fogproject#2549). The cases above have no token file, so
+# they post without the field, as to an older server.
+reset
+FAKE_FW_OUT=devices.json
+REPORT_TOKEN=$(printf 'c3%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$REPORT_TOKEN" > "$SANDBOX/tmp/fogreport.vars"
+run_fw
+body=$(cat "$post" 2>/dev/null)
+enc=${body#*firmware=}
+enc=${enc%&fogreporttoken=*}
+why=""
+[[ $body == mac=02%3A00%3A00%3A00%3A0E%3A11\&firmware=*\&fogreporttoken=$REPORT_TOKEN ]] || why="body ends '${body: -80}'"
+[[ $(printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null) == "$want" ]] || why="${why:+$why; }the firmware value no longer decodes"
+note "the post carries the report token after the firmware value" "$why"
+
 # 9. A server that answers anything but ## did not record it.
 reset
 FAKE_FW_OUT=devices.json FAKE_FWPOST=bad
