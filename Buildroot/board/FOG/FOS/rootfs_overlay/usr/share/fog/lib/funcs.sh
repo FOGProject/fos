@@ -1318,7 +1318,7 @@ readContentVars() {
 # function named unset cannot keep the token alive: the builtin guard at the top
 # of this file removed it.
 contentCleanup() {
-    rm -rf /tmp/fogcontent.vars /tmp/fogcontent.hdr /tmp/fogcontent.manifest /tmp/fogcontent.img /tmp/fogcontent.scripts
+    rm -rf /tmp/fogcontent.vars /tmp/fogcontent.hdr /tmp/fogcontent.manifest /tmp/fogcontent.img
     rm -f /tmp/fogcontent.sum.*
     contentUnsetVars
     if [[ $imagePath == /tmp/fogcontent.img || $imagePath == /tmp/fogcontent.img/* ]]; then
