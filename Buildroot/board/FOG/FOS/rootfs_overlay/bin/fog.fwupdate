@@ -49,7 +49,7 @@ fwCheckIn "$@"
 # the result, and why an install did not give the new version. A capsule
 # device also keeps its release's URL and SHA-256 and its Summary until it is
 # staged, and fwMarked holds the target version of each device in the marker.
-declare -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked
+declare -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked fwSkip
 fwIds=()
 capsules=()
 staged=()
@@ -107,10 +107,19 @@ else
         echo "Done"
         debugPause
         updates=1
+        # The offered releases go to the server before any install, so a flash
+        # does not erase them. Both passes post them.
+        firmwareOfferPost
     fi
 fi
 
 if [[ -n $updates ]]; then
+    # The approval mode and the decision list (fogproject#2457, phase 3). With
+    # required and a list that does not decode, no release is picked.
+    fwLoadApproval
+    if [[ $fwApproval == required && -n $fwDecisionsBad ]]; then
+        echo " * The approval list from the server is not readable, so no firmware is flashed"
+    fi
     # The records come in on fd 3, not stdin. debugPause reads stdin, so in a
     # debug run each pause took the next device's record.
     while IFS=$us read -r -u 3 id plugin devname devversion summary; do
@@ -118,8 +127,9 @@ if [[ -n $updates ]]; then
         fwIds+=("$id")
         fwName[$id]=$devname
         fwOld[$id]=$devversion
-        fwPickRelease "$id"
+        fwPickApprovedRelease "$id"
         fwNew[$id]=$relversion
+        fwSkip[$id]=$fwPickWhy
         case $plugin in
             uefi_dbx)
                 fwResult[$id]="skipped: $plugin is not part of this task"
@@ -136,7 +146,12 @@ if [[ -n $updates ]]; then
                 ;;
         esac
         if [[ -z $relversion ]]; then
-            fwResult[$id]="No updates"
+            if [[ -n $fwPickWhy ]]; then
+                fwResult[$id]="skipped: $fwPickWhy"
+                echo " * $devname: ${fwResult[$id]}"
+            else
+                fwResult[$id]="No updates"
+            fi
             continue
         fi
         if [[ -z $relurl || -z $relsha ]]; then
@@ -164,7 +179,12 @@ for id in "${capsules[@]}"; do
     [[ -n ${fwMarked[$id]+x} ]] && continue
     devname=${fwName[$id]}
     if [[ -z ${fwNew[$id]} ]]; then
-        fwResult[$id]="No updates"
+        if [[ -n ${fwSkip[$id]} ]]; then
+            fwResult[$id]="skipped: ${fwSkip[$id]}"
+            echo " * $devname: ${fwResult[$id]}"
+        else
+            fwResult[$id]="No updates"
+        fi
         continue
     fi
     if [[ -z $bitlocker ]]; then

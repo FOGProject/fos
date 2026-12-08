@@ -160,7 +160,15 @@ echo "$url $data" >> "$SANDBOX/curl.log"
 body="##" code=200 file=""
 case $url in
     *Pre_Stage1.php) body="##@GO" ;;
-    *service/firmware.php) ;;
+    *service/firmware.php)
+        # Each post's body is kept, in order: fwpost.1, fwpost.2 (the offered
+        # releases, then the end-of-task post). FAKE_FW_CODE answers them all
+        # with that status, as a server that refuses the report token does.
+        if [[ $data == @* ]]; then
+            n=$(ls "$SANDBOX"/fwpost.* 2>/dev/null | wc -l)
+            cp "${data#@}" "$SANDBOX/fwpost.$((n + 1))"
+        fi
+        [[ -n $FAKE_FW_CODE ]] && { body="Forbidden" code=$FAKE_FW_CODE; } ;;
     *service/firmware-cache.php*)
         name=${url##*file=}
         name=${name%%&*}
@@ -387,7 +395,7 @@ cp "$FIX/getdevices.json" "$FIXTURE_ORIG"
 clear_logs() {
     rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/fwupdtool.env "$SANDBOX"/timeout.calls \
           "$SANDBOX"/jcat.calls "$SANDBOX"/complete.marker "$SANDBOX"/jcat.last "$SANDBOX"/lsblk.calls \
-          "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/reboot.calls
+          "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/reboot.calls "$SANDBOX"/fwpost.*
 }
 reset() {
     clear_logs
@@ -404,7 +412,7 @@ reset() {
     setsha 5.10.1 "$SANDBOX/cache/$MST_CAB"
     setsha 1.2.4 "$SANDBOX/cache/$CAPSULE_CAB"
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
-    FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL=""
+    FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL=""
 }
 # The capsule device's Summary, as fwupd gives it for capsule on disk.
 setcod() {
@@ -433,8 +441,10 @@ run_fwu() {
             export PATH="$FWBIN:$JCATBIN:$STUBBIN:$PATH"
         fi
         export SANDBOX FIX GENUINE_SHA FAKE_AFTER FAKE_SCAN_RC FAKE_RESCAN_RC FAKE_INSTALL_TIMEOUT FAKE_JCAT_NOGNUTLS FAKE_JCAT_NOKEYS
-        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL
+        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL FAKE_FW_CODE
         unset FWUPD_UEFI_ESP_PATH
+        # A kernel argument that names the approval mode: FOS must ignore it.
+        [[ -n $KARG_FWAPPROVAL ]] && export fwapproval="$KARG_FWAPPROVAL"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug="$DEBUG_RUN"
         bash "$SANDBOX/fog.fwupdate" < /dev/null
     )" 2>&1
@@ -442,7 +452,32 @@ run_fwu() {
 
 installs() { local n; n=$(grep -c '^install ' "$SANDBOX/fwupdtool.calls" 2>/dev/null); echo "${n:-0}"; }
 installed_ids() { grep '^install ' "$SANDBOX/fwupdtool.calls" 2>/dev/null | cut -d' ' -f3; }
-fwposts() { local n; n=$(grep -cF 'service/firmware.php' "$SANDBOX/curl.log" 2>/dev/null); echo "${n:-0}"; }
+# The body of post $1 of the task, JSON (the inventory with its Releases).
+fwpostjson() {
+    local enc
+    enc=$(cat "$SANDBOX/fwpost.$1" 2>/dev/null); enc=${enc#*firmware=}; enc=${enc%%&*}
+    printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null
+}
+# The posts that carry no Releases key: the end-of-task post, which every case
+# expects once. offerposts counts the ones that do (firmwareOfferPost).
+fwposts() {
+    local f n=0 i
+    for f in "$SANDBOX"/fwpost.*; do
+        [[ -f $f ]] || continue
+        i=${f##*.}
+        [[ $(fwpostjson "$i" | jq '[.Devices[] | select(has("Releases"))] | length' 2>/dev/null) == 0 ]] && n=$((n + 1))
+    done
+    echo "$n"
+}
+offerposts() {
+    local f n=0 i
+    for f in "$SANDBOX"/fwpost.*; do
+        [[ -f $f ]] || continue
+        i=${f##*.}
+        [[ $(fwpostjson "$i" | jq '[.Devices[] | select(has("Releases"))] | length' 2>/dev/null) -gt 0 ]] && n=$((n + 1))
+    done
+    echo "$n"
+}
 completed() { [[ -f $SANDBOX/complete.marker ]]; }
 # Every case ends the same way: the task scans, posts once and completes.
 scans_posts_completes() {
@@ -559,7 +594,7 @@ why=""
 [[ $(jq -r --arg id "$NVME_ID" '.Devices[] | select(.DeviceId == $id) | .Version' <<< "$dec" 2>/dev/null) == AGGA4104 ]] || why="${why:+$why; }the post does not carry the new NVMe version"
 [[ $(jq '[.Devices[] | select(has("Releases"))] | length' "$SANDBOX/tmp/fog.firmware.scan.json" 2>/dev/null) -gt 0 ]] || why="${why:+$why; }the scan file lost Releases"
 last_install=$(grep -n 'file=[^&]*&sha256' "$SANDBOX/curl.log" | tail -1 | cut -d: -f1)
-post_line=$(grep -n 'service/firmware.php' "$SANDBOX/curl.log" | cut -d: -f1)
+post_line=$(grep -n 'service/firmware.php' "$SANDBOX/curl.log" | tail -1 | cut -d: -f1)
 [[ -n $post_line && $post_line -gt ${last_install:-0} ]] || why="${why:+$why; }the post came before the installs"
 note "the post comes after the installs, holds the new versions, and has no Releases; the scan file keeps them" "$why"
 
@@ -771,7 +806,7 @@ grep -qxF -- "-t vfat -o rw /dev/sda1 $ESPDIR" "$SANDBOX/mount.calls" || why="${
 [[ $(grep -c . "$SANDBOX/fwupdtool.env") -ge 3 && $(grep -vc "ESP=$ESPDIR$" "$SANDBOX/fwupdtool.env") -eq 0 ]] || why="${why:+$why; }a fwupdtool call ran without FWUPD_UEFI_ESP_PATH=/tmp/esp: $(grep -v "ESP=$ESPDIR$" "$SANDBOX/fwupdtool.env" | tr '\n' '|')"
 [[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  staged: the firmware applies it at the next boot"* ]] || why="${why:+$why; }no staged result line"
 [[ $OUT == *"   KXG60ZNV512G NVMe KIOXIA 512GB  AGGA4102 -> AGGA4104  Done"* ]] || why="${why:+$why; }no NVMe Done line"
-post_line=$(grep -n 'service/firmware.php' "$SANDBOX/curl.log" | cut -d: -f1)
+post_line=$(grep -n 'service/firmware.php' "$SANDBOX/curl.log" | tail -1 | cut -d: -f1)
 reboot_after=$(sed -n 's/^reboot -f after \([0-9]*\) curl calls$/\1/p' "$SANDBOX/reboot.calls")
 [[ -n $reboot_after ]] || why="${why:+$why; }no reboot -f"
 [[ -n $post_line && -n $reboot_after && $post_line -le $reboot_after ]] || why="${why:+$why; }the scan was not posted before the reboot"
@@ -869,6 +904,196 @@ why=""
 [[ $OUT == *"   System Firmware  1.2.3 -> 1.2.4  skipped: this pass checks the capsules staged before the reboot; run the task again"* ]] || why="${why:+$why; }no second-pass skip line"
 [[ ! -e $MARKER ]] || why="${why:+$why; }the marker is still on the ESP"
 note "a second pass stages no capsule: the unmarked one is skipped, the task completes" "$(join_why "$why" "$(others_installed)" "$(no_reboot_completes)")"
+
+# Phase 3 (fogproject#2457): flash only the releases that policy allows.
+#
+# The decision list is the fixture fwdecisions-sample.json (see its README):
+# 2082b5e0 has 1.2.2 approved and 1.2.3 excluded, c0b2d2e4 has 1.2.2 approved.
+# The cases give the System Firmware device (uefi_capsule) both GUIDs, version
+# 1.2.1 and the releases 1.2.2 and 1.2.3, built from the captured 1.2.4 one. So
+# 1.2.3 is excluded through one of the device's two GUIDs only.
+DEC_SAMPLE="$HERE/fixtures/firmware-update/fwdecisions-sample.json"
+GUID_A=2082b5e0-7a64-478a-b1b2-e3404fab6dad
+GUID_B=c0b2d2e4-6f0a-4d3a-9b7e-0a4d8f1f3c11
+approval_fixture() {
+    local v
+    jq --arg a "$GUID_A" --arg b "$GUID_B" '.Devices |= map(if .Plugin == "uefi_capsule" then
+        .Version = "1.2.1" | .Guid = [$b, $a]
+        | .Releases = [.Releases[0] as $r | ("1.2.2", "1.2.3") as $v | $r | .Version = $v | .Locations = ["https://r2.fwupd.org/lvfs-prod/SystemFirmware-\($v).cab"]]
+        else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    for v in 1.2.2 1.2.3; do
+        printf 'capsule cab %s' "$v" > "$SANDBOX/cache/SystemFirmware-$v.cab"
+        setsha "$v" "$SANDBOX/cache/SystemFirmware-$v.cab"
+    done
+}
+# What hostinfo.php sends and splitHostInfoReply keeps: $1 = fwapproval, $2 =
+# fwdecisions (already base64). The file is the only place FOS reads them.
+hinfo() {
+    printf "export fwapproval='%s'\nexport fwdecisions='%s'\n" "$1" "$2" > "$SANDBOX/tmp/hinfo.continue"
+}
+DEC_B64=$(base64 -w0 < "$DEC_SAMPLE")
+cabs_fetched() { grep -o 'file=[^&]*&sha256' "$SANDBOX/curl.log" 2>/dev/null | sed -e 's/^file=//' -e 's/&sha256$//' | sort | tr '\n' ' '; }
+staged_version() { cut -d' ' -f2 "$SANDBOX/staged.list" 2>/dev/null | tr '\n' ' '; }
+# A Windows host with a capsule-on-disk BIOS and the approval fixture.
+approval_host() {
+    reset
+    host_windows
+    setcod
+    approval_fixture
+}
+
+# 32. required: the newest approved release of each device. The capsule stages
+# 1.2.2 (1.2.3 is excluded through one GUID, and newest). The NVMe and the MST
+# hub have no approved release: skipped, no CAB asked for, nothing installed.
+# The one post of the task is the offered releases; no result goes with it.
+approval_host
+hinfo required "$DEC_B64"
+run_fwu
+why=""
+[[ $(staged_version) == "1.2.2 " ]] || why="staged versions are '$(staged_version)', want 1.2.2"
+[[ $OUT == *" * KXG60ZNV512G NVMe KIOXIA 512GB: skipped: no approved release"* ]] || why="${why:+$why; }no NVMe console line"
+[[ $OUT == *" * VMM5331: skipped: no approved release"* ]] || why="${why:+$why; }no MST console line"
+[[ $OUT == *"   KXG60ZNV512G NVMe KIOXIA 512GB  AGGA4102  skipped: no approved release"* ]] || why="${why:+$why; }no NVMe result line"
+[[ $(installed_ids | sort | tr '\n' ' ') == "$CAPSULE_ID " ]] || why="${why:+$why; }installs are '$(installed_ids | tr '\n' ' ')'"
+[[ $(cabs_fetched) == "SystemFirmware-1.2.2.cab " ]] || why="${why:+$why; }CABs fetched are '$(cabs_fetched)'"
+[[ $(offerposts) -eq 1 && $(fwposts) -eq 1 ]] || why="${why:+$why; }$(offerposts) offer posts, $(fwposts) end posts"
+note "required: the newest approved release is staged; a device with none is skipped with 'no approved release'" "$why"
+
+# 33. off: nothing needs approval, but the excluded 1.2.3 is never picked.
+approval_host
+hinfo off "$DEC_B64"
+run_fwu
+why=""
+[[ $(staged_version) == "1.2.2 " ]] || why="staged versions are '$(staged_version)', want 1.2.2"
+[[ $(installed_ids | grep -vx "$CAPSULE_ID" | sort | tr '\n' ' ') == "$(printf '%s\n' "$NVME_ID" "$MST_ID" | sort | tr '\n' ' ')" ]] || why="${why:+$why; }NVMe and MST were not both installed"
+[[ $OUT != *"no approved release"* ]] || why="${why:+$why; }an off run skipped for approval"
+note "off: every offered release, except that an excluded one is skipped (1.2.2, not 1.2.3)" "$why"
+
+# 34. An excluded release is never flashed, in either setting: every release of
+# the device excluded gives no install and the stated reason.
+EXC_ALL=$(jq -cn --arg a "$GUID_A" '[{guid: $a, version: "1.2.2", state: "excluded"}, {guid: $a, version: "1.2.3", state: "excluded"}]' | base64 -w0)
+for mode in off required; do
+    approval_host
+    hinfo "$mode" "$EXC_ALL"
+    run_fwu
+    why=""
+    [[ $(capsule_installs) -eq 0 && -z $(staged_version) ]] || why="a capsule was staged"
+    [[ $OUT == *" * System Firmware: skipped: "* ]] || why="${why:+$why; }no skip line for the capsule device"
+    ! rebooted || why="${why:+$why; }the host rebooted"
+    note "an excluded release is never flashed ($mode, capsule included)" "$why"
+done
+
+# 35. required, and fwdecisions does not decode to a JSON array: nothing is
+# flashed, no CAB is asked for, one console line says why, the task completes.
+for bad in "" "not base64 !!" "$(printf '{"guid":"x"}' | base64 -w0)" "$(printf 'null' | base64 -w0)" "$(printf '[1' | base64 -w0)"; do
+    approval_host
+    hinfo required "$bad"
+    run_fwu
+    why=""
+    [[ $(installs) -eq 0 ]] || why="$(installs) installs"
+    [[ -z $(cabs_fetched) ]] || why="${why:+$why; }CABs were fetched: $(cabs_fetched)"
+    [[ $(grep -c 'is not readable, so no firmware is flashed' <<< "$OUT") -eq 1 ]] || why="${why:+$why; }the console line did not print once"
+    ! rebooted || why="${why:+$why; }the host rebooted"
+    note "required and an unreadable decision list ('${bad:0:12}') flashes nothing" "$(join_why "$why" "$(no_reboot_completes)")"
+done
+
+# 36. No /tmp/hinfo.continue, or no fwapproval line (an older server): off, and
+# an empty list. A fwapproval= kernel argument changes nothing.
+approval_host
+run_fwu
+why=""
+[[ $(staged_version) == "1.2.3 " ]] || why="staged versions are '$(staged_version)', want 1.2.3 (nothing is excluded)"
+note "no hinfo.continue: off, the newest release is staged" "$why"
+approval_host
+KARG_FWAPPROVAL=required
+run_fwu
+why=""
+[[ $(staged_version) == "1.2.3 " ]] || why="staged versions are '$(staged_version)', want 1.2.3"
+[[ $OUT != *"no approved release"* ]] || why="${why:+$why; }the kernel argument turned approval on"
+note "a fwapproval= kernel argument is ignored" "$why"
+approval_host
+printf "export hostname='x'\n" > "$SANDBOX/tmp/hinfo.continue"
+KARG_FWAPPROVAL=required
+run_fwu
+why=""
+[[ $(staged_version) == "1.2.3 " ]] || why="staged versions are '$(staged_version)', want 1.2.3"
+note "a hinfo.continue with no fwapproval line (an older server) is off" "$why"
+
+# 37. firmwareOfferPost: the post before the installs holds, per device, only the
+# is-upgrade releases, each with Version, FogCab and FogSha256 and nothing
+# else; a device with no Releases key gets none; both posts carry the token.
+reset
+TOKEN=$(printf 'c3%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$TOKEN" > "$SANDBOX/tmp/fogreport.vars"
+run_fwu
+off1=$(fwpostjson 1)
+why=""
+first_post=$(grep -n 'service/firmware.php' "$SANDBOX/curl.log" | head -1 | cut -d: -f1)
+first_cab=$(grep -n 'file=[^&]*&sha256' "$SANDBOX/curl.log" | head -1 | cut -d: -f1)
+[[ -n $first_post && -n $first_cab && $first_post -lt $first_cab ]] || why="the offered releases were not posted before the first CAB download"
+[[ $(offerposts) -eq 1 && $(fwposts) -eq 1 ]] || why="${why:+$why; }$(offerposts) offer posts, $(fwposts) end posts"
+relv() { jq -r --arg id "$1" '[.Devices[] | select(.DeviceId == $id) | .Releases[]?.Version] | sort | join(" ")' <<< "$off1"; }
+[[ $(relv "$NVME_ID") == "AGGA4103 AGGA4104" ]] || why="${why:+$why; }NVMe releases are '$(relv "$NVME_ID")'"
+[[ $(relv "$MST_ID") == "5.10.1 5.9.1" ]] || why="${why:+$why; }MST releases are '$(relv "$MST_ID")'"
+[[ $(jq -c --arg id "$NVME_ID" '[.Devices[] | select(.DeviceId == $id) | .Releases[] | keys] | unique' <<< "$off1") == '[["FogCab","FogSha256","Version"]]' ]] || why="${why:+$why; }a release has keys other than FogCab, FogSha256 and Version"
+[[ $(jq -r --arg id "$NVME_ID" '.Devices[] | select(.DeviceId == $id) | .Releases[] | select(.Version == "AGGA4104") | "\(.FogCab) \(.FogSha256)"' <<< "$off1") == "$NVME_CAB $(shaof AGGA4104)" ]] || why="${why:+$why; }FogCab and FogSha256 of AGGA4104 are wrong"
+[[ $(jq -c --arg id "$DBX_ID" '[.Devices[] | select(.DeviceId == $id) | .Releases[].Version]' <<< "$off1") == '["20260901"]' ]] || why="${why:+$why; }the dbx device kept a release that is not an upgrade"
+[[ $(jq -c '[.Devices[] | select(.Plugin == "thunderbolt") | .Releases]' <<< "$off1") == '[[]]' ]] || why="${why:+$why; }a device with no upgrade did not get an empty Releases"
+[[ $(jq -c '[.Devices[] | select(.Plugin == "cpu") | .Releases]' <<< "$off1") == '[[]]' ]] || why="${why:+$why; }a device with no Releases key did not get an empty Releases"
+[[ $(cat "$SANDBOX/fwpost.1") == *"&fogreporttoken=$TOKEN" && $(cat "$SANDBOX/fwpost.2") == *"&fogreporttoken=$TOKEN" ]] || why="${why:+$why; }the two posts do not both carry the report token"
+[[ $(jq '[.Devices[] | select(has("Releases"))] | length' <<< "$(fwpostjson 2)") -eq 0 ]] || why="${why:+$why; }the end-of-task post carries Releases"
+note "firmwareOfferPost sends only Version, FogCab and FogSha256 of is-upgrade releases, before the installs; firmwareScanPost still sends no Releases" "$why"
+
+# 38. A server that answers 403 (no valid token): both posts print the line, the
+# installs still run, and the task completes.
+reset
+FAKE_FW_CODE=403
+run_fwu
+why=""
+[[ $(grep -c 'The server did not record the firmware inventory: HTTP 403' <<< "$OUT") -eq 2 ]] || why="the line printed $(grep -c 'The server did not record the firmware inventory' <<< "$OUT") times"
+[[ $OUT == *"   KXG60ZNV512G NVMe KIOXIA 512GB  AGGA4102 -> AGGA4104  Done"* ]] || why="${why:+$why; }no NVMe Done line"
+completed || why="${why:+$why; }the task did not complete"
+note "a 403 on both posts prints the not-recorded line twice and the task completes" "$why"
+
+# 39. Both passes post the offered releases, and a run with no metadata posts
+# none (the server then leaves the offer rows alone).
+reset
+host_windows
+setcod
+mkdir -p "$SANDBOX/devs/sda1.fs/EFI/fog"
+printf '%s 1.2.4\n' "$CAPSULE_ID" > "$MARKER"
+run_fwu
+why=""
+[[ $(offerposts) -eq 1 && $(fwposts) -eq 1 ]] || why="the second pass sent $(offerposts) offer posts and $(fwposts) end posts"
+note "the second pass posts the offered releases too" "$why"
+reset
+NOJCAT=1
+run_fwu
+why=""
+[[ $(offerposts) -eq 0 ]] || why="releases were posted with no metadata"
+note "no metadata, no offered-release post" "$why"
+
+# 39a. The metadata loaded but no device has a Releases key (nothing left to
+# offer), or the value is not an array: every device still carries Releases [],
+# so the server replaces the host's offer rows with none instead of keeping
+# stale ones.
+reset
+jq '.Devices |= map(del(.Releases)) | .Devices[3].Releases = "none"' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+run_fwu
+none1=$(fwpostjson 1)
+why=""
+[[ $(offerposts) -eq 1 ]] || why="$(offerposts) offer posts"
+[[ $(jq '.Devices | length' <<< "$none1") -gt 0 && $(jq '[.Devices[] | select(.Releases == [])] | length' <<< "$none1") == $(jq '.Devices | length' <<< "$none1") ]] || why="${why:+$why; }a device in the post does not carry Releases []"
+note "metadata loaded, no device has Releases: every device is posted with Releases [] so the offer rows are replaced" "$why"
+
+# 40. fog.fwdbx still picks with fwPickRelease and knows nothing of approval, and
+# fwPickRelease is still in fwupd-funcs.sh.
+why=""
+grep -q 'fwPickRelease ' "$OVERLAY/bin/fog.fwdbx" || why="fog.fwdbx does not call fwPickRelease"
+grep -qE 'fwPickApprovedRelease|fwLoadApproval|fwapproval' "$OVERLAY/bin/fog.fwdbx" && why="${why:+$why; }fog.fwdbx mentions approval"
+grep -q '^fwPickRelease() {' "$REPO_LIB/fwupd-funcs.sh" || why="${why:+$why; }fwPickRelease is gone"
+grep -q 'fwPickApprovedRelease "\$id"' "$OVERLAY/bin/fog.fwupdate" || why="${why:+$why; }fog.fwupdate does not call fwPickApprovedRelease"
+note "fog.fwdbx and fwPickRelease are unchanged; fog.fwupdate picks with fwPickApprovedRelease" "$why"
 
 # 31. No case ever passed --force to fwupdtool: it relaxes fwupd's own checks
 # (src/fu-tool.c:4504-4510, "Force the action by relaxing some runtime checks").

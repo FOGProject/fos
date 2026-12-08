@@ -3109,7 +3109,6 @@ firmwareScan() {
 # are no Releases, and the post is unchanged.
 firmwareScanPost() {
     local scanfile=/tmp/fog.firmware.scan.json
-    local fwpost=/tmp/fog.firmware.post
     local fw devcount
     fwScanFile=""
     rm -f "$scanfile"
@@ -3143,6 +3142,16 @@ firmwareScanPost() {
     fi
     echo
     dots "Sending firmware inventory"
+    firmwareSend "$fw"
+    return 0
+}
+# Sends the device list $1 (compact JSON) to service/firmware.php, with the
+# report token (fogproject#2549) as a third field beside mac. firmwareScanPost
+# and firmwareOfferPost both send through it, and one Firmware Update task posts
+# twice with the same token. Prints Done, or Skipped and one reason line; a post
+# that fails never ends the task. A 403 (no valid token) takes the same line.
+firmwareSend() {
+    local fwpost=/tmp/fog.firmware.post
     # The body goes through a file, never an argument. Linux caps one
     # argument at 128 KB, and a host with many devices (a dock, Thunderbolt)
     # can pass that. urlEncode hands its value to jq as an argument, and
@@ -3150,7 +3159,7 @@ firmwareScanPost() {
     # reads stdin instead, and curl reads "--data @file" from the file.
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
-        printf '%s' "$fw" | base64 -w0 | jq -sRj '@uri'
+        printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
         reportTokenField
     } > "$fwpost"
     # One attempt, no retry: callServer returns non-zero on a 404 (a server
@@ -3163,6 +3172,24 @@ firmwareScanPost() {
         echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
     fi
     debugPause
+}
+# Sends the releases that fwupd offers, from the scan in $fwScan, before any
+# install (fogproject#2457 phase 3). Each device keeps its fields and carries a
+# Releases array of its is-upgrade releases, each trimmed to Version, FogCab (the
+# basename of the first https location) and FogSha256 (the 64-hex Checksum,
+# lowercased; "" when there is none, and the server drops that entry). Both come
+# from the fogrel projection of fwupd-funcs.sh ($jqrelease), which fog.fwupdate
+# sources too. The caller runs this only after the metadata loaded, so a device
+# fwupd left no Releases key for, or gave a value that is not an array, gets [].
+# A host with no release left then replaces its offer rows with none, instead of
+# the server keeping stale ones. Run it before the installs: the end-of-task
+# post (firmwareScanPost) deletes every Releases key.
+firmwareOfferPost() {
+    local fw
+    fw=$(printf '%s' "$fwScan" | jq -c "$jqrelease"'.Devices |= map(.Releases = [if (.Releases | type) == "array" then .Releases[] else empty end | select(any(.Flags[]?; . == "is-upgrade")) | fogrel | {Version, FogCab: (.Url | split("/") | last), FogSha256: .Sha}])' 2>/dev/null) || return 0
+    [[ -n $fw ]] || return 0
+    dots "Sending offered firmware releases"
+    firmwareSend "$fw"
     return 0
 }
 # Reads the detail fields of one disk from `smartctl -j -a` (fogproject#2354)

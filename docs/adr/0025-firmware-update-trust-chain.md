@@ -176,3 +176,39 @@ completes. FOS writes nothing to the dbx.
   guards the dbx task. It runs the real `openssl` against a test PKI.
   `tests/checks/openssl-binary-present.sh` checks that the configs build the
   openssl tool.
+
+## Amendment: release approval (2026-12-08, fogproject#2457 phase 3)
+
+The Firmware Update task now flashes only the releases that policy allows.
+`fwPickApprovedRelease` replaces `fwPickRelease` in `fog.fwupdate`. `fog.fwdbx`
+and `fwPickRelease` do not change: approval does not cover the dbx task.
+
+- **The inputs come only from `/tmp/hinfo.continue`.** `fwLoadApproval` reads
+  `fwapproval` (`off` or `required`) and `fwdecisions` (the base64 of a JSON
+  array of `{guid, version, state}`) in a subshell with both unset first, as
+  `installDebugSshKeys()` reads `debugsshkeys`. A kernel argument can never set
+  them.
+- **An excluded release beats an approved one, and any GUID counts.** A device
+  has one or more GUIDs. A release is excluded when any GUID of the device has
+  an `excluded` decision for its version. It is approved when any GUID has an
+  `approved` decision and none is excluded.
+- **No `fwapproval` line means `off`.** That is an older server. Under `off`,
+  FOS picks the newest `is-upgrade` release that is not excluded. Under
+  `required`, it picks the newest one that is approved and not excluded. Any
+  `fwapproval` value other than `off` is read as `required`.
+- **An unreadable list under `required` flashes nothing.** When `fwdecisions`
+  does not decode to a JSON array, FOS prints one console line, installs
+  nothing, and still posts and completes. Under `off`, such a value is an empty
+  list.
+- **With no `/tmp/hinfo.continue`, FOS runs as `off`.** The hostinfo fetch
+  failed, or the host booted from USB. Under `required`, the server's CAB gate
+  in `firmware-cache.php` is the backstop: it refuses an unapproved CAB. FOS
+  then does not fall back to an older approved release. The device fails its
+  download instead.
+
+`firmwareOfferPost` sends the releases that fwupd offers, before any install, so
+a flash does not erase them. Every device carries a `Releases` array, `[]` when
+fwupd gave none, so the server replaces the host's offer rows. The first run
+under `required` therefore flashes nothing and only reports. The three pickers
+share one release projection, `$jqrelease` in `fwupd-funcs.sh`. Guarded by the
+phase 3 cases of `tests/checks/firmware-update.sh`.
