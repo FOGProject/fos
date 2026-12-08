@@ -24,8 +24,8 @@ declare -ar common_dependencies=(
     "unzip"
     "bzip2"
     "findutils"
-    # Buildroot's own host check (support/dependencies) refuses to run,
-    # even for "make source", without bc and a C++ compiler.
+    # Buildroot's own host check (support/dependencies) refuses to run
+    # without bc, even for "make source".
     "bc"
     "autoconf"
     "automake"
@@ -59,9 +59,11 @@ function __epel_repo_message() {
 
 
 # Packages only a compile needs. --fs-download-only fetches source tarballs
-# and compiles nothing, so it does not check or install these. g++ is not on
-# this list: Buildroot's host check wants it even for "make source". On a CI runner
-# their apt install has taken 20 minutes on a slow mirror (fos#262).
+# and compiles nothing, so it does not check or install these. On a CI runner,
+# the apt install of these has taken 20 minutes on a slow mirror (fos#262).
+# g++ / gcc-c++ is not on this list: Buildroot's host check warns without a
+# C++ compiler even for "make source". A new compile-only package goes in its
+# distro array above and here.
 declare -ar build_only_dependencies=(
     "gcc-aarch64-linux-gnu"
     "flex"
@@ -103,7 +105,8 @@ function checkDependencies() {
             pkginstalled() {
                 rpm -q --whatprovides "$1" > /dev/null 2>&1
             }
-            if [[ $running_os == "rhel" || $running_os == "rocky" ]]; then
+            # EPEL is only for gcc-aarch64-linux-gnu, which download mode skips.
+            if [[ $mode != download && ( $running_os == "rhel" || $running_os == "rocky" ) ]]; then
                 __epel_repo_message
             fi
             ;;
