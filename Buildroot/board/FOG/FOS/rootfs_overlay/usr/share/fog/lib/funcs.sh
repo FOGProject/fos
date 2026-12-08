@@ -1679,7 +1679,7 @@ fosScriptsFail() {
     handleError "* The $1 scripts from the FOG server failed: $2. $3"
 }
 # Fetches one script tree from the FOG server over HTTPS and stages it in
-# <base>/<dir> (fogproject GHSA-j6m5). <dir> is the folder the listing names:
+# <base>/<dir>. <dir> is the folder the listing names:
 # postinitscripts or postdownloadscripts. Sets $fosScriptsDir to <base>/<dir>.
 # Each staged file is mode 755, as a script that runs a bundled helper needs.
 #
@@ -1779,7 +1779,7 @@ fetchFosScripts() {
 # function-local. finishPostInitScripts() runs after the source.
 #
 # When the FOG server sent $fosscripts (fosScriptsFromServer), the tree comes
-# from the FOG server over HTTPS (GHSA-j6m5): nothing is mounted, the tree is
+# from the FOG server over HTTPS: nothing is mounted, the tree is
 # staged in /imagesinit, and $postinitpath names the staged folder. Any
 # failure fails the task. Returns 0 only when the staged tree holds a
 # fog.postinit.
@@ -3552,7 +3552,7 @@ completeTasking() {
             # post-download scripts. No report post runs after this point.
             rm -f /tmp/fogreport.vars
             if fosScriptsFromServer; then
-                # The FOG server serves the scripts (GHSA-j6m5): only the copy
+                # The FOG server serves the scripts: only the copy
                 # that fetchFosScripts checked, never a path under /images.
                 # The share is writable by any host. bin/fog.download holds
                 # the same /tmp/fogscripts literal (its fetchFosScripts

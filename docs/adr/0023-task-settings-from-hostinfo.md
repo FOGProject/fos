@@ -216,7 +216,7 @@ one task, so it must not reach a script that someone else wrote.
 
 Guarded by `tests/checks/https-deploy.sh`.
 
-### Addendum: the post-init and post-download scripts come from the FOG server (GHSA-j6m5)
+### Addendum: the post-init and post-download scripts come from the FOG server
 
 This replaces the node fetch of fogproject#2545 (`stageContentScripts()`, which
 never reached a FOS release). A host that reaches NFS on a storage node can

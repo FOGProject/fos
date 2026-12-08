@@ -221,7 +221,7 @@ tests/checks/perftest.sh                 # Performance Test task: rates, sampled
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
 tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download, kernel-line fogcontent* names unset (13), staged 401 re-fetch (14), 503 fail-closed (15), one hostinfo.php call per boot (16) (fos#126; ADR-0020, ADR-0023)
-tests/checks/fos-scripts.sh              # the scripts FOS runs as root come from the FOG server (GHSA-j6m5): fosscripts= post-init mounts nothing and a share copy never runs, an empty list runs nothing, every failure reaches handleError, fosscripts is a plain 1-10 digit global, no fosscripts or an http web= reads the share, post-download is fetched before any disk write on NFS and multicast deploys, a USB boot takes fosscripts from the hostinfo reply, fog.curl --strict refuses without a pin and never uses -k (ADR-0023)
+tests/checks/fos-scripts.sh              # the scripts FOS runs as root come from the FOG server: fosscripts= post-init mounts nothing and a share copy never runs, an empty list runs nothing, every failure reaches handleError, fosscripts is a plain 1-10 digit global, no fosscripts or an http web= reads the share, post-download is fetched before any disk write on NFS and multicast deploys, a USB boot takes fosscripts from the hostinfo reply, fog.curl --strict refuses without a pin and never uses -k (ADR-0023)
 tests/checks/kernel-line.sh              # the kernel-line loop in funcs.sh and S40network: a failing word (a=x;b=1, i915.modeset=0) never ends a set -e shell, and the next word still sets (fos#254)
 tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
 tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule staged on the ESP then judged after the reboot, BitLocker/ESP/no-cod skips, dbx left to fog.fwdbx, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
@@ -519,7 +519,7 @@ and add a new ADR for any similarly hard-to-reverse decision:
   check against a simple shadow, not a boundary: a kernel line built to defeat
   it can do so (a read-only function that `funcs.sh` defines later, or
   read-only `unalias`/`enable`/`unset` shadows with an alias). The kernel line
-  already runs commands as an admin. With `fosscripts=<group>` (GHSA-j6m5),
+  already runs commands as an admin. With `fosscripts=<group>`,
   both script trees come from the FOG server over HTTPS, never from a share:
   `fetchFosScripts()` goes through `fog.curl --strict`, checks each file's
   sha256 and size against the listing, and every failure fails the task.

@@ -27,7 +27,7 @@ else
     [[ $contentDeploy == 0 ]]
 fi || handleError "The variable contentDeploy did not keep the value fog.download assigned. Remove contentDeploy from the kernel arguments ($0)\n   Args Passed: $*"
 # The post-download scripts come from the FOG server, before any disk is
-# written, on every deploy: unicast or multicast, NFS or HTTPS (GHSA-j6m5).
+# written, on every deploy: unicast or multicast, NFS or HTTPS.
 # /tmp/fogscripts is outside /tmp/fogcontent.*, so contentCleanup keeps it.
 # completeTasking() in funcs.sh holds the same /tmp/fogscripts literal: change
 # both together.
@@ -303,7 +303,7 @@ contentCleanup
 # post-download scripts read outside their own folder (such as
 # /images/drivers). No fog.checkmount and no .mntcheck test: the image is
 # already written and checked. completeTasking() sources the scripts only from
-# the staged folder, never from /images (GHSA-j6m5).
+# the staged folder, never from /images.
 if [[ $contentDeploy == 1 ]]; then
     mkdir -p /images >/dev/null 2>&1
     umount /images >/dev/null 2>&1

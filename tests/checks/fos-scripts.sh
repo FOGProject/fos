@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Assertion harness for the scripts FOS runs as root (fogproject GHSA-j6m5):
+# Assertion harness for the scripts FOS runs as root:
 # fosScriptsFromServer(), fetchFosScripts(), preparePostInitScripts(),
 # finishPostInitScripts() and completeTasking() in funcs.sh, bin/fog,
 # bin/fog.download and fog.curl --strict.

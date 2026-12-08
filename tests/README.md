@@ -294,8 +294,7 @@ tests/checks/https-deploy.sh
                               # one hostinfo.php call per boot. The script trees
                               # are in fos-scripts.sh, not here
 tests/checks/fos-scripts.sh
-                              # The scripts FOS runs as root (fogproject
-                              # GHSA-j6m5). With fosscripts=<group> both trees
+                              # The scripts FOS runs as root. With fosscripts=<group> both trees
                               # come from the FOG server through fog.curl
                               # --strict: post-init mounts nothing, a share
                               # copy never runs, an empty list runs nothing,

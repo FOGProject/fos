@@ -1232,7 +1232,7 @@ bash \"\${DLRUN:-\$SANDBOX/dl/fog.download}\""
 }
 IMG12="$SANDBOX/images/win"
 # HTTPS: the restore, then the share read-only for data. The scripts are not
-# part of this harness: tests/checks/fos-scripts.sh covers them (GHSA-j6m5).
+# part of this harness: tests/checks/fos-scripts.sh covers them.
 HTTPS_EV="$(printf 'RESTORE yes\nUMOUNT images\nNFSMOUNT -t nfs ro,nolock,rsize=32768,noatime images')"
 dl_run "$SANDBOX/reply12.txt" "" NODE_TOKENS="$TOKEN"
 check "$RC" 0 'HTTPS deploy through fog.download: completes'
@@ -1606,7 +1606,7 @@ boot_case 'a registration (fog.auto.reg) with a first 401 on the manifest' "$DLC
 export NODE_TOKENS="$TOKEN"
 rm -f "$SANDBOX/bin/fog.download"
 
-# The post-init scripts are covered by tests/checks/fos-scripts.sh (GHSA-j6m5).
+# The post-init scripts are covered by tests/checks/fos-scripts.sh.
 
 if [[ $fails -gt 0 ]]; then
     echo "FAILED: $fails"
