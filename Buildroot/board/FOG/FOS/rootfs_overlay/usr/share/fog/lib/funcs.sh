@@ -1641,9 +1641,11 @@ stageContentImage() {
 # Decides where the scripts FOS runs as root come from. Returns 0 when the FOG
 # server serves them ($fosscripts is the storage group, sent by the server on
 # the kernel line or in the hostinfo.php reply), and 1 when the share is read
-# as before. The share is read when the FOG server sent no $fosscripts (an
-# older server), and on an http web=, where no TLS key exists to pin or verify:
-# that case prints one warning line per boot.
+# as before. The share is read only when the FOG server sent no $fosscripts
+# (an older server). An http web= fetches from the FOG server too, over plain
+# HTTP with the same size and sha256 checks: an HTTP netboot already trusts
+# the network for the kernel and the init, and the script editor writes only
+# to the FOG server's store.
 #
 # $fosscripts is accepted only as a plain global (the kernel line exports it,
 # so an exported name is fine) that holds 1 to 10 digits. Any other value, and
@@ -1655,16 +1657,8 @@ fosScriptsFromServer() {
         handleError "The FOG server sent a storage group for the scripts that is not a number (fosscripts=$fosscripts). Fix the FOG server or remove fosscripts from the kernel arguments (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
     case $web in
-        https://*)
+        https://*|http://*)
             return 0
-            ;;
-        http://*)
-            # One line per boot: bin/fog and bin/fog.download both ask.
-            if [[ ! -e /tmp/fosscripts.warned ]]; then
-                : > /tmp/fosscripts.warned
-                echo " * WARNING: web= is plain http, so FOS cannot check who serves the scripts it runs as root. Reading them from the share, as FOS always has."
-            fi
-            return 1
             ;;
     esac
     handleError "web= is not an http or https URL (${web:-empty}), so FOS cannot fetch the scripts from the FOG server (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -1678,13 +1672,14 @@ fosScriptsFromServer() {
 fosScriptsFail() {
     handleError "* The $1 scripts from the FOG server failed: $2. $3"
 }
-# Fetches one script tree from the FOG server over HTTPS and stages it in
+# Fetches one script tree from the FOG server ($web: HTTPS, or HTTP on an
+# HTTP netboot) and stages it in
 # <base>/<dir>. <dir> is the folder the listing names:
 # postinitscripts or postdownloadscripts. Sets $fosScriptsDir to <base>/<dir>.
 # Each staged file is mode 755, as a script that runs a bundled helper needs.
 #
-# The request goes through fog.curl --strict: pinned by fogpin=, or the chain
-# verified, and never -k without a pin. The listing must name the folder of the
+# The request goes through fog.curl --strict: on HTTPS, pinned by fogpin=, or
+# the chain verified, and never -k without a pin. On HTTP there is no TLS. The listing must name the folder of the
 # tree, plain relative paths, and stay inside the caps (1000 files, 16 MiB per
 # file, 64 MiB per tree; /tmp is RAM). Each file must match the size and the
 # sha256 it lists. A 200 with no files stages an empty folder, and nothing
@@ -1784,7 +1779,7 @@ fetchFosScripts() {
 # failure fails the task. Returns 0 only when the staged tree holds a
 # fog.postinit.
 #
-# Without it (an older FOG server, or an http web=) the share is mounted over
+# Without it (an older FOG server) the share is mounted over
 # NFS as before. Returns 0 when the share mounted, holds .mntcheck, and holds
 # a fog.postinit.
 #

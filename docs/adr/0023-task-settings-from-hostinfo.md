@@ -256,9 +256,11 @@ So FOS no longer reads a script from a share when the FOG server serves it.
   the NFS share, and nothing checks that share.
 - No `fosscripts` means an older FOG server: FOS reads the share as before.
   On the NFS path, a share with `.mntcheck` and no `fog.postinit` sources
-  nothing. With an `http` `web=` there is no TLS key to pin or verify, so FOS
-  keeps reading the share and prints one warning line per boot. Those installs
-  stay exposed.
+  nothing. With an `http` `web=`, FOS fetches from the same endpoint over plain HTTP,
+  with the same size and sha256 checks. There is no TLS key to pin, but an HTTP
+  netboot already trusts the network for the kernel and the init. The script
+  editor writes only to the FOG server, so a share read would run stale
+  scripts (Tom, 2026-12-08).
 - Behavior change: on an HTTPS deploy, a failed late share mount or a missing
   `.mntcheck` does not fail the task. The image is already written and
   checked.

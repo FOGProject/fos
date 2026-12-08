@@ -301,9 +301,9 @@ tests/checks/fos-scripts.sh
                               # and every failure (404, 503, 413, size, sha256,
                               # caps, listing, curl, --strict refusal) fails
                               # the task. fosscripts must be a plain 1-10 digit
-                              # global. No fosscripts, or an http web=, reads
-                              # the share as before (one warning line on
-                              # http). Post-download is fetched before any disk
+                              # global. An http web= fetches from the server
+                              # with the same checks. No fosscripts reads
+                              # the share as before. Post-download is fetched before any disk
                               # write on NFS and multicast deploys, and only
                               # that copy is sourced. A USB boot takes
                               # fosscripts from the hostinfo reply. fog.curl

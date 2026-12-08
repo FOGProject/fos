@@ -524,25 +524,27 @@ check "$RC" 0 'post-download, no fosscripts: the deploy completes'
 check "$EV" "$(printf 'MOUNT\nCHECKMOUNT\nRESTORE\nPOSTDOWNLOAD from=share path=[%s/images/postdownloadscripts/]' "$SANDBOX")" 'post-download, no fosscripts: the NFS deploy sources the share copy, as before'
 check "$REQ" "" 'post-download, no fosscripts: nothing is asked of fosscripts.php'
 
-# ---- 6. an http web=: the share, and one warning line --------------------------------------
+# ---- 6. an http web=: the FOG server too, over HTTP, never the share -----------------------
+# An HTTP netboot fetches from the same endpoint with the same checks, so a
+# script saved in the editor (which writes only the server's store) runs.
 HTTPCMD='web=http://fog.example/fog/'
 pi_run "type=down fosscripts=3 $HTTPCMD"
 check "$RC" 0 'post-init, http web=: bin/fog goes on'
-check "$EV" "$NFS_PI"$'\nDISPATCH fog.download' 'post-init, http web=: the share is read, as before'
-check "$REQ" "" 'post-init, http web=: nothing is asked of fosscripts.php'
-check "$(grep -c 'WARNING: web= is plain http' <<<"$OUT")" 1 'post-init, http web=: one warning line'
+check "$EV" "$(printf 'UMOUNT imagesinit\nSCRIPTS postinit 3\nSCRIPT postinit fog.postinit\nSCRIPT postinit sub/helper.sh\nPOSTINIT path=[%s/postinitscripts/] from=server\nMODES 755 755 \nHELPER ran\nDISPATCH fog.download' "$SI")" 'post-init, http web=: the staged server copy runs, not the share'
+check "$(grep -c -e '-t nfs' "$SANDBOX/mount.log")" 0 'post-init, http web=: FOS mounts nothing'
+hasnt "$EV" "from=share" 'post-init, http web=: the share fog.postinit does not run'
+check "$REQ" "$(printf 'STRICT http://fog.example/fog/service/fosscripts.php?op=scripts&tree=postinit&group=3\nSTRICT http://fog.example/fog/service/fosscripts.php?op=script&tree=postinit&group=3&path=fog.postinit\nSTRICT http://fog.example/fog/service/fosscripts.php?op=script&tree=postinit&group=3&path=sub%%2Fhelper.sh')" 'post-init, http web=: every request goes to the FOG server over http, through fog.curl --strict'
+hasnt "$OUT" "WARNING: web= is plain http" 'post-init, http web=: no share warning'
 dl_run "fosscripts=3 $HTTPCMD"
 check "$RC" 0 'post-download, http web=: the deploy completes'
-has "$EV" "POSTDOWNLOAD from=share path=" 'post-download, http web=: the share copy runs, as before'
-check "$REQ" "" 'post-download, http web=: nothing is asked of fosscripts.php'
-check "$(grep -c 'WARNING: web= is plain http' <<<"$OUT")" 1 'post-download, http web=: one warning line'
-# bin/fog then bin/fog.download in one boot: the warning is not printed twice
-case_run "$BASECMD type=down fosscripts=3 $HTTPCMD" <<'EOF'
-mkdir -p "$SANDBOX/imagesinit" "$SANDBOX/images"
-bash "$SANDBOX/fogmain"
-bash "$SANDBOX/fog.download"
-EOF
-check "$(grep -c 'WARNING: web= is plain http' <<<"$OUT")" 1 'one boot, http web=: the warning prints once for both steps'
+has "$EV" "POSTDOWNLOAD from=server path=" 'post-download, http web=: the staged server copy runs'
+hasnt "$EV" "from=share" 'post-download, http web=: the share copy never runs'
+has "$REQ" "STRICT http://fog.example/fog/service/fosscripts.php?op=scripts&tree=postdownload&group=3" 'post-download, http web=: the listing comes from the FOG server over http'
+# a size or sha256 mismatch fails the boot on http as on https
+share
+pi_run "type=down fosscripts=3 $HTTPCMD" FS_TAMPER=1
+check "$RC" 1 'post-init, http web=, a sha256 mismatch: the boot fails'
+hasnt "$EV" "POSTINIT" 'post-init, http web=, a sha256 mismatch: nothing runs'
 # a web= that is neither http nor https cannot be fetched from: the boot fails
 pi_run "type=down fosscripts=3 web=ftp://fog.example/fog/"
 check "$RC" 1 'post-init, web= is not http or https: the boot fails'
