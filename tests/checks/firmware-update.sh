@@ -159,7 +159,12 @@ done
 echo "$url $data" >> "$SANDBOX/curl.log"
 body="##" code=200 file=""
 case $url in
-    *Pre_Stage1.php) body="##@GO" ;;
+    *Pre_Stage1.php)
+        # The first FAKE_CHECKIN_N check-ins get FAKE_CHECKIN_BODY (a hold or
+        # an error); the next gets the go. curl.log already holds this call.
+        n=$(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log")
+        body="##@GO"
+        [[ -n $FAKE_CHECKIN_N && $n -le $FAKE_CHECKIN_N ]] && body="$FAKE_CHECKIN_BODY" ;;
     *service/firmware.php)
         # Each post's body is kept, in order: fwpost.1, fwpost.2 (the offered
         # releases, then the end-of-task post). FAKE_FW_CODE answers them all
@@ -412,7 +417,7 @@ reset() {
     setsha 5.10.1 "$SANDBOX/cache/$MST_CAB"
     setsha 1.2.4 "$SANDBOX/cache/$CAPSULE_CAB"
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
-    FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL=""
+    FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL="" FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY=""
 }
 # The capsule device's Summary, as fwupd gives it for capsule on disk.
 setcod() {
@@ -441,7 +446,7 @@ run_fwu() {
             export PATH="$FWBIN:$JCATBIN:$STUBBIN:$PATH"
         fi
         export SANDBOX FIX GENUINE_SHA FAKE_AFTER FAKE_SCAN_RC FAKE_RESCAN_RC FAKE_INSTALL_TIMEOUT FAKE_JCAT_NOGNUTLS FAKE_JCAT_NOKEYS
-        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL FAKE_FW_CODE
+        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL FAKE_FW_CODE FAKE_CHECKIN_N FAKE_CHECKIN_BODY
         unset FWUPD_UEFI_ESP_PATH
         # A kernel argument that names the approval mode: FOS must ignore it.
         [[ -n $KARG_FWAPPROVAL ]] && export fwapproval="$KARG_FWAPPROVAL"
@@ -1094,6 +1099,29 @@ grep -qE 'fwPickApprovedRelease|fwLoadApproval|fwapproval' "$OVERLAY/bin/fog.fwd
 grep -q '^fwPickRelease() {' "$REPO_LIB/fwupd-funcs.sh" || why="${why:+$why; }fwPickRelease is gone"
 grep -q 'fwPickApprovedRelease "\$id"' "$OVERLAY/bin/fog.fwupdate" || why="${why:+$why; }fog.fwupdate does not call fwPickApprovedRelease"
 note "fog.fwdbx and fwPickRelease are unchanged; fog.fwupdate picks with fwPickApprovedRelease" "$why"
+
+# 41. A ##@WAIT reply is a hold (fogproject#2457): the task waits without a
+# limit, prints the message without the prefix and the wait, and starts when
+# the server answers ##@GO. 12 holds is past the 10-try limit of any other
+# reply. An error reply 11 times still fails the task.
+reset
+FAKE_CHECKIN_N=12 FAKE_CHECKIN_BODY="##@WAIT 2 firmware updates are running; the limit is 2"
+run_fwu
+why=""
+[[ $(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log") -eq 13 ]] || why="$(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log") check-ins, want 13"
+[[ $(grep -c ' \* 2 firmware updates are running; the limit is 2 (waiting' <<< "$OUT") -eq 12 ]] || why="${why:+$why; }the hold line printed $(grep -c 'the limit is 2 (waiting' <<< "$OUT") times, want 12"
+[[ $OUT == *"(waiting 30)"* && $OUT != *"##@WAIT"* ]] || why="${why:+$why; }the wait time or the prefix is wrong"
+[[ $(installs) -gt 0 ]] || why="${why:+$why; }the task never reached the update step"
+completed || why="${why:+$why; }the task did not complete"
+note "a ##@WAIT reply is waited out without a limit and the task then updates" "$why"
+reset
+FAKE_CHECKIN_N=11 FAKE_CHECKIN_BODY="No open slots"
+run_fwu
+why=""
+[[ $(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log") -eq 11 ]] || why="$(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log") check-ins, want 11"
+[[ $OUT == *"Could not checkin"* ]] || why="${why:+$why; }no Could not checkin error"
+[[ $(installs) -eq 0 ]] || why="${why:+$why; }the task updated after a failed check-in"
+note "any other reply still fails the check-in after 10 tries" "$why"
 
 # 31. No case ever passed --force to fwupdtool: it relaxes fwupd's own checks
 # (src/fu-tool.c:4504-4510, "Force the action by relaxing some runtime checks").
