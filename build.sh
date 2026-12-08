@@ -393,8 +393,22 @@ function buildKernel() {
     echo "Done"
 
     if [[ ! -d linux-firmware ]]; then
+        # Three tries, like the wget calls above, and stop on failure. A
+        # silent failed clone let the build go on and then stop in make on a
+        # missing builtin firmware file, far from the cause (arm64 release
+        # build, 2026-12-08). https, not git://, which egress filters drop.
+        # --depth 1: only the current files are copied into the kernel tree.
         dots "Cloning Linux firmware repository"
-        git clone git://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git >/dev/null 2>&1
+        fwCloned=""
+        for attempt in 1 2 3; do
+            rm -rf linux-firmware
+            git clone -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git && fwCloned=y && break
+            sleep 10
+        done
+        if [[ -z $fwCloned ]]; then
+            echo "Failed"
+            exit 1
+        fi
         echo "Done"
     else
         dots "Updating Linux firmware repository"
