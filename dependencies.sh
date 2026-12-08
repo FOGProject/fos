@@ -24,6 +24,9 @@ declare -ar common_dependencies=(
     "unzip"
     "bzip2"
     "findutils"
+    # Buildroot's own host check (support/dependencies) refuses to run
+    # without bc, even for "make source".
+    "bc"
     "autoconf"
     "automake"
     "libtool"
@@ -55,7 +58,31 @@ function __epel_repo_message() {
 }
 
 
+# Packages only a compile needs. --fs-download-only fetches source tarballs
+# and compiles nothing, so it does not check or install these. On a CI runner,
+# the apt install of these has taken 20 minutes on a slow mirror (fos#262).
+# g++ / gcc-c++ is not on this list: Buildroot's host check warns without a
+# C++ compiler even for "make source". A new compile-only package goes in its
+# distro array above and here.
+declare -ar build_only_dependencies=(
+    "gcc-aarch64-linux-gnu"
+    "flex"
+    "bison"
+    "autoconf"
+    "automake"
+    "libtool"
+    "libelf-dev"
+    "libncurses-dev"
+    "autopoint"
+    "elfutils-libelf-devel"
+    "ncurses-devel"
+    "gettext-devel"
+)
+
+
+# $1: "download" for --fs-download-only, which skips build_only_dependencies.
 function checkDependencies() {
+    local mode=${1:-build}
     local running_os
     running_os=$(grep "^ID=" /etc/os-release | cut -d'=' -f2 | tr -d '"')
     package_manager=""
@@ -78,7 +105,8 @@ function checkDependencies() {
             pkginstalled() {
                 rpm -q --whatprovides "$1" > /dev/null 2>&1
             }
-            if [[ $running_os == "rhel" || $running_os == "rocky" ]]; then
+            # EPEL is only for gcc-aarch64-linux-gnu, which download mode skips.
+            if [[ $mode != download && ( $running_os == "rhel" || $running_os == "rocky" ) ]]; then
                 __epel_repo_message
             fi
             ;;
@@ -88,6 +116,17 @@ function checkDependencies() {
             exit 1
             ;;
     esac
+
+    if [[ $mode == download ]]; then
+        local keep=() package skip
+        for package in "${dependencies[@]}"; do
+            for skip in "${build_only_dependencies[@]}"; do
+                [[ $package == "$skip" ]] && continue 2
+            done
+            keep+=("$package")
+        done
+        dependencies=("${keep[@]}")
+    fi
 
     missing_packages=""
     for package in "${dependencies[@]}"; do
@@ -112,11 +151,21 @@ function installDependencies() {
 
     if [[ -n $missing_packages ]]; then
         echo "Atempting to install missing dependencies..."
-        local log
+        local log rc
         log=$(mktemp)
-        [[ -n $package_refresh ]] && $package_refresh > "$log" 2>&1
-        $package_manager "${dependencies[@]}" >> "$log" 2>&1
-        if [[ $? -ne 0 ]]; then
+        if [[ $GITHUB_ACTIONS == true ]]; then
+            # In CI, show the package manager's output live. The job log
+            # timestamps each line, so a slow mirror or repository is named
+            # instead of looking like a hang (fos#262).
+            [[ -n $package_refresh ]] && $package_refresh 2>&1 | tee "$log"
+            $package_manager "${dependencies[@]}" 2>&1 | tee -a "$log"
+            rc=${PIPESTATUS[0]}
+        else
+            [[ -n $package_refresh ]] && $package_refresh > "$log" 2>&1
+            $package_manager "${dependencies[@]}" >> "$log" 2>&1
+            rc=$?
+        fi
+        if [[ $rc -ne 0 ]]; then
             # Show why. The output used to go to /dev/null, so a CI failure
             # said only that the install failed.
             tail -n 20 "$log"
