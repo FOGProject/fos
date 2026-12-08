@@ -170,10 +170,11 @@ one task, so it must not reach a script that someone else wrote.
   unset runs in a subshell first, so a readonly name never ends the shell under
   `set -e` or in POSIX mode. A readonly name stays set, but nothing reads it:
   FOS takes the values only from `fogcontent.vars`. The unset does not reach a
-  process that does not source `funcs.sh`. init keeps the value in
-  `/proc/1/environ`, and its other children inherit it. The server's strip of
-  these names from the kernel line (`BootMenuBase::stripContentArgs()`) is
-  hygiene, not the boundary.
+  process that does not source `funcs.sh`. A task boot never carries iPXE
+  `extraargs`, and no server path delivers a literal `fogcontent*` name to
+  init. So `/proc/1/environ` holds none of the four names (lab count: 0). The
+  server's strip of these names from the kernel line
+  (`BootMenuBase::stripContentArgs()`) is hygiene, not the boundary.
 - A failed stream leaves nothing bootable. partclone writes a stream to the disk
   before its sha256 can be checked. So a failed HTTPS stream or restore (a
   transfer error, a short stream, a hash mismatch) runs `wipefs -a` on its target
