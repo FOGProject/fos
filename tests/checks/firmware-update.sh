@@ -1039,7 +1039,7 @@ relv() { jq -r --arg id "$1" '[.Devices[] | select(.DeviceId == $id) | .Releases
 [[ $(jq -r --arg id "$NVME_ID" '.Devices[] | select(.DeviceId == $id) | .Releases[] | select(.Version == "AGGA4104") | "\(.FogCab) \(.FogSha256)"' <<< "$off1") == "$NVME_CAB $(shaof AGGA4104)" ]] || why="${why:+$why; }FogCab and FogSha256 of AGGA4104 are wrong"
 [[ $(jq -c --arg id "$DBX_ID" '[.Devices[] | select(.DeviceId == $id) | .Releases[].Version]' <<< "$off1") == '["20260901"]' ]] || why="${why:+$why; }the dbx device kept a release that is not an upgrade"
 [[ $(jq -c '[.Devices[] | select(.Plugin == "thunderbolt") | .Releases]' <<< "$off1") == '[[]]' ]] || why="${why:+$why; }a device with no upgrade did not get an empty Releases"
-[[ $(jq '[.Devices[] | select(.Plugin == "cpu" and has("Releases"))] | length' <<< "$off1") -eq 0 ]] || why="${why:+$why; }a device with no Releases key got one"
+[[ $(jq -c '[.Devices[] | select(.Plugin == "cpu") | .Releases]' <<< "$off1") == '[[]]' ]] || why="${why:+$why; }a device with no Releases key did not get an empty Releases"
 [[ $(cat "$SANDBOX/fwpost.1") == *"&fogreporttoken=$TOKEN" && $(cat "$SANDBOX/fwpost.2") == *"&fogreporttoken=$TOKEN" ]] || why="${why:+$why; }the two posts do not both carry the report token"
 [[ $(jq '[.Devices[] | select(has("Releases"))] | length' <<< "$(fwpostjson 2)") -eq 0 ]] || why="${why:+$why; }the end-of-task post carries Releases"
 note "firmwareOfferPost sends only Version, FogCab and FogSha256 of is-upgrade releases, before the installs; firmwareScanPost still sends no Releases" "$why"
@@ -1072,6 +1072,19 @@ run_fwu
 why=""
 [[ $(offerposts) -eq 0 ]] || why="releases were posted with no metadata"
 note "no metadata, no offered-release post" "$why"
+
+# 39a. The metadata loaded but no device has a Releases key (nothing left to
+# offer), or the value is not an array: every device still carries Releases [],
+# so the server replaces the host's offer rows with none instead of keeping
+# stale ones.
+reset
+jq '.Devices |= map(del(.Releases)) | .Devices[3].Releases = "none"' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+run_fwu
+none1=$(fwpostjson 1)
+why=""
+[[ $(offerposts) -eq 1 ]] || why="$(offerposts) offer posts"
+[[ $(jq '.Devices | length' <<< "$none1") -gt 0 && $(jq '[.Devices[] | select(.Releases == [])] | length' <<< "$none1") == $(jq '.Devices | length' <<< "$none1") ]] || why="${why:+$why; }a device in the post does not carry Releases []"
+note "metadata loaded, no device has Releases: every device is posted with Releases [] so the offer rows are replaced" "$why"
 
 # 40. fog.fwdbx still picks with fwPickRelease and knows nothing of approval, and
 # fwPickRelease is still in fwupd-funcs.sh.

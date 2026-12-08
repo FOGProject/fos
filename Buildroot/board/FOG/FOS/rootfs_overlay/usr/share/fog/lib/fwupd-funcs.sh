@@ -27,6 +27,14 @@ fwEspType=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
 # shift every field after it.
 us=$'\x1f'
 jqfields='map(tostring | gsub("[[:cntrl:]]"; "")) | join("\u001f")'
+# The one projection of an fwupd release, shared by fwPickRelease,
+# fwPickApprovedRelease and firmwareOfferPost (funcs.sh), so the three never
+# disagree on what a release is. It is a jq definition: put it before the
+# program. fogrel gives {Version, Url, Sha}. Url is the first https location (LVFS
+# also lists a relative one). Sha is the first Checksum entry of 64 hex digits,
+# lowercased: the server's cache accepts only lowercase hex. Each is "" when
+# the release has none.
+jqrelease='def fogrel: {Version: (.Version // ""), Url: ([.Locations[]? | select(startswith("https://"))][0] // ""), Sha: ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$")) | ascii_downcase][0] // "")};'
 
 # Checks in with the server until it answers ##@GO, as every task does.
 # sysuuid stays set for the rest of the task.
@@ -171,7 +179,7 @@ EOF
 # of 64 hex digits, lowercased: the server's cache accepts only lowercase hex.
 fwPickRelease() {
     local release
-    release=$(printf '%s' "$fwScan" | jq -r --arg id "$1" '.Devices[] | select(.DeviceId == $id) | .Releases[]? | select(any(.Flags[]?; . == "is-upgrade")) | [(.Version // ""), ([.Locations[]? | select(startswith("https://"))][0] // ""), ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$")) | ascii_downcase][0] // "")] | '"$jqfields" | sort -t "$us" -k1,1V | tail -n 1)
+    release=$(printf '%s' "$fwScan" | jq -r --arg id "$1" "$jqrelease"'.Devices[] | select(.DeviceId == $id) | .Releases[]? | select(any(.Flags[]?; . == "is-upgrade")) | fogrel | [.Version, .Url, .Sha] | '"$jqfields" | sort -t "$us" -k1,1V | tail -n 1)
     IFS=$us read -r relversion relurl relsha <<< "$release"
 }
 
@@ -224,13 +232,13 @@ fwLoadApproval() {
 fwPickApprovedRelease() {
     local rows row version url sha state count=0
     relversion="" relurl="" relsha="" fwPickWhy=""
-    rows=$(printf '%s' "$fwScan" | jq -r --arg id "$1" --argjson dec "$fwDecisions" '
+    rows=$(printf '%s' "$fwScan" | jq -r --arg id "$1" --argjson dec "$fwDecisions" "$jqrelease"'
         first(.Devices[] | select(.DeviceId == $id)) as $d
         | ($d.Guid // [] | map(ascii_downcase)) as $g
         | $d.Releases[]? | select(any(.Flags[]?; . == "is-upgrade"))
-        | (.Version // "") as $v
+        | fogrel as $r | $r.Version as $v
         | [$dec[] | select(type == "object" and .version == $v and (.guid | type == "string") and ((.guid | ascii_downcase) as $x | any($g[]; . == $x))) | .state] as $s
-        | [$v, ([.Locations[]? | select(startswith("https://"))][0] // ""), ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$")) | ascii_downcase][0] // ""),
+        | [$v, $r.Url, $r.Sha,
            (if any($s[]; . == "excluded") then "excluded" elif any($s[]; . == "approved") then "approved" else "none" end)]
         | '"$jqfields" | sort -t "$us" -k1,1Vr)
     while IFS=$us read -r version url sha state; do

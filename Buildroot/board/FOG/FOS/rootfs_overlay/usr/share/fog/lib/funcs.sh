@@ -3174,17 +3174,19 @@ firmwareSend() {
     debugPause
 }
 # Sends the releases that fwupd offers, from the scan in $fwScan, before any
-# install (fogproject#2457 phase 3). Each device keeps its fields, and a device
-# whose scan has a Releases key keeps only the is-upgrade releases, each trimmed
-# to Version, FogCab (the basename of the first https location, as
-# fog.fwupdate takes it) and FogSha256 (the 64-hex Checksum, lowercased, as
-# fwPickRelease takes it; "" when there is none, and the server drops that
-# entry). A scan with no Releases anywhere (no metadata remote) sends none, and
-# the server then leaves the host's offer rows alone. Run it before the
-# installs: the end-of-task post (firmwareScanPost) deletes every Releases key.
+# install (fogproject#2457 phase 3). Each device keeps its fields and carries a
+# Releases array of its is-upgrade releases, each trimmed to Version, FogCab (the
+# basename of the first https location) and FogSha256 (the 64-hex Checksum,
+# lowercased; "" when there is none, and the server drops that entry). Both come
+# from the fogrel projection of fwupd-funcs.sh ($jqrelease), which fog.fwupdate
+# sources too. The caller runs this only after the metadata loaded, so a device
+# fwupd left no Releases key for, or gave a value that is not an array, gets [].
+# A host with no release left then replaces its offer rows with none, instead of
+# the server keeping stale ones. Run it before the installs: the end-of-task
+# post (firmwareScanPost) deletes every Releases key.
 firmwareOfferPost() {
     local fw
-    fw=$(printf '%s' "$fwScan" | jq -c '.Devices |= map(if (.Releases | type) == "array" then .Releases |= [.[]? | select(any(.Flags[]?; . == "is-upgrade")) | {Version: (.Version // ""), FogCab: (([.Locations[]? | select(startswith("https://"))][0] // "") | split("/") | last), FogSha256: ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$")) | ascii_downcase][0] // "")}] else del(.Releases) end)' 2>/dev/null) || return 0
+    fw=$(printf '%s' "$fwScan" | jq -c "$jqrelease"'.Devices |= map(.Releases = [if (.Releases | type) == "array" then .Releases[] else empty end | select(any(.Flags[]?; . == "is-upgrade")) | fogrel | {Version, FogCab: (.Url | split("/") | last), FogSha256: .Sha}])' 2>/dev/null) || return 0
     [[ -n $fw ]] || return 0
     dots "Sending offered firmware releases"
     firmwareSend "$fw"
