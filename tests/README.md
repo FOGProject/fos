@@ -288,6 +288,13 @@ tests/checks/debug-ssh-keys.sh
                               # home loses group write for sshd StrictModes.
                               # Only global addresses are printed. The ip double
                               # is a capture of FOS's busybox ip -o addr show
+tests/checks/kernel-line.sh
+                              # The kernel-line loop in funcs.sh and in
+                              # S40network (fos#254). A word that fails in its
+                              # eval (a=x;b=1 exits 127, i915.modeset=0 exits 1)
+                              # never ends a set -e shell, and the next word
+                              # still sets. funcs.sh is sourced whole from a
+                              # sandbox copy; the S40network loop is cut out
 tests/checks/memory-serials.sh
                               # The memory-module serials FOS posts as
                               # memserials= (fogproject#2329): one line per
