@@ -38,3 +38,17 @@ keys and value types stay fwupd's.
 The SHA-256 values are not the hashes of any real file. The harness replaces
 the SHA-256 of the release a case installs with the hash of the file its cache
 double serves.
+
+# fwdecisions-sample.json
+
+The decision list that `service/hostinfo.php` sends as `fwdecisions` (base64 of
+this JSON), for the approval cases of `tests/checks/firmware-update.sh`. JSON
+holds no comment, so the note is here. This file and fogproject's
+`tests/fixtures/fwdecisions-sample.json` must match byte for byte. The two
+repos share no fixture: fogproject's `tests/hostinfo-firmware-approval.test.php`
+pins what the server emits, and this file pins what FOS reads. Change both
+copies together.
+
+The cases build the `System Firmware` (`uefi_capsule`) device from it: its
+`Guid` list holds both GUIDs of the sample, and its releases are 1.2.2 (approved
+by both GUIDs) and 1.2.3 (excluded by one GUID).

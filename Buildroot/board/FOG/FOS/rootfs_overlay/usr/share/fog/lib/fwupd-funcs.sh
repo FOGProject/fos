@@ -175,6 +175,86 @@ fwPickRelease() {
     IFS=$us read -r relversion relurl relsha <<< "$release"
 }
 
+# Reads the firmware approval mode and the decision list that the server sent
+# for a Firmware Update task (fogproject#2457, phase 3). Sets fwApproval (off or
+# required), fwDecisions (a JSON array, [] when there is none) and fwDecisionsBad
+# (1 when the list does not decode to a JSON array).
+#
+# The values come only from /tmp/hinfo.continue, read in a subshell with both
+# unset first, as installDebugSshKeys() reads debugsshkeys: a kernel argument
+# cannot set them. With no file, or no fwapproval line (an older server), the
+# mode is off and the list is empty. The server writes fwapproval as off or
+# required; any other value is read as required, as the server reads its own
+# setting, so a value that is not off fails closed. fwdecisions is the base64 of
+# the list.
+fwLoadApproval() {
+    local hinfo=/tmp/hinfo.continue
+    local vals="" mode="" encoded="" list=""
+    fwApproval=off
+    fwDecisions='[]'
+    fwDecisionsBad=""
+    [[ -f $hinfo ]] || return 0
+    vals=$(unset fwapproval fwdecisions; . "$hinfo" >/dev/null 2>&1; printf '%s\n%s' "$fwapproval" "$fwdecisions")
+    mode=${vals%%$'\n'*}
+    encoded=${vals#*$'\n'}
+    [[ -z $mode ]] && return 0
+    [[ $mode == off ]] || fwApproval=required
+    # Only a JSON array is a list. An empty value, text that is not base64 and a
+    # JSON value of another type all end here. With off, such a value is an empty
+    # list; with required, it stops the task.
+    if list=$(printf '%s' "$encoded" | base64 -d 2>/dev/null | jq -ce 'select(type == "array")' 2>/dev/null) && [[ -n $list ]]; then
+        fwDecisions=$list
+    elif [[ $fwApproval == required ]]; then
+        fwDecisionsBad=1
+    fi
+}
+
+# Picks the release to install on device $1, as fwPickRelease does, but only from
+# the releases that the approval allows. Sets relversion, relurl and relsha (all
+# empty when there is none) and fwPickWhy, which is empty when a release was
+# picked or the device has no is-upgrade release, and otherwise says why none
+# was picked. Reads fwApproval, fwDecisions and fwDecisionsBad from
+# fwLoadApproval, and the device's Guid list from $fwScan.
+#
+# A release is excluded when any Guid of the device has an excluded decision for
+# its Version. It is approved when any Guid has an approved one and none is
+# excluded. With off, the newest is-upgrade release that is not excluded is
+# picked. With required, the newest one that is approved. With required and a
+# list that does not decode, nothing is picked.
+fwPickApprovedRelease() {
+    local rows row version url sha state count=0
+    relversion="" relurl="" relsha="" fwPickWhy=""
+    rows=$(printf '%s' "$fwScan" | jq -r --arg id "$1" --argjson dec "$fwDecisions" '
+        first(.Devices[] | select(.DeviceId == $id)) as $d
+        | ($d.Guid // [] | map(ascii_downcase)) as $g
+        | $d.Releases[]? | select(any(.Flags[]?; . == "is-upgrade"))
+        | (.Version // "") as $v
+        | [$dec[] | select(type == "object" and .version == $v and (.guid | type == "string") and ((.guid | ascii_downcase) as $x | any($g[]; . == $x))) | .state] as $s
+        | [$v, ([.Locations[]? | select(startswith("https://"))][0] // ""), ([.Checksum[]? | select(test("^[0-9a-fA-F]{64}$")) | ascii_downcase][0] // ""),
+           (if any($s[]; . == "excluded") then "excluded" elif any($s[]; . == "approved") then "approved" else "none" end)]
+        | '"$jqfields" | sort -t "$us" -k1,1Vr)
+    while IFS=$us read -r version url sha state; do
+        [[ -z $state ]] && continue
+        count=$((count + 1))
+        [[ $state == excluded ]] && continue
+        [[ $fwApproval == required && $state != approved ]] && continue
+        relversion=$version relurl=$url relsha=$sha
+        break
+    done <<< "$rows"
+    # The list that does not decode allows nothing, whatever the rows say.
+    if [[ $fwApproval == required && -n $fwDecisionsBad ]]; then
+        relversion="" relurl="" relsha=""
+    fi
+    [[ -n $relversion || $count -eq 0 ]] && return 0
+    if [[ $fwApproval == required && -n $fwDecisionsBad ]]; then
+        fwPickWhy="the approval list from the server is not readable"
+    elif [[ $fwApproval == required ]]; then
+        fwPickWhy="no approved release"
+    else
+        fwPickWhy="every release is excluded"
+    fi
+}
+
 # Downloads CAB $1 into $lvfs and checks that it hashes to $2, the SHA-256 that
 # the verified metadata gives. fwupdtool install does not check it. Prints the
 # dots line and, on a failure, one reason line. Returns 1 with fwCabWhy set; a
