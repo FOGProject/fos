@@ -158,7 +158,11 @@ if [[ -n $signKey || -n $signCert ]]; then
     fi
 fi
 
-checkDependencies
+if [[ $fsDownloadOnly == "y" ]]; then
+    checkDependencies download
+else
+    checkDependencies
+fi
 installDependencies "$installDep"
 
 cd "$buildPath" || exit 1
