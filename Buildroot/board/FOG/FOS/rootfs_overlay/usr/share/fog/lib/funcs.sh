@@ -10,7 +10,8 @@ REG_LOCAL_MACHINE_7="/ntfs/Windows/System32/config/SYSTEM"
 for var in $(cat /proc/cmdline); do
 	var=$(echo "${var}" | awk -F= '{name=$1; gsub(/[+][_][+]/," ",$2); gsub(/"/,"\\\"", $2); value=$2; if (length($2) == 0 || $0 !~ /=/ || $0 ~ /nvme_core\.default_ps_max_latency_us=/) {print "";} else {printf("%s=%s", name, value)}}')
     [[ -z $var ]] && continue;
-    eval "export ${var}" 2>/dev/null
+    # || : so a word that fails (a.b=1, a=x;b=1) never ends a set -e shell (fos#254)
+    eval "export ${var}" 2>/dev/null || :
 done
 # The kernel line can define a function named for a builtin (declare, unset,
 # builtin). It can export that function to every child process. It can alias a
