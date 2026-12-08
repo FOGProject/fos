@@ -77,6 +77,34 @@ unset fogOpt fogShellOpts 2>/dev/null
 # (mode=manreg would otherwise send the deploy back into registration). Every
 # script sources this file again, so the override reaches each of them.
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
+# Unsets the four fogcontent* names that the kernel-line loop above can export
+# (fogcontenttoken=x). FOS reads the HTTPS content values only from
+# /tmp/fogcontent.vars (readContentVars()), so a kernel-line value is never
+# read. This keeps it out of every child of a shell that sources this file,
+# such as the post-download scripts. The server's strip of these names from the
+# kernel line is hygiene, not the boundary.
+# -n first: a nameref then loses only its name, and the variable it points at
+# keeps its value (the pattern of contentCleanup()). Each unset runs in a
+# subshell first: unset fails on a readonly name, and under set -e or in POSIX
+# mode (unset is a special builtin) that failure ends the shell. A readonly name
+# stays set, and nothing reads it. A readonly nameref keeps its name, and
+# unset -v would then unset the variable it points at, so -v is skipped while
+# the name is still a nameref ([[ -R ]]). Always returns 0.
+# The lines are unrolled: a kernel-line "readonly n" would break a for n loop.
+clearCmdlineContentNames() {
+    ( \unset -n fogcontenturl ) 2>/dev/null && \unset -n fogcontenturl
+    [[ -R fogcontenturl ]] || { ( \unset -v fogcontenturl ) 2>/dev/null && \unset -v fogcontenturl; }
+    ( \unset -n fogcontentpin ) 2>/dev/null && \unset -n fogcontentpin
+    [[ -R fogcontentpin ]] || { ( \unset -v fogcontentpin ) 2>/dev/null && \unset -v fogcontentpin; }
+    ( \unset -n fogcontenttoken ) 2>/dev/null && \unset -n fogcontenttoken
+    [[ -R fogcontenttoken ]] || { ( \unset -v fogcontenttoken ) 2>/dev/null && \unset -v fogcontenttoken; }
+    ( \unset -n fogcontentmanifest ) 2>/dev/null && \unset -n fogcontentmanifest
+    [[ -R fogcontentmanifest ]] || { ( \unset -v fogcontentmanifest ) 2>/dev/null && \unset -v fogcontentmanifest; }
+    return 0
+}
+# After the kernel-line loop, the builtin guard and the two files above, so
+# unset is the real builtin. Every script that sources this file reaches it.
+clearCmdlineContentNames
 # Below Are non parameterized functions
 # These functions will run without any arguments
 #
@@ -1293,9 +1321,18 @@ contentCleanup() {
     rm -f /tmp/fogcontent.sum.*
     clearContentVars
     # -n: if a kernel argument made a name a nameref, unset the nameref and not
-    # the variable it points at.
-    unset -n ctUrl ctPin ctToken ctManifest 2>/dev/null
-    unset -v ctUrl ctPin ctToken ctManifest 2>/dev/null
+    # the variable it points at. Per name, probed in a subshell, as in
+    # clearCmdlineContentNames(): a readonly name makes unset fail, and under
+    # set -e or in POSIX mode that ends the shell. A readonly nameref keeps its
+    # name, so -v is skipped while the name is still a nameref.
+    ( \unset -n ctUrl ) 2>/dev/null && \unset -n ctUrl
+    [[ -R ctUrl ]] || { ( \unset -v ctUrl ) 2>/dev/null && \unset -v ctUrl; }
+    ( \unset -n ctPin ) 2>/dev/null && \unset -n ctPin
+    [[ -R ctPin ]] || { ( \unset -v ctPin ) 2>/dev/null && \unset -v ctPin; }
+    ( \unset -n ctToken ) 2>/dev/null && \unset -n ctToken
+    [[ -R ctToken ]] || { ( \unset -v ctToken ) 2>/dev/null && \unset -v ctToken; }
+    ( \unset -n ctManifest ) 2>/dev/null && \unset -n ctManifest
+    [[ -R ctManifest ]] || { ( \unset -v ctManifest ) 2>/dev/null && \unset -v ctManifest; }
     if [[ $imagePath == /tmp/fogcontent.img || $imagePath == /tmp/fogcontent.img/* ]]; then
         imagePath="/images/$img"
     fi
@@ -1420,16 +1457,22 @@ contentSetNode() {
 # The manifest comes from the storage node, and its sha256 must equal the digest
 # the FOG server put in the hostinfo reply, so no storage node is trusted for
 # integrity. A mismatch (like a 401) runs one hostinfo re-fetch and one retry; a
-# mismatch that survives it is fatal. Fail closed: once the four values are set,
-# every failure fails the task (contentFail). Only the FOG server sending the
-# values empty, and the 16 MiB metadata cap, deploy over NFS. Every file hash
-# after that comes from the manifest. Metadata files are fetched into the
-# mirror and hashed. Partition streams get an empty placeholder, so the
-# existence checks and the globs see them, and writeImage() streams them.
+# mismatch that survives it is fatal. A first 401 on a staged metadata file
+# shares that one re-fetch. When the new digest equals the accepted manifest's
+# sha256, that file is fetched once more. When it differs, the image changed on
+# the server: no disk is written yet, so the mirror is removed and the manifest
+# and every file are staged again, with the re-fetch spent. Fail closed: once
+# the four values are set, every failure fails the task (contentFail). Only the
+# FOG server sending the values empty, and the 16 MiB metadata cap, deploy over
+# NFS. Every file hash after that comes from the manifest. Metadata files are
+# fetched into the mirror and hashed. Partition streams get an empty
+# placeholder, so the existence checks and the globs see them, and writeImage()
+# streams them.
 stageContentImage() {
     local code=""
     local rc=0
     local refetched=0
+    local restage=0
     local why=""
     local got=""
     local records=""
@@ -1448,95 +1491,135 @@ stageContentImage() {
     fi
     contentSetNode
     contentWriteHeader
+    # The outer loop runs a second time only when a 401 on a staged file led to
+    # a re-fetch that names a new manifest digest (restage=1).
     while :; do
-        rm -f /tmp/fogcontent.manifest
-        # The manifest is capped at 16 MiB. A node cannot fill /tmp with more.
-        contentGet /tmp/fogcontent.manifest "$ctUrl?op=manifest&imageid=$imgid" "$capBytes"
-        rc=$?
-        code="$contentCode"
-        if [[ $rc -eq 0 && $code == 200 ]]; then
-            read -r got _ <<< "$(sha256sum /tmp/fogcontent.manifest)"
-            [[ $got == "$ctManifest" ]] && break
-            # The manifest is not the one the server named. An image recaptured
-            # between the boot's hostinfo.php call and this request makes the
-            # first digest stale, so the one re-fetch (shared with a 401) asks
-            # for the current one. A mismatch that survives it is fatal: the
-            # node serves a manifest the FOG server did not name, and NFS on
-            # that node is not to be trusted either.
-            if [[ $refetched -eq 1 ]]; then
-                handleError "The storage node ${ctNode} served a manifest that is not the one the FOG server named (${FUNCNAME[0]})\n   Args Passed: $*"
-            fi
-            why="the manifest differs from the one the server named"
-        elif [[ $rc -eq 0 && $code == 401 && $refetched -eq 0 ]]; then
-            why="the node refused the token"
-        elif [[ $rc -eq 0 && $code == 401 ]]; then
-            contentFail "the node refused the new token (HTTP 401)"
-        elif [[ $rc -eq 90 ]]; then
-            contentFail "the node's TLS key does not match the pin the server sent (curl exit 90)"
-        elif [[ $rc -ne 0 ]]; then
-            contentFail "the manifest request failed (curl exit $rc)"
-        else
-            contentFail "the manifest request answered HTTP $code"
-        fi
-        # Only a first 401 or a first manifest mismatch reaches this point:
-        # every other answer failed the task above. They share the one
-        # re-fetch, so a boot never runs it twice.
-        refetched=1
-        contentRefetch
-        case $? in
-            0) ;;
-            1) contentFail "$why, and the server could not be asked again" ;;
-            2) contentFallback "the server now offers no HTTPS content"; return 0 ;;
-            *) contentFail "$why, and the server's new values are not valid" ;;
-        esac
-    done
-    if ! jq -e "$okparse" /tmp/fogcontent.manifest >/dev/null 2>&1; then
-        contentFail "the manifest did not parse"
-    fi
-    if ! jq -e "$okpath" /tmp/fogcontent.manifest >/dev/null 2>&1; then
-        handleError "The manifest from storage node ${ctNode} lists a path that is not a plain relative path (${FUNCNAME[0]})\n   Args Passed: $*"
-    fi
-    if [[ $imgType == dd ]]; then
-        contentWide=1
-    elif [[ $osClass == @(xp|vista) ]] && jq -e --arg p "$img" 'any(.files[]; .path == $p)' /tmp/fogcontent.manifest >/dev/null 2>&1; then
-        contentWide=1
-    fi
-    records=$(jq -r '.files[] | [(.path | @base64), (.size | tostring), .sha256] | join(" ")' /tmp/fogcontent.manifest)
-    rm -rf "$mirror"
-    mkdir -p "$mirror" || contentFail "could not create $mirror"
-    while read -r b64 size sha; do
-        [[ -z $b64 ]] && continue
-        rel=$(printf '%s' "$b64" | base64 -d)
-        mkdir -p "$(dirname "$mirror/$rel")" 2>/dev/null || contentFail "could not stage $rel"
-        if contentIsStream "$rel"; then
-            : > "$mirror/$rel" || contentFail "could not stage $rel"
-            continue
-        fi
-        # /tmp is RAM, and the manifest lists every regular file in the folder.
-        # The size comes from the manifest the FOG server named, so a node
-        # cannot trigger this fall back to NFS.
-        if [[ $size -gt $capBytes ]]; then
-            contentFallback "$rel is larger than 16 MiB"
-            return 0
-        fi
-        if [[ $size -eq 0 ]]; then
-            # curl reads --max-filesize 0 as no limit, so an empty file is not
-            # fetched. It is created here, and its hash is still checked below.
-            : > "$mirror/$rel" || contentFail "could not stage $rel"
-        else
-            contentGet "$mirror/$rel" "$(contentFileUrl "$rel")" "$size"
+        restage=0
+        # The new manifest decides this again: it may no longer list $img.
+        contentWide=0
+        while :; do
+            rm -f /tmp/fogcontent.manifest
+            # The manifest is capped at 16 MiB. A node cannot fill /tmp with more.
+            contentGet /tmp/fogcontent.manifest "$ctUrl?op=manifest&imageid=$imgid" "$capBytes"
             rc=$?
             code="$contentCode"
-            if [[ $rc -ne 0 || $code != 200 ]]; then
-                contentFail "could not fetch $rel (curl exit $rc, HTTP $code)"
+            if [[ $rc -eq 0 && $code == 200 ]]; then
+                read -r got _ <<< "$(sha256sum /tmp/fogcontent.manifest)"
+                [[ $got == "$ctManifest" ]] && break
+                # The manifest is not the one the server named. An image recaptured
+                # between the boot's hostinfo.php call and this request makes the
+                # first digest stale, so the one re-fetch (shared with a 401) asks
+                # for the current one. A mismatch that survives it is fatal: the
+                # node serves a manifest the FOG server did not name, and NFS on
+                # that node is not to be trusted either.
+                if [[ $refetched -eq 1 ]]; then
+                    handleError "The storage node ${ctNode} served a manifest that is not the one the FOG server named (${FUNCNAME[0]})\n   Args Passed: $*"
+                fi
+                why="the manifest differs from the one the server named"
+            elif [[ $rc -eq 0 && $code == 401 && $refetched -eq 0 ]]; then
+                why="the node refused the token"
+            elif [[ $rc -eq 0 && $code == 401 ]]; then
+                contentFail "the node refused the new token (HTTP 401)"
+            elif [[ $rc -eq 90 ]]; then
+                contentFail "the node's TLS key does not match the pin the server sent (curl exit 90)"
+            elif [[ $rc -ne 0 ]]; then
+                contentFail "the manifest request failed (curl exit $rc)"
+            else
+                contentFail "the manifest request answered HTTP $code"
             fi
+            # Only a first 401 or a first manifest mismatch reaches this point:
+            # every other answer failed the task above. They share the one
+            # re-fetch, so a boot never runs it twice.
+            refetched=1
+            contentRefetch
+            case $? in
+                0) ;;
+                1) contentFail "$why, and the server could not be asked again" ;;
+                2) contentFallback "the server now offers no HTTPS content"; return 0 ;;
+                *) contentFail "$why, and the server's new values are not valid" ;;
+            esac
+        done
+        if ! jq -e "$okparse" /tmp/fogcontent.manifest >/dev/null 2>&1; then
+            contentFail "the manifest did not parse"
         fi
-        read -r got _ <<< "$(sha256sum "$mirror/$rel")"
-        have=$(wc -c < "$mirror/$rel")
-        if [[ $got != "$sha" || $((have)) -ne $size ]]; then
-            handleError "The storage node ${ctNode} holds $rel with different content from its own manifest (${FUNCNAME[0]})\n   Args Passed: $*"
+        if ! jq -e "$okpath" /tmp/fogcontent.manifest >/dev/null 2>&1; then
+            handleError "The manifest from storage node ${ctNode} lists a path that is not a plain relative path (${FUNCNAME[0]})\n   Args Passed: $*"
         fi
-    done <<< "$records"
+        if [[ $imgType == dd ]]; then
+            contentWide=1
+        elif [[ $osClass == @(xp|vista) ]] && jq -e --arg p "$img" 'any(.files[]; .path == $p)' /tmp/fogcontent.manifest >/dev/null 2>&1; then
+            contentWide=1
+        fi
+        records=$(jq -r '.files[] | [(.path | @base64), (.size | tostring), .sha256] | join(" ")' /tmp/fogcontent.manifest)
+        rm -rf "$mirror"
+        mkdir -p "$mirror" || contentFail "could not create $mirror"
+        while read -r b64 size sha; do
+            [[ -z $b64 ]] && continue
+            rel=$(printf '%s' "$b64" | base64 -d)
+            mkdir -p "$(dirname "$mirror/$rel")" 2>/dev/null || contentFail "could not stage $rel"
+            if contentIsStream "$rel"; then
+                : > "$mirror/$rel" || contentFail "could not stage $rel"
+                continue
+            fi
+            # /tmp is RAM, and the manifest lists every regular file in the folder.
+            # The size comes from the manifest the FOG server named, so a node
+            # cannot trigger this fall back to NFS.
+            if [[ $size -gt $capBytes ]]; then
+                contentFallback "$rel is larger than 16 MiB"
+                return 0
+            fi
+            if [[ $size -eq 0 ]]; then
+                # curl reads --max-filesize 0 as no limit, so an empty file is not
+                # fetched. It is created here, and its hash is still checked below.
+                : > "$mirror/$rel" || contentFail "could not stage $rel"
+            else
+                contentGet "$mirror/$rel" "$(contentFileUrl "$rel")" "$size"
+                rc=$?
+                code="$contentCode"
+                # A first 401 shares the one re-fetch with the manifest. curl
+                # exits 63 with the code 401 when the error body is larger than
+                # the file's manifest size (--max-filesize), so that is a 401
+                # too. Any other exit code or code fails the task below.
+                if [[ $code == 401 && ( $rc -eq 0 || $rc -eq 63 ) && $refetched -eq 0 ]]; then
+                    why="the node refused the token for $rel"
+                    refetched=1
+                    # stdin is the record list: nothing in the re-fetch may read it.
+                    contentRefetch </dev/null
+                    # Keep these arms the same as the manifest loop's case above.
+                    case $? in
+                        0) ;;
+                        1) contentFail "$why, and the server could not be asked again" ;;
+                        2) contentFallback "the server now offers no HTTPS content"; return 0 ;;
+                        *) contentFail "$why, and the server's new values are not valid" ;;
+                    esac
+                    # The manifest is already accepted. The same digest means
+                    # the same image: retry this file once with the new header.
+                    # A new digest means the image changed on the server during
+                    # the deploy. No disk is written yet, so stage it all again.
+                    read -r got _ <<< "$(sha256sum /tmp/fogcontent.manifest)"
+                    if [[ $got != "$ctManifest" ]]; then
+                        restage=1
+                        break
+                    fi
+                    contentGet "$mirror/$rel" "$(contentFileUrl "$rel")" "$size"
+                    rc=$?
+                    code="$contentCode"
+                fi
+                if [[ $rc -ne 0 || $code != 200 ]]; then
+                    contentFail "could not fetch $rel (curl exit $rc, HTTP $code)"
+                fi
+            fi
+            read -r got _ <<< "$(sha256sum "$mirror/$rel")"
+            have=$(wc -c < "$mirror/$rel")
+            if [[ $got != "$sha" || $((have)) -ne $size ]]; then
+                handleError "The storage node ${ctNode} holds $rel with different content from its own manifest (${FUNCNAME[0]})\n   Args Passed: $*"
+            fi
+        done <<< "$records"
+        [[ $restage -eq 0 ]] && break
+        # The re-fetch is spent: a 401 or a digest mismatch on the new manifest
+        # fails the task in the loop above. The mirror is removed again before
+        # the new staging starts.
+    done
     imagePath="$mirror"
     echo " * Reading the image from the storage node over HTTPS"
     return 0

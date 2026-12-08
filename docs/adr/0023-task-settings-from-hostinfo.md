@@ -151,6 +151,30 @@ one task, so it must not reach a script that someone else wrote.
 - The re-fetch follows the same rule. Only all four values empty means NFS.
   Anything else from the re-fetch (a value that fails its grammar, some values
   empty, no values at all) fails the task.
+- The one re-fetch also covers a first 401 on a staged metadata file. A 401 is
+  the code 401 with curl exit 0 or 63 (63: an error body larger than the file's
+  `--max-filesize`). When the new digest equals the sha256 of the accepted
+  manifest, FOS fetches that file once more. When it differs, the image changed
+  on the server and no disk is written yet. FOS removes the mirror, then fetches
+  and checks the new manifest and stages every file again. The re-fetch is then
+  spent, so a 401 or a digest mismatch fails the task. A 401 on a partition
+  stream still fails the task and wipes the target.
+- FOS unsets the kernel-line names. After the kernel-line loop, the builtin
+  guard and the source of `hinfo.continue`, `funcs.sh` runs
+  `clearCmdlineContentNames()` on the four `fogcontent*` names. `bin/fog` runs
+  it again after the USB path sources its reply. So a kernel-line
+  `fogcontenttoken=x` reaches no child of a script that sources `funcs.sh`,
+  including the post-download scripts. `unset -n` runs before `unset -v`, so a
+  nameref loses only its name. A readonly nameref keeps its name, so FOS skips
+  `unset -v` for it: that step would unset the variable it points at. Each
+  unset runs in a subshell first, so a readonly name never ends the shell under
+  `set -e` or in POSIX mode. A readonly name stays set, but nothing reads it:
+  FOS takes the values only from `fogcontent.vars`. The unset does not reach a
+  process that does not source `funcs.sh`. A task boot never carries iPXE
+  `extraargs`, and no server path delivers a literal `fogcontent*` name to
+  init. So `/proc/1/environ` holds none of the four names (lab count: 0). The
+  server's strip of these names from the kernel line
+  (`BootMenuBase::stripContentArgs()`) is hygiene, not the boundary.
 - A failed stream leaves nothing bootable. partclone writes a stream to the disk
   before its sha256 can be checked. So a failed HTTPS stream or restore (a
   transfer error, a short stream, a hash mismatch) runs `wipefs -a` on its target
@@ -178,7 +202,11 @@ one task, so it must not reach a script that someone else wrote.
   named.
 - `contentCleanup()` removes the file, the header, the manifest, the hash files
   and the mirror, and unsets the four names. It runs before the post-download
-  scripts and in `handleError()`.
+  scripts and in `handleError()`. It unsets the names one at a time, as
+  `clearCmdlineContentNames()` does. Each unset is probed in a subshell first.
+  A readonly nameref gets no `unset -v`. Before, one `unset` took all four
+  names. So one readonly name ended the shell under `set -e` or in POSIX mode.
+  And a readonly nameref unset the variable it points at.
 - The boundary: the kernel line already runs commands in FOS through the `eval`
   loop at the top of `funcs.sh`. Whoever can write the kernel line (an admin who
   edits a host, a task type or `FOG_KERNEL_ARGS`) already controls the boot. This
