@@ -52,14 +52,8 @@ fwCheckIn() {
         callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
         res="$serverBody"
         if [[ $res == "##@WAIT "* ]]; then
-            echo "Waiting"
-            debugPause
-            echo -n " * ${res#\#\#@WAIT } (waiting "
-            sec2string "$waittime"
-            echo ")"
+            fwHold "$res" waittime
             count=0
-            let waittime+=30
-            usleep 30000000
             dots "Attempting to checkin"
             continue
         fi
@@ -642,19 +636,21 @@ fwReboot() {
 # bin/fog.download (a deploy with fwfirst=1, fogproject#2457 phase 4) share. It
 # runs after the caller's check-in: the scan, the installs, the staging of
 # capsules, the second pass after a capsule reboot, the results table and the
-# unmount of the ESP. $1 is "deploy" or empty.
+# unmount of the ESP. It never reboots and always returns 0, whatever the
+# per-device results are. It sets three globals for the caller:
 #
-# It stages the capsule marker as the header of bin/fog.fwupdate describes. When
-# it staged a capsule, it reboots (fwReboot) and does not return. With an empty
-# $1 it sets fwRebootNow instead, and the caller reboots after its own prompt.
-# In every other case it returns 0 with /tmp/esp unmounted, whatever the
-# per-device results are, so a deploy goes on to image the host.
+#   fwRebootNow     a capsule is staged and its marker is on the ESP
+#   fwCapsuleStaged a capsule is staged, with or without the marker
+#   fwEspBusy       /tmp/esp did not unmount
+#
+# A Firmware Update task prompts, then reboots on fwRebootNow (fwReboot). A
+# deploy reboots on fwCapsuleStaged before it images, and stops on fwEspBusy:
+# it must not write the disk under a mounted or staged ESP.
 fwRunUpdates() {
-    local mode="$1"
     local esp=/tmp/esp
     local marker=$esp/EFI/fog/fwupdate-staged
     local cod="(Updated via capsule-on-disk)"
-    local id plugin devname devversion summary cab why state nowversion
+    local id version plugin devname devversion summary cab why state nowversion
     local -a esps
     # Per device, by DeviceId: the name, the version before, the release chosen,
     # the result, and why an install did not give the new version. A capsule
@@ -663,7 +659,7 @@ fwRunUpdates() {
     local -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked fwSkip
     local -a fwIds=() capsules=() staged=()
     local updates="" secondPass="" bitlocker="" espWhy=""
-    fwRebootNow=""
+    fwRebootNow="" fwCapsuleStaged="" fwEspBusy=""
 
     # The ESP. With exactly one, it is mounted read-write at /tmp/esp, and
     # FWUPD_UEFI_ESP_PATH names it for every fwupdtool call, the scans too. fwupd
@@ -835,17 +831,21 @@ fwRunUpdates() {
         fi
     done
 
-    # The marker goes on the ESP before the reboot. If it cannot be written, the
-    # task completes instead: a reboot without it would stage the capsule again.
-    # The firmware still applies the staged capsule at the next boot.
+    # The marker goes on the ESP before the reboot. If it cannot be written, a
+    # Firmware Update task completes instead (fwRebootNow stays empty): a reboot
+    # without it would run no second pass. A deploy reboots anyway, on
+    # fwCapsuleStaged, because it must not image over a staged capsule. Its next
+    # boot runs a first pass, and the fresh scan shows the new version, so the
+    # capsule is not staged again. The firmware applies it at that reboot.
     if [[ ${#staged[@]} -gt 0 ]]; then
+        fwCapsuleStaged=1
         dots "Writing the capsule marker"
         if mkdir -p "${marker%/*}" 2>/dev/null && for id in "${staged[@]}"; do printf '%s %s\n' "$id" "${fwNew[$id]}"; done > "$marker" 2>/dev/null; then
             echo "Done"
             fwRebootNow=1
         else
             echo "Failed"
-            echo ' * Could not write \EFI\fog\fwupdate-staged on the ESP, so the task completes without checking the capsule'
+            echo ' * Could not write \EFI\fog\fwupdate-staged on the ESP, so FOS does not check the capsule after it applies'
             for id in "${staged[@]}"; do
                 fwResult[$id]="staged, not checked: FOS could not write its marker"
             done
@@ -910,8 +910,7 @@ fwRunUpdates() {
     # writes the disk.
     if [[ -n $FWUPD_UEFI_ESP_PATH ]] && ! umount "$esp" > /dev/null 2>&1; then
         echo " * Could not unmount the EFI system partition"
+        fwEspBusy=1
     fi
-    # A deploy reboots here. A Firmware Update task reboots after its prompt.
-    [[ $mode == deploy && -n $fwRebootNow ]] && fwReboot
     return 0
 }

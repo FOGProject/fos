@@ -11,8 +11,8 @@
 #
 #   fwupdtool, timeout, curl, usleep, dmidecode, reboot, sync, lsblk, blkid, dd,
 #   mount, umount  on PATH, the same as tests/checks/firmware-update.sh (the
-#       fwupdtool double and the disk doubles are copies of its design; the
-#       devices are its fixture). The curl double answers Pre_Stage1.php with
+#       fwupdtool double and the disk doubles are the shared ones in
+#       tests/lib/; the devices are its fixture). The curl double answers Pre_Stage1.php with
 #       ##@GO, or with a hold for the first FAKE_CHECKIN_N calls.
 #   fwLoadMetadata, fwCabFetch  stubbed in the sandbox copy of fwupd-funcs.sh.
 #       The trust chain (LVFS signature, CAB SHA-256) is not what changed; it
@@ -41,6 +41,7 @@ FWU="${FWUPDATE_SCRIPT:-$OVERLAY/bin/fog.fwupdate}"
 FWLIB="${FWUPD_FUNCS:-$REPO_LIB/fwupd-funcs.sh}"
 . "$HERE/../lib/curl-writeout.sh"
 . "$HERE/../lib/disk-doubles.sh"
+. "$HERE/../lib/fwupdtool-double.sh"
 
 [[ -f $REPO_LIB/funcs.sh && -f $DL && -f $CHK && -f $FWU && -f $FWLIB ]] || { echo "ERROR: cannot find the scripts under test" >&2; exit 2; }
 command -v jq > /dev/null || { echo "ERROR: jq is required" >&2; exit 2; }
@@ -80,7 +81,15 @@ sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     "$FWLIB" > "$SANDBOX/fwupd-funcs.sh"
 cat >> "$SANDBOX/fwupd-funcs.sh" <<'EOF'
 # Trust is checked by firmware-update.sh. Here both steps succeed.
-fwLoadMetadata() { mkdir -p "$lvfs"; fwMetaWhy=""; return 0; }
+# fog.conf names a metadata file, as the real step leaves it, so the fwupdtool
+# double lists Releases.
+fwLoadMetadata() {
+    mkdir -p "$lvfs"
+    : > "$FIX/firmware.xml.zst"
+    printf 'MetadataURI=file://%s\n' "$FIX/firmware.xml.zst" > "$SANDBOX/etc/fwupd/remotes.d/fog.conf"
+    fwMetaWhy=""
+    return 0
+}
 fwCabFetch() { mkdir -p "$lvfs"; : > "$lvfs/$1"; return 0; }
 EOF
 
@@ -148,47 +157,10 @@ curl_writeout "$code" "" "$@"
 EOF
 chmod +x "$STUBBIN/curl"
 
-# fwupdtool, as in firmware-update.sh: get-devices prints the fixture, with the
-# effect of each install so far. An install on a uefi_capsule device stages the
-# capsule on the ESP (the device keeps its version, UpdateState 4).
-cat > "$FWBIN/fwupdtool" <<'EOF'
-#!/bin/bash
-echo "$*" >> "$SANDBOX/fwupdtool.calls"
-asjson() { jq -Rn '[inputs | split(" ") | {key: .[0], value: .[1]}] | from_entries' < "$1" 2>/dev/null; }
-case $1 in
-    get-devices)
-        echo scan >> "$SANDBOX/order.log"
-        installed=$(asjson "$SANDBOX/installed.list")
-        staged=$(asjson "$SANDBOX/staged.list")
-        applied=$(asjson "$SANDBOX/applied.list")
-        jq --argjson inst "${installed:-{\}}" --argjson staged "${staged:-{\}}" --argjson applied "${applied:-{\}}" --arg after "${FAKE_AFTER:-done}" '.Devices |= map(
-            (if $applied[.DeviceId // ""] == null then . else .Version = $applied[.DeviceId] end)
-            | (if $staged[.DeviceId // ""] == null then . else .UpdateState = 4 end)
-            | if $inst[.DeviceId // ""] == null then .
-              elif $after == "done" then .Version = $inst[.DeviceId]
-              else . end)' "$FIX/getdevices.json"
-        ;;
-    install)
-        version=$(jq -r --arg cab "${2##*/}" '[.Devices[].Releases[]? | select(any(.Locations[]?; endswith("/" + $cab))) | .Version][0]' "$FIX/getdevices.json")
-        plugin=$(jq -r --arg id "$3" 'first(.Devices[] | select(.DeviceId == $id) | .Plugin) // ""' "$FIX/getdevices.json")
-        echo "install $plugin" >> "$SANDBOX/order.log"
-        if [[ $plugin == uefi_capsule ]]; then
-            if [[ ! -d ${FWUPD_UEFI_ESP_PATH:-} ]]; then
-                echo "failed to get ESP: failed to get system bus"
-                exit 1
-            fi
-            mkdir -p "$FWUPD_UEFI_ESP_PATH/EFI/UpdateCapsule"
-            echo "capsule $3" > "$FWUPD_UEFI_ESP_PATH/EFI/UpdateCapsule/fwupd-$3.cap"
-            echo "$3 $version" >> "$SANDBOX/staged.list"
-        else
-            echo "$3 $version" >> "$SANDBOX/installed.list"
-        fi
-        echo "Successfully installed firmware"
-        ;;
-esac
-exit 0
-EOF
-chmod +x "$FWBIN/fwupdtool"
+# fwupdtool: the double of tests/lib/fwupdtool-double.sh. With ORDER_LOG set it
+# logs "scan" and "install <plugin>". An install on a uefi_capsule device stages
+# the capsule on the ESP (the device keeps its version, UpdateState 4).
+write_fwupdtool_double "$FWBIN"
 
 printf '#!/bin/bash\nif [[ $2 == fwupdtool ]]; then shift; exec "$@"; fi\nshift; exec "$@"\n' > "$STUBBIN/timeout"
 printf '#!/bin/bash\necho "usleep $*" >> "$SANDBOX/usleep.calls"\nexit 0\n' > "$STUBBIN/usleep"
@@ -206,6 +178,8 @@ mv "$STUBBIN/umount" "$STUBBIN/umount.real"
 cat > "$STUBBIN/umount" <<'EOF'
 #!/bin/bash
 echo "umount" >> "$SANDBOX/order.log"
+# FAKE_UMOUNT_FAIL: the ESP stays mounted, as with a busy volume.
+[[ -n $FAKE_UMOUNT_FAIL ]] && exit 32
 exec "$(dirname "$0")/umount.real" "$@"
 EOF
 chmod +x "$STUBBIN/umount"
@@ -258,7 +232,7 @@ reset() {
         cod) cp "$SANDBOX/getdevices.cod.json" "$FIX/getdevices.json" ;;
         *) cp "$FIXTURE_ORIG" "$FIX/getdevices.json" ;;
     esac
-    FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST=""
+    FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST="" FAKE_UMOUNT_FAIL=""
 }
 # The host restarts after a capsule run: /tmp is gone, the logs start again,
 # and the firmware applies each staged capsule. The ESP stays.
@@ -275,7 +249,8 @@ run() {
     OUT="$(
         set +u
         export PATH="$FWBIN:$STUBBIN:$PATH"
-        export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY
+        export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL
+        export ORDER_LOG="$SANDBOX/order.log"
         unset FWUPD_UEFI_ESP_PATH fwfirst
         [[ -n $FWFIRST ]] && export fwfirst="$FWFIRST"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" img=testimg
@@ -441,6 +416,44 @@ run fog.download
 why=""
 [[ $OUT != *"waiting"* && $(count checkin-hold) -eq 0 ]] || why="waited on a go"
 note "fog.checkin proceeds on ##@GO without a wait" "$why"
+
+# 14. A deploy that staged a capsule whose marker cannot be written (a file
+# named EFI/fog is in the way) still reboots before it images, and never
+# completes. Without the marker the next boot runs a first pass.
+reset cod
+host_windows
+mkdir -p "$SANDBOX/devs/sda1.fs/EFI"
+: > "$SANDBOX/devs/sda1.fs/EFI/fog"
+FWFIRST=1
+run fog.download
+why=$(in_order checkin scan post install scan post umount reboot)
+[[ $(count "install uefi_capsule") -eq 1 ]] || why=$(join_why "$why" "the capsule was not staged")
+[[ $(count deploy) -eq 0 && $(count complete) -eq 0 ]] || why=$(join_why "$why" "deployed or completed over a staged capsule")
+[[ $OUT == *"staged, not checked"* ]] || why=$(join_why "$why" "no staged-not-checked result")
+note "a deploy with a staged capsule and no marker still reboots before it images" "$why"
+
+# 15. A deploy whose ESP does not unmount stops with an error and writes no disk.
+reset nocap
+host_windows
+FWFIRST=1
+FAKE_UMOUNT_FAIL=1
+run fog.download
+why=""
+[[ $OUT == *"An error has been detected"* && $OUT == *"Could not unmount the EFI system partition after the firmware updates"* ]] || why="no error banner or message"
+[[ $RC == 1 ]] || why=$(join_why "$why" "exit status $RC, not 1")
+[[ $(count deploy) -eq 0 && $(count checkimgvar) -eq 0 ]] || why=$(join_why "$why" "the deploy went on")
+note "a deploy whose ESP does not unmount stops with an error" "$why"
+
+# 16. The same unmount failure in a Firmware Update task is unchanged: it prints
+# the line and the task completes.
+reset nocap
+host_windows
+FAKE_UMOUNT_FAIL=1
+run fog.fwupdate
+why=""
+[[ $OUT == *"Could not unmount the EFI system partition"* && $OUT != *"An error has been detected"* ]] || why="the task did not print its line, or it raised an error"
+[[ $(count complete) -eq 1 ]] || why=$(join_why "$why" "the task did not complete")
+note "an unmount failure in a Firmware Update task prints a line and completes" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

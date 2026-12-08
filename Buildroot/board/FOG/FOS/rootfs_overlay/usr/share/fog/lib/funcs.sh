@@ -2481,6 +2481,23 @@ sec2string() {
     (($i > 0)) && printf '%d%s' "$i" "$minspace"
     (($s > 0)) && printf '%d' "$s"
 }
+# One wait on a ##@WAIT hold (fogproject#2457): the server keeps a firmware-first
+# task outside its firmware window or over its limit of running updates. Prints
+# the server's text and how long the host has waited, sleeps 30 seconds, and adds
+# 30 to the caller's wait counter. The caller prints the next "dots" label.
+#
+# $1 the check-in reply, which starts with ##@WAIT
+# $2 the NAME of the caller's variable that counts the seconds waited
+fwHold() {
+    local reply="$1"
+    echo "Waiting"
+    debugPause
+    echo -n " * ${reply#\#\#@WAIT } (waiting "
+    sec2string "${!2}"
+    echo ")"
+    printf -v "$2" '%s' "$((${!2} + 30))"
+    usleep 30000000
+}
 # Returns the disk based off the partition passed
 #
 # $1 is the partition to grab the disk from

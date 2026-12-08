@@ -172,7 +172,9 @@ completes. FOS writes nothing to the dbx.
 - `lvfs.conf` and `lvfs-testing.conf` in the overlay set `Enabled=false`, so
   fwupd never reaches the internet.
 - Guarded by `tests/checks/firmware-update.sh`, including a forged `Id` and a
-  forged signer name, and the capsule cases. `tests/checks/firmware-dbx.sh`
+  forged signer name, and the capsule cases. `tests/checks/firmware-first.sh`
+  guards the firmware-first deploy (`fwfirst=1`, fogproject#2457 phase 4).
+  `tests/checks/firmware-dbx.sh`
   guards the dbx task. It runs the real `openssl` against a test PKI.
   `tests/checks/openssl-binary-present.sh` checks that the configs build the
   openssl tool.

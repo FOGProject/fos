@@ -225,6 +225,7 @@ tests/checks/fos-scripts.sh              # the scripts FOS runs as root come fro
 tests/checks/kernel-line.sh              # the kernel-line loop in funcs.sh and S40network: a failing word (a=x;b=1, i915.modeset=0) never ends a set -e shell, and the next word still sets (fos#254)
 tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
 tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule staged on the ESP then judged after the reboot, BitLocker/ESP/no-cod skips, dbx left to fog.fwdbx, verdict from the re-scan (ADR-0025); -b: overlay remotes vs fwupd's built ones
+tests/checks/firmware-first.sh           # firmware-first deploy: fog.download with fwfirst=1 runs fwRunUpdates after its check-in; capsule reboot with or without the marker; an ESP that stays mounted stops the deploy; fog.checkin waits on ##@WAIT (fogproject#2457 phase 4)
 tests/checks/firmware-dbx.sh             # fog.fwdbx: refused on BitLocker, on a revoked FOG shim or ESP *.efi (hash or X.509, real openssl), on an unchecked entry type; no --force (ADR-0025, fos#248)
 tests/checks/openssl-binary-present.sh   # the fs configs that build fwupd also build the openssl tool fog.fwdbx runs (fos#248)
 tests/checks/network-discovery.sh        # fog.netdiscovery: LLDP listen on every physical NIC, one reason line when nothing is heard, post through a file, every failure completes (fogproject#2477)
@@ -584,7 +585,7 @@ and add a new ADR for any similarly hard-to-reverse decision:
   cannot load. Any exit code but 0 or 2 refuses. Never pass `--force` to
   `fwupdtool`.
   Guarded by `tests/checks/firmware-update.sh`,
-  `tests/checks/firmware-dbx.sh` and `tests/checks/openssl-binary-present.sh`.
+  `tests/checks/firmware-first.sh`, `tests/checks/firmware-dbx.sh` and `tests/checks/openssl-binary-present.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 

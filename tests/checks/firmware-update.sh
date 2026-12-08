@@ -86,6 +86,7 @@ FWU="${FWUPDATE_SCRIPT:-$OVERLAY/bin/fog.fwupdate}"
 FWLIB="${FWUPD_FUNCS:-$REPO_LIB/fwupd-funcs.sh}"
 . "$HERE/../lib/curl-writeout.sh"
 . "$HERE/../lib/disk-doubles.sh"
+. "$HERE/../lib/fwupdtool-double.sh"
 
 [[ -f $REPO_LIB/funcs.sh && -f $FWU && -f $FWLIB ]] || { echo "ERROR: cannot find funcs.sh, fwupd-funcs.sh or fog.fwupdate" >&2; exit 2; }
 REAL_DD=$(command -v dd)
@@ -199,61 +200,10 @@ curl_writeout "$code" "" "$@"
 EOF
 chmod +x "$STUBBIN/curl"
 
-# fwupdtool: get-devices prints the fixture, with Releases only while fog.conf
-# names a metadata file that exists, then the effect of each install so far.
-# install records its arguments, where its stdin points, and the device and
-# version in installed.list.
-cat > "$FWBIN/fwupdtool" <<'EOF'
-#!/bin/bash
-echo "$*" >> "$SANDBOX/fwupdtool.calls"
-# Every call of every case, never reset: the --force case reads it at the end.
-echo "$*" >> "$SANDBOX/fwupdtool.all"
-echo "$1 ESP=${FWUPD_UEFI_ESP_PATH-unset}" >> "$SANDBOX/fwupdtool.env"
-# A version per device from a list of "<DeviceId> <version>" lines.
-asjson() { jq -Rn '[inputs | split(" ") | {key: .[0], value: .[1]}] | from_entries' < "$1" 2>/dev/null; }
-case $1 in
-    get-devices)
-        [[ -n $FAKE_SCAN_RC ]] && { echo "Failed to load: scan broke" >&2; exit "$FAKE_SCAN_RC"; }
-        [[ -n $FAKE_RESCAN_RC && -s $SANDBOX/installed.list ]] && { echo "Failed to load: rescan broke" >&2; exit "$FAKE_RESCAN_RC"; }
-        meta=$(sed -n 's#^MetadataURI=file://##p' "$SANDBOX/etc/fwupd/remotes.d/fog.conf" 2>/dev/null)
-        filter='.'
-        [[ -n $meta && -f $meta ]] || filter='del(.Devices[].Releases)'
-        installed=$(asjson "$SANDBOX/installed.list")
-        staged=$(asjson "$SANDBOX/staged.list")
-        applied=$(asjson "$SANDBOX/applied.list")
-        # fwupd 2.0.4 printed this on stdout before the JSON in the lab boot.
-        echo 'See https://github.com/fwupd/fwupd/wiki/PluginFlag:capsules-unsupported for more information.'
-        jq --argjson inst "${installed:-{\}}" --argjson staged "${staged:-{\}}" --argjson applied "${applied:-{\}}" --arg after "${FAKE_AFTER:-done}" "$filter"' | .Devices |= map(
-            (if $applied[.DeviceId // ""] == null then . else .Version = $applied[.DeviceId] end)
-            | (if $staged[.DeviceId // ""] == null then . else .UpdateState = 4 end)
-            | if $inst[.DeviceId // ""] == null then .
-              elif $after == "done" then .Version = $inst[.DeviceId]
-              elif $after == "pending" then .UpdateState = 4
-              else . end)' "$FIX/getdevices.json"
-        ;;
-    install)
-        echo "stdin=$(readlink /proc/self/fd/0)" >> "$SANDBOX/fwupdtool.calls"
-        version=$(jq -r --arg cab "${2##*/}" '[.Devices[].Releases[]? | select(any(.Locations[]?; endswith("/" + $cab))) | .Version][0]' "$FIX/getdevices.json")
-        plugin=$(jq -r --arg id "$3" 'first(.Devices[] | select(.DeviceId == $id) | .Plugin) // ""' "$FIX/getdevices.json")
-        if [[ $plugin == uefi_capsule ]]; then
-            [[ -n $FAKE_CAPSULE_RC ]] && { echo "failed to write capsule"; exit "$FAKE_CAPSULE_RC"; }
-            if [[ ! -d ${FWUPD_UEFI_ESP_PATH:-} ]]; then
-                echo "failed to get ESP: failed to get system bus"
-                exit 1
-            fi
-            mkdir -p "$FWUPD_UEFI_ESP_PATH/EFI/UpdateCapsule"
-            echo "capsule $3" > "$FWUPD_UEFI_ESP_PATH/EFI/UpdateCapsule/fwupd-$3.cap"
-            echo "$3 $version" >> "$SANDBOX/staged.list"
-        else
-            echo "$3 $version" >> "$SANDBOX/installed.list"
-        fi
-        echo "Writing…"
-        echo "Successfully installed firmware"
-        ;;
-esac
-exit 0
-EOF
-chmod +x "$FWBIN/fwupdtool"
+# fwupdtool: the double of tests/lib/fwupdtool-double.sh. It prints the fixture,
+# with Releases only while fog.conf names a metadata file that exists, then the
+# effect of each install so far.
+write_fwupdtool_double "$FWBIN"
 
 # jcat-tool verify, as libjcat 0.2.3 prints it.
 cat > "$JCATBIN/jcat-tool" <<'EOF'

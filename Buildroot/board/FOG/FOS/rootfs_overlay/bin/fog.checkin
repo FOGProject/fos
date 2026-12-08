@@ -66,13 +66,7 @@ checkin() {
             # A hold: the server keeps a firmware-first deploy outside its
             # firmware window or over its limit of running updates
             # (fogproject#2457). Wait as fwCheckIn does, with the server's text.
-            echo "Waiting"
-            debugPause
-            echo -n " * ${res#\#\#@WAIT } (waiting "
-            sec2string "$waittime"
-            echo ")"
-            let waittime+=30
-            usleep 30000000
+            fwHold "$res" waittime
             dots "Attempting to check in"
             continue
         fi
