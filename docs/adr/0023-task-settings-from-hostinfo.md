@@ -216,6 +216,45 @@ one task, so it must not reach a script that someone else wrote.
 
 Guarded by `tests/checks/https-deploy.sh`.
 
+### Addendum: the post-init and post-download scripts (fogproject#2545)
+
+On an HTTPS deploy (a deploy, not multicast, with usable content values), FOS
+fetches both script trees from the storage node over HTTPS, with the same pin
+and token.
+
+- `stageContentScripts <tree> <base>` reads `op=scripts`, checks the listing
+  (parse, folder name, the path grammar of `contentPathsOk()`, the caps), and
+  fetches each file with `--max-filesize <size>`. Each file must match its
+  sha256 and size. Each file gets mode 755. Every failure fails the task
+  (`contentFail()`). A 404 on the listing means an older FOG server.
+- The scripts are trusted the same way as the share: the listing comes from
+  the storage node, and the FOG server does not sign it. The hash check
+  detects a damaged transfer, not a hostile node.
+- Post-init: `preparePostInitScripts()` stages the tree in `/imagesinit`,
+  removes the header file, unsets the `ct*` names, and sets `$postinitpath`.
+  `bin/fog` then sources `fog.postinit` at its top level, so a `declare` in a
+  script stays global. `finishPostInitScripts()` removes the staged tree. Every
+  other boot mounts the share over NFS, as before.
+- Post-download: `fog.download` stages the tree in `/tmp/fogscripts` before
+  any disk write. `completeTasking()` sources `fog.postdownload` only from
+  that folder, never from a path under `/images`. After the restore, the share
+  is mounted read-only, best effort, for data such as `/images/drivers`. A
+  failed mount prints one line. Nothing is bound over
+  `/images/postdownloadscripts`. The share can swap a folder there for a
+  symlink between a check and a mount, and a bind follows a symlink. A script
+  must name its own files through `${postdownpath}`. A hard-coded
+  `/images/postdownloadscripts/...` path reads the NFS share, if it is
+  mounted, and nothing checks that share.
+- `completeTasking()` fails the task when `${postdownpath}` is not
+  `$contentScriptsDir/`. `bin/fog.download` and `completeTasking()` both hold
+  the `/tmp/fogscripts` literal, so the guard catches a change to only one.
+- On the NFS post-init path, a share with `.mntcheck` and no `fog.postinit`
+  sources nothing. Before, `bin/fog` sourced a relative `fog.postinit` with an
+  empty `$postinitpath`, which searches `PATH`.
+- Behavior change: on an HTTPS deploy, a failed late share mount or a missing
+  `.mntcheck` no longer fails the task. The image is already written and
+  checked.
+
 ## Amendment: the report token (fogproject#2549)
 
 Six report endpoints need a token: firmware, disk health, inventory,

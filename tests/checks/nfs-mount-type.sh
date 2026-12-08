@@ -34,6 +34,8 @@
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/bin"
+# The post-init mount is in funcs.sh (preparePostInitScripts, fogproject#2545).
+LIB="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib"
 
 fails=0
 checked=0
@@ -49,7 +51,7 @@ while IFS=: read -r file line text; do
         echo "  checked $(basename "$file"):$line"
     fi
 # An optional "if " prefix covers a mount used as a condition (fog.perftest).
-done < <(grep -rn '^[[:space:]]*\(if \)\{0,1\}mount .*nolock' "$BIN")
+done < <(grep -rn '^[[:space:]]*\(if \)\{0,1\}mount .*nolock' "$BIN" "$LIB")
 
 if [[ $checked -eq 0 ]]; then
     echo "FAIL: found no nolock mounts at all -- has the storage mount moved?"
