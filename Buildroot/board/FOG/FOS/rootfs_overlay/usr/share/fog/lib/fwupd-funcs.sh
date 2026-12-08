@@ -38,14 +38,31 @@ jqrelease='def fogrel: {Version: (.Version // ""), Url: ([.Locations[]? | select
 
 # Checks in with the server until it answers ##@GO, as every task does.
 # sysuuid stays set for the rest of the task.
+#
+# A reply that starts with ##@WAIT is a hold: the server keeps the task outside
+# its firmware window or over its limit of running updates (fogproject#2457).
+# The host waits for it without a limit, as fog.checkin waits in a queue, and
+# every wait resets the failure count. Any other reply keeps the 10-try limit.
 fwCheckIn() {
-    local res="" count=0
+    local res="" count=0 waittime=0
     dots "Attempting to checkin"
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $res != "##@GO" ]]; do
         callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
         res="$serverBody"
+        if [[ $res == "##@WAIT "* ]]; then
+            echo "Waiting"
+            debugPause
+            echo -n " * ${res#\#\#@WAIT } (waiting "
+            sec2string "$waittime"
+            echo ")"
+            count=0
+            let waittime+=30
+            usleep 30000000
+            dots "Attempting to checkin"
+            continue
+        fi
         if [[ $count -ge 10 ]]; then
             echo "Failed"
             debugPause
