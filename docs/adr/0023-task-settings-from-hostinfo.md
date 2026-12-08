@@ -216,6 +216,36 @@ one task, so it must not reach a script that someone else wrote.
 
 Guarded by `tests/checks/https-deploy.sh`.
 
+### Addendum: the post-init and post-download scripts (fogproject#2545)
+
+On an HTTPS deploy (a deploy, not multicast, with usable content values), FOS
+fetches both script trees from the storage node over HTTPS, with the same pin
+and token.
+
+- `stageContentScripts <tree> <base>` reads `op=scripts`, checks the listing
+  (parse, folder name, the path grammar of `contentPathsOk()`, the caps), and
+  fetches each file with `--max-filesize <size>`. Each file must match its
+  sha256 and size. Each file gets mode 755. Every failure fails the task
+  (`contentFail()`). A 404 on the listing means an older FOG server.
+- The scripts are trusted the same way as the share: the listing comes from
+  the storage node, and the FOG server does not sign it. The hash check
+  detects a damaged transfer, not a hostile node.
+- Post-init: `preparePostInitScripts()` stages the tree in `/imagesinit`,
+  removes the header file, unsets the `ct*` names, and sets `$postinitpath`.
+  `bin/fog` then sources `fog.postinit` at its top level, so a `declare` in a
+  script stays global. `finishPostInitScripts()` removes the staged tree. Every
+  other boot mounts the share over NFS, as before.
+- Post-download: `fog.download` stages the tree in `/tmp/fogscripts` before
+  any disk write. `completeTasking()` sources `fog.postdownload` only from
+  that folder, never from a path under `/images`. After the restore, the share
+  is mounted read-only, best effort, for data such as `/images/drivers`. A
+  failed mount prints one line. The staged folder is bound over a real
+  `/images/postdownloadscripts` folder, best effort. A symlink there is never
+  bound, because a bind follows it.
+- Behavior change: on an HTTPS deploy, a failed late share mount or a missing
+  `.mntcheck` no longer fails the task. The image is already written and
+  checked.
+
 ## Amendment: the report token (fogproject#2549)
 
 Six report endpoints need a token: firmware, disk health, inventory,

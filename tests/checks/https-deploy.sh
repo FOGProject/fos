@@ -256,7 +256,7 @@ buildStore() {
     rm -rf "$NODE/store"
     mkdir -p "$NODE/store/postdownloadscripts/lib" "$NODE/store/dev/postinitscripts/sub"
     cat > "$NODE/store/postdownloadscripts/fog.postdownload" <<'EOS'
-echo "POSTDOWNLOAD imagePath=[$imagePath] token=[${ctToken+set}] from=https" >> "$SANDBOX/events.log"
+echo "POSTDOWNLOAD imagePath=[$imagePath] token=[${ctToken+set}] path=[$postdownpath] from=https" >> "$SANDBOX/events.log"
 echo "MODES $(stat -c %a "${postdownpath}fog.postdownload" "${postdownpath}lib/helper.sh" | tr '\n' ' ')" >> "$SANDBOX/events.log"
 "${postdownpath}lib/helper.sh" >> "$SANDBOX/events.log" 2>&1
 [[ -f $SANDBOX/images/drivers/x ]] && echo "DRIVERS [$(cat "$SANDBOX/images/drivers/x")]" >> "$SANDBOX/events.log"
@@ -265,6 +265,7 @@ EOS
 echo "POSTINIT path=[$postinitpath] token=[${ctToken+set}] url=[${ctUrl+set}] hdr=[$([[ -e $SANDBOX/tmp/fogcontent.hdr ]] && echo yes || echo no)] vars=[$([[ -e $SANDBOX/tmp/fogcontent.vars ]] && echo yes || echo no)] from=https" >> "$SANDBOX/events.log"
 echo "MODES $(stat -c %a "${postinitpath}fog.postinit" "${postinitpath}sub/helper.sh" | tr '\n' ' ')" >> "$SANDBOX/events.log"
 "${postinitpath}sub/helper.sh" >> "$SANDBOX/events.log" 2>&1
+declare -x PIFOO=https
 EOS
     printf '#!/bin/bash\necho "HELPER ran"\n' > "$NODE/store/postdownloadscripts/lib/helper.sh"
     printf '#!/bin/bash\necho "HELPER ran"\n' > "$NODE/store/dev/postinitscripts/sub/helper.sh"
@@ -1245,9 +1246,10 @@ EOF
 printf 'echo "CHECKMOUNT" >> "$SANDBOX/events.log"\n' > "$SANDBOX/bin/fog.checkmount"
 # mount and umount doubles (fogproject#2545). Each call goes to mount.log and
 # writes one event. An NFS mount copies $SANDBOX/share (the node's export) into
-# the target; $NFS_MOUNT_FAIL fails it. A bind mount resolves a symlink
-# target as the kernel does and replaces what the target shows with the
-# source; a target that does not exist fails it.
+# the target; $NFS_MOUNT_FAIL fails it, and with $NFS_RO_STRICT a ro mount
+# leaves the target read-only, as a read-only NFS mount is. A bind mount
+# resolves a symlink target as the kernel does and replaces what the target
+# shows with the source; a target that does not exist, or $BIND_FAIL, fails it.
 cat > "$SANDBOX/bin/mount" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$SANDBOX/mount.log"
@@ -1263,6 +1265,7 @@ done
 src="${args[0]}"; dst="${args[1]}"
 if [[ $o == bind ]]; then
     echo "BIND ${dst#"$SANDBOX"/}" >> "$SANDBOX/events.log"
+    [[ -n $BIND_FAIL ]] && { echo "mount: $dst: permission denied." >&2; exit 32; }
     real=$(readlink -f "$dst")
     [[ -d $real && -d $src ]] || { echo "mount: $dst: mount point does not exist." >&2; exit 32; }
     rm -rf "$real"
@@ -1272,6 +1275,7 @@ fi
 echo "NFSMOUNT -t $t $o ${dst#"$SANDBOX"/}" >> "$SANDBOX/events.log"
 [[ -n $NFS_MOUNT_FAIL ]] && { echo "mount: mounting $src on $dst failed: Connection refused" >&2; exit 32; }
 [[ -d $SANDBOX/share ]] && cp -a "$SANDBOX/share/." "$dst/"
+[[ -n $NFS_RO_STRICT && ,$o, == *,ro,* ]] && chmod a-w "$dst"
 exit 0
 EOF
 printf '#!/bin/bash\necho "$*" >> "$SANDBOX/mount.log"\necho "UMOUNT ${1#"$SANDBOX"/}" >> "$SANDBOX/events.log"\nexit 0\n' > "$SANDBOX/bin/umount"
@@ -1305,13 +1309,15 @@ bash \"\${DLRUN:-\$SANDBOX/dl/fog.download}\""
 }
 IMG12="$SANDBOX/images/win"
 # HTTPS: the post-download tree over HTTPS before the restore, then the share
-# read-only for data, the staged tree bound over its scripts folder, and the
-# HTTPS copy of the post-download scripts (fogproject#2545)
-HTTPS_POST="$(printf 'POSTDOWNLOAD imagePath=[%s] token=[] from=https\nMODES 755 755 \nHELPER ran' "$IMG12")"
-HTTPS_EV="$(printf 'SCRIPTS postdownload\nSCRIPT postdownload fog.postdownload\nSCRIPT postdownload lib/helper.sh\nRESTORE yes\nUMOUNT images\nNFSMOUNT -t nfs ro,nolock,rsize=32768,noatime images\nBIND images/postdownloadscripts\n%s' "$HTTPS_POST")"
+# read-only for data, and the post-download scripts from the staged folder in
+# /tmp, never from /images (fogproject#2545)
+STAGED12="$SANDBOX/tmp/fogscripts/postdownloadscripts/"
+HTTPS_POST="$(printf 'POSTDOWNLOAD imagePath=[%s] token=[] path=[%s] from=https\nMODES 755 755 \nHELPER ran' "$IMG12" "$STAGED12")"
+HTTPS_HEAD="$(printf 'SCRIPTS postdownload\nSCRIPT postdownload fog.postdownload\nSCRIPT postdownload lib/helper.sh\nRESTORE yes\nUMOUNT images\nNFSMOUNT -t nfs ro,nolock,rsize=32768,noatime images')"
+HTTPS_EV="$HTTPS_HEAD"$'\n'"$HTTPS_POST"
 dl_run "$SANDBOX/reply12.txt" "" NODE_TOKENS="$TOKEN"
 check "$RC" 0 'HTTPS deploy through fog.download: completes'
-check "$EV" "$HTTPS_EV" 'HTTPS deploy: the post-download tree is fetched before the restore; after it, the share is mounted read-only, the staged tree is bound over postdownloadscripts, and the HTTPS copy runs with imagePath on the share and no token'
+check "$EV" "$HTTPS_EV" 'HTTPS deploy: the post-download tree is fetched before the restore; after it, the share is mounted read-only, and the scripts run from the staged folder with imagePath on the share and no token'
 hasnt "$EV" "CHECKMOUNT" 'HTTPS deploy: fog.checkmount never runs'
 hasnt "$OUT" "Checking Mounted File System" 'HTTPS deploy: no .mntcheck test'
 check "$(grep -c -e '-t nfs' "$SANDBOX/mount.log")" 1 'HTTPS deploy: one NFS mount, after the restore'
@@ -1333,22 +1339,33 @@ hasnt "$EV" "MOUNT" 'HTTPS deploy with a 404: no NFS mount'
 dl_run "$SANDBOX/reply12.txt" "" NFS_MOUNT_FAIL=1
 check "$RC" 0 'HTTPS deploy with a failed share mount: the task completes'
 has "$OUT" " * No NFS share for the post-download scripts' data: mount: mounting" 'HTTPS deploy with a failed share mount: the one line, with the reason'
-has "$EV" "$(printf 'BIND images/postdownloadscripts\n%s' "$HTTPS_POST")" 'HTTPS deploy with a failed share mount: the staged tree is bound, and the HTTPS copy runs'
-# HTTPS, and the share has no .mntcheck: no test, the deploy completes, no blame.php
+has "$EV" "$HTTPS_POST" 'HTTPS deploy with a failed share mount: the staged scripts run'
+# HTTPS, and the share has no .mntcheck: no test, the deploy completes, no
+# blame.php. Its real postdownloadscripts folder gets the best-effort bind.
 mkdir -p "$SANDBOX/share/postdownloadscripts"
 dl_run "$SANDBOX/reply12.txt" ""
 rm -rf "$SANDBOX/share"
 check "$RC" 0 'HTTPS deploy with no .mntcheck on the share: the task completes'
-check "$EV" "$HTTPS_EV" 'HTTPS deploy with no .mntcheck on the share: the HTTPS copy runs'
+check "$EV" "$HTTPS_HEAD"$'\nBIND images/postdownloadscripts\n'"$HTTPS_POST" 'HTTPS deploy with no .mntcheck on the share: the staged folder is bound over the real folder, and the staged scripts run'
 hasnt "$(cat "$SANDBOX/argv.log" 2>/dev/null)" "blame.php" 'HTTPS deploy with no .mntcheck: no blame.php request'
-# HTTPS with an empty listing, and the share holds a fog.postdownload: in its
-# folder, or behind a symlink. The empty staged folder is bound over it, so
-# the NFS copy is never sourced.
-mv "$NODE/store/postdownloadscripts" "$SANDBOX/store.pd"
+# HTTPS, and the read-only share has no postdownloadscripts folder: nothing is
+# made on the share, and the staged scripts still run (no EROFS failure after
+# the disk is written)
+mkdir -p "$SANDBOX/share/drivers"
+dl_run "$SANDBOX/reply12.txt" "" NFS_RO_STRICT=1
+chmod u+w "$SANDBOX/images"
+rm -rf "$SANDBOX/share"
+check "$RC" 0 'HTTPS deploy, read-only share with no postdownloadscripts folder: the deploy completes'
+check "$EV" "$HTTPS_EV" 'HTTPS deploy, read-only share with no postdownloadscripts folder: no bind, and the staged scripts run'
+check "$([[ -e $SANDBOX/images/postdownloadscripts ]] && echo made || echo absent)" absent 'HTTPS deploy, read-only share with no postdownloadscripts folder: nothing is made on the share'
+# HTTPS, and the share holds its own fog.postdownload: in a folder whose bind
+# fails, behind a symlink (never bound), or in a folder with an empty listing.
+# FOS never sources a path under /images on an HTTPS deploy, so the NFS copy
+# never runs.
 NFS_POST='echo "POSTDOWNLOAD from=nfs" >> "$SANDBOX/events.log"'
-for shape in folder symlink; do
-    mkdir -p "$SANDBOX/share"
-    if [[ $shape == folder ]]; then
+nfs_share() { # <folder|symlink>
+    rm -rf "$SANDBOX/share"
+    if [[ $1 == folder ]]; then
         mkdir -p "$SANDBOX/share/postdownloadscripts"
         printf '%s\n' "$NFS_POST" > "$SANDBOX/share/postdownloadscripts/fog.postdownload"
     else
@@ -1356,11 +1373,24 @@ for shape in folder symlink; do
         printf '%s\n' "$NFS_POST" > "$SANDBOX/share/other/fog.postdownload"
         ln -s other "$SANDBOX/share/postdownloadscripts"
     fi
-    dl_run "$SANDBOX/reply12.txt" ""
-    rm -rf "$SANDBOX/share"
+}
+nfs_share folder
+dl_run "$SANDBOX/reply12.txt" "" BIND_FAIL=1
+check "$RC" 0 'HTTPS deploy with a failed bind: the deploy completes'
+has "$OUT" " * Could not bind the post-download scripts over $SANDBOX/images/postdownloadscripts: mount:" 'HTTPS deploy with a failed bind: one line, with the reason'
+check "$EV" "$HTTPS_HEAD"$'\nBIND images/postdownloadscripts\n'"$HTTPS_POST" 'HTTPS deploy with a failed bind: the staged scripts run, and the NFS fog.postdownload never runs'
+nfs_share symlink
+dl_run "$SANDBOX/reply12.txt" ""
+check "$RC" 0 'HTTPS deploy with a symlink on the share: the deploy completes'
+check "$EV" "$HTTPS_EV" 'HTTPS deploy with a symlink on the share: no bind, the staged scripts run, and the NFS fog.postdownload never runs'
+mv "$NODE/store/postdownloadscripts" "$SANDBOX/store.pd"
+for shape in folder symlink; do
+    nfs_share "$shape"
+    dl_run "$SANDBOX/reply12.txt" "" BIND_FAIL=1
     check "$RC" 0 "HTTPS deploy with an empty listing and a $shape on the share: the deploy completes"
-    check "$EV" "$(printf 'SCRIPTS postdownload\nRESTORE yes\nUMOUNT images\nNFSMOUNT -t nfs ro,nolock,rsize=32768,noatime images\nBIND images/postdownloadscripts')" "HTTPS deploy with an empty listing and a $shape on the share: the empty folder is bound over it, and no post-download script runs"
+    hasnt "$EV" "POSTDOWNLOAD" "HTTPS deploy with an empty listing and a $shape on the share: no post-download script runs"
 done
+rm -rf "$SANDBOX/share"
 mv "$SANDBOX/store.pd" "$NODE/store/postdownloadscripts"
 # HTTPS, and a post-download script reads data outside its folder: the share
 # is still mounted for it (option (b) of fogproject#2545)
@@ -1759,7 +1789,7 @@ sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs.sh#" \
     "$OVERLAY/bin/fog" > "$SANDBOX/fogmain"
 for f in fog.download fog.upload fog.wipe; do
-    printf '#!/bin/bash\necho "DISPATCH %s vars=[$([[ -e $SANDBOX/tmp/fogcontent.vars ]] && echo yes || echo no)]" >> "$SANDBOX/events.log"\n' "$f" > "$SANDBOX/bin/$f"
+    printf '#!/bin/bash\necho "DISPATCH %s vars=[$([[ -e $SANDBOX/tmp/fogcontent.vars ]] && echo yes || echo no)]" >> "$SANDBOX/events.log"\necho "${PIFOO-unset}" > "$SANDBOX/pifoo.out"\n' "$f" > "$SANDBOX/bin/$f"
     chmod +x "$SANDBOX/bin/$f"
 done
 # The share holds a .mntcheck and its own fog.postinit.
@@ -1767,13 +1797,13 @@ pi_share() {
     rm -rf "$SANDBOX/share"
     mkdir -p "$SANDBOX/share/dev/postinitscripts"
     : > "$SANDBOX/share/.mntcheck"
-    printf '%s\n' 'echo "POSTINIT path=[$postinitpath] from=nfs" >> "$SANDBOX/events.log"' > "$SANDBOX/share/dev/postinitscripts/fog.postinit"
+    printf '%s\n' 'echo "POSTINIT path=[$postinitpath] from=nfs" >> "$SANDBOX/events.log"' 'declare -x PIFOO=nfs' > "$SANDBOX/share/dev/postinitscripts/fog.postinit"
 }
 # pi_run <reply file or -> <extra kernel args> [env assignment...] -> OUT, RC, EV
 pi_run() {
     local reply="$1" extra="$2"
     shift 2
-    rm -rf "$SANDBOX/imagesinit" "$SANDBOX/events.log" "$SANDBOX/mount.log"
+    rm -rf "$SANDBOX/imagesinit" "$SANDBOX/events.log" "$SANDBOX/mount.log" "$SANDBOX/pifoo.out"
     mkdir -p "$SANDBOX/imagesinit"
     case_run "$BASECMD storage=10.0.0.5:/images/ $extra" <<<"$([[ $# -gt 0 ]] && printf 'export %s\n' "$@")
 [[ $reply != - ]] && install_reply \"$reply\"
@@ -1791,6 +1821,7 @@ check "$EV" "$(printf 'UMOUNT imagesinit\nSCRIPTS postinit\nSCRIPT postinit fog.
 check "$(grep -c -e '-t nfs' "$SANDBOX/mount.log")" 0 'post-init, HTTPS deploy: no mount -t nfs'
 check "$(find "$SI" -mindepth 1 | wc -l)" 0 'post-init, HTTPS deploy: the staged tree is removed after the scripts'
 has "$OUT" "Running post init scripts" 'post-init, HTTPS deploy: the dots line'
+check "$(cat "$SANDBOX/pifoo.out" 2>/dev/null)" https 'post-init, HTTPS deploy: a declare -x in fog.postinit reaches the task (bin/fog sources it at the top level)'
 # postinitscripts/ with a regular fog.postinit wins over dev/postinitscripts/
 mkdir -p "$NODE/store/postinitscripts"
 cp -p "$NODE/store/dev/postinitscripts/fog.postinit" "$NODE/store/postinitscripts/fog.postinit"
@@ -1850,6 +1881,7 @@ check "$(cat "$SI/dev/postinitscripts/fog.postinit")" keep 'post-init, HTTPS dep
 NFS_PI="$(printf 'UMOUNT imagesinit\nNFSMOUNT -t nfs nolock,rsize=32768,wsize=32768,noatime imagesinit\nPOSTINIT path=[%s/dev/postinitscripts/] from=nfs\nUMOUNT imagesinit' "$SI")"
 pi_run "$SANDBOX/reply12.txt" "type=up"
 check "$EV" "$NFS_PI"$'\nDISPATCH fog.upload vars=[yes]' 'post-init, capture: the NFS mount and its fog.postinit, as before'
+check "$(cat "$SANDBOX/pifoo.out" 2>/dev/null)" nfs 'post-init, capture: a declare -x in fog.postinit reaches the task, as before'
 pi_run "$SANDBOX/reply12.txt" "mode=wipe"
 check "$EV" "$NFS_PI"$'\nDISPATCH fog.wipe vars=[yes]' 'post-init, a non-imaging task: the NFS mount and its fog.postinit, as before'
 pi_run "$SANDBOX/reply12.txt" "type=down mc=yes"

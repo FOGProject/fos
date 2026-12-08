@@ -300,9 +300,8 @@ contentCleanup
 # HTTPS deploy: the share is mounted read-only, best effort, only for data the
 # post-download scripts read outside their own folder (such as
 # /images/drivers). No fog.checkmount and no .mntcheck test: the image is
-# already written and checked. The staged HTTPS folder is then bound over
-# /images/postdownloadscripts, also when it is empty, so the NFS copy of a
-# script is never sourced (fogproject#2545).
+# already written and checked. completeTasking() sources the scripts only from
+# the staged folder, never from /images (fogproject#2545).
 if [[ $contentDeploy == 1 ]]; then
     mkdir -p /images >/dev/null 2>&1
     umount /images >/dev/null 2>&1
@@ -312,10 +311,13 @@ if [[ $contentDeploy == 1 ]]; then
     if [[ $? -ne 0 ]]; then
         echo " * No NFS share for the post-download scripts' data: $(tr -d '\0' < /tmp/mount-output | tr '\n' ' ')"
     fi
-    # A folder or a symlink on the share is bound over. An absent one is made.
-    if [[ ! -e /images/postdownloadscripts && ! -L /images/postdownloadscripts ]]; then
-        mkdir -p /images/postdownloadscripts >/dev/null 2>&1 || handleError "Could not create /images/postdownloadscripts for the post-download scripts ($0)\n   Args Passed: $*"
+    # Best effort, for a script that names a helper by its full
+    # /images/postdownloadscripts path: the staged folder is bound over a real
+    # folder there. A symlink is not bound, because a bind follows it. Nothing
+    # is sourced through this path.
+    if [[ -d /images/postdownloadscripts && ! -L /images/postdownloadscripts ]]; then
+        mount -o bind "$contentScriptsDir" /images/postdownloadscripts >/tmp/mount-output 2>&1 \
+            || echo " * Could not bind the post-download scripts over /images/postdownloadscripts: $(tr -d '\0' < /tmp/mount-output | tr '\n' ' ')"
     fi
-    mount -o bind /tmp/fogscripts/postdownloadscripts /images/postdownloadscripts >/tmp/mount-output 2>&1 || handleError "Could not bind the post-download scripts over /images/postdownloadscripts ($0)\n   Args Passed: $*\n    Reason: $(tr -d '\0' < /tmp/mount-output)"
 fi
 completeTasking

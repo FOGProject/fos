@@ -29,7 +29,7 @@
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN="${FOS_BIN:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/bin}"
-# The post-init mount is in funcs.sh (runPostInitScripts, fogproject#2545).
+# The post-init mount is in funcs.sh (preparePostInitScripts, fogproject#2545).
 LIB="$BIN/../usr/share/fog/lib"
 
 fails=0

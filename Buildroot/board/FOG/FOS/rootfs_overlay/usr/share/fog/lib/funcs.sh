@@ -1327,7 +1327,7 @@ contentCleanup() {
     return 0
 }
 # Empties and unsets the four ct* variables. contentCleanup() runs it, and so
-# does runPostInitScripts(), which must keep /tmp/fogcontent.vars for
+# does preparePostInitScripts(), which must keep /tmp/fogcontent.vars for
 # fog.download.
 contentUnsetVars() {
     clearContentVars
@@ -1458,6 +1458,15 @@ contentSetNode() {
     ctNode="${ctUrl#https://}"
     ctNode="${ctNode%%/*}"
 }
+# True when every .files[].path in a JSON file (an image manifest or a script
+# listing) is a plain relative path: not empty, no leading /, no control
+# character, and no empty, . or .. segment. Used by stageContentImage() and
+# stageContentScripts().
+#
+# $1 is the JSON file
+contentPathsOk() {
+    jq -e 'all(.files[].path; length > 0 and (startswith("/") | not) and (test("[[:cntrl:]]") | not) and (split("/") | all(.[]; . != "" and . != "." and . != "..")))' "$1" >/dev/null 2>&1
+}
 # Decides HTTPS or NFS for this deploy, before any disk is written, and on HTTPS
 # builds /tmp/fogcontent.img as a mirror of /images/$img and points imagePath at
 # it. Called once by bin/fog.download.
@@ -1490,7 +1499,6 @@ stageContentImage() {
     # metadata file.
     local capBytes=16777216
     local okparse='(.files | type == "array") and all(.files[]; type == "object" and (.path | type == "string") and (.size | type == "number" and . >= 0 and . == floor) and (.sha256 | type == "string" and test("^[0-9a-f]{64}$")))'
-    local okpath='all(.files[].path; length > 0 and (startswith("/") | not) and (test("[[:cntrl:]]") | not) and (split("/") | all(.[]; . != "" and . != "." and . != "..")))'
     contentWide=0
     readContentVars || { contentFallback "the server offered no usable HTTPS content"; return 0; }
     if [[ $mc == yes ]]; then
@@ -1550,7 +1558,7 @@ stageContentImage() {
         if ! jq -e "$okparse" /tmp/fogcontent.manifest >/dev/null 2>&1; then
             contentFail "the manifest did not parse"
         fi
-        if ! jq -e "$okpath" /tmp/fogcontent.manifest >/dev/null 2>&1; then
+        if ! contentPathsOk /tmp/fogcontent.manifest; then
             handleError "The manifest from storage node ${ctNode} lists a path that is not a plain relative path (${FUNCNAME[0]})\n   Args Passed: $*"
         fi
         if [[ $imgType == dd ]]; then
@@ -1661,8 +1669,6 @@ stageContentScripts() {
     # The folder must be the one of the tree. postinit follows the order of
     # the NFS block: postinitscripts, else dev/postinitscripts.
     local okdir='($t == "postdownload" and .dir == "postdownloadscripts") or ($t == "postinit" and (.dir == "postinitscripts" or .dir == "dev/postinitscripts"))'
-    # The path grammar of stageContentImage().
-    local okpath='all(.files[].path; length > 0 and (startswith("/") | not) and (test("[[:cntrl:]]") | not) and (split("/") | all(.[]; . != "" and . != "." and . != "..")))'
     # The caps of the node (fogproject ContentEndpoint): 1000 files, 16 MiB
     # per file, 64 MiB per tree. /tmp is RAM.
     local okcaps='(.files | length) <= 1000 and all(.files[]; .size <= 16777216) and ([.files[].size] | add // 0) <= 67108864'
@@ -1686,12 +1692,15 @@ stageContentScripts() {
     fi
     jq -e "$okparse" "$list" >/dev/null 2>&1 || contentFail "the $tree scripts listing did not parse"
     jq -e --arg t "$tree" "$okdir" "$list" >/dev/null 2>&1 || contentFail "the $tree scripts listing names a folder that is not the $tree scripts folder"
-    jq -e "$okpath" "$list" >/dev/null 2>&1 || contentFail "the $tree scripts listing names a path that is not a plain relative path"
+    contentPathsOk "$list" || contentFail "the $tree scripts listing names a path that is not a plain relative path"
     jq -e "$okcaps" "$list" >/dev/null 2>&1 || contentFail "the $tree scripts are over a cap (1000 files, 16 MiB per file, 64 MiB in total)"
     dir=$(jq -r '.dir' "$list")
     records=$(jq -r '.files[] | [(.path | @base64), (.size | tostring), .sha256] | join(" ")' "$list")
     rm -f "$list"
     contentScriptsDir="$base/$dir"
+    # A kernel argument can make the name readonly. Its value then is not the
+    # folder staged here.
+    [[ $contentScriptsDir == "$base/$dir" ]] || contentFail "the variable contentScriptsDir did not keep its value"
     # A folder that is already there can be a share that is still mounted.
     # Nothing is written into it.
     if [[ -e $contentScriptsDir || -L $contentScriptsDir ]]; then
@@ -1724,16 +1733,27 @@ stageContentScripts() {
     done <<< "$records"
     return 0
 }
-# Runs the post-init scripts, from bin/fog. On an HTTPS deploy (a deploy, not
-# multicast, with usable content values) they come from the storage node over
-# HTTPS (fogproject#2545): nothing is mounted, the tree is staged in
-# /imagesinit, and $postinitpath names the staged folder. The header file and
-# the ct* variables are gone before any script runs. /tmp/fogcontent.vars stays,
-# because fog.download reads it next. Every other boot mounts the share over
-# NFS as before: a non-deploy task, multicast, a USB boot, no usable content
-# values, and a registration that continues into a deploy (no task exists yet).
-runPostInitScripts() {
-    local top=""
+# Prepares the post-init scripts for bin/fog, which sources
+# ${postinitpath}fog.postinit at its top level when this returns 0. A source
+# inside a function would make a declare, typeset or local in a script
+# function-local. finishPostInitScripts() runs after the source.
+#
+# On an HTTPS deploy (a deploy, not multicast, with usable content values) the
+# scripts come from the storage node over HTTPS (fogproject#2545): nothing is
+# mounted, the tree is staged in /imagesinit, and $postinitpath names the
+# staged folder. The header file and the ct* variables are gone before this
+# returns, so before any script runs. /tmp/fogcontent.vars stays, because
+# fog.download reads it next. Returns 0 only when the staged tree holds a
+# fog.postinit.
+#
+# Every other boot mounts the share over NFS as before: a non-deploy task,
+# multicast, a USB boot, no usable content values, and a registration that
+# continues into a deploy (no task exists yet). Returns 0 when the share
+# mounted and holds .mntcheck.
+#
+# Sets $postinitFrom to https, nfs (the share is mounted) or none.
+preparePostInitScripts() {
+    postinitFrom=none
     dots "Running post init scripts"
     [[ ! -d /imagesinit ]] && mkdir /imagesinit >/dev/null 2>&1
     umount /imagesinit >/dev/null 2>&1
@@ -1741,36 +1761,48 @@ runPostInitScripts() {
         contentSetNode
         contentWriteHeader
         stageContentScripts postinit /imagesinit
+        postinitFrom=https
         rm -f /tmp/fogcontent.hdr
         contentUnsetVars
         postinitpath="$contentScriptsDir/"
-        [[ -f ${postinitpath}fog.postinit ]] && . ${postinitpath}fog.postinit
-        # Remove the staged tree, as the NFS path unmounts the share.
-        top="${contentScriptsDir#/imagesinit/}"
-        rm -rf "/imagesinit/${top%%/*}"
-        echo "Done"
-        debugPause
-        return 0
+        [[ -f ${postinitpath}fog.postinit ]]
+        return
     fi
     ensureStorageFamily
     # -t nfs is load-bearing, and proto= must stay out. See the comments in fog.mount.
     mount -t nfs -o nolock,rsize=32768,wsize=32768,noatime "$storage" /imagesinit >/tmp/mount-output 2>&1
-    if [[ $? -eq 0 ]]; then
-        if [[ -f /imagesinit/.mntcheck ]]; then
-            if [[ -f /imagesinit/postinitscripts/fog.postinit ]]; then
-                postinitpath="/imagesinit/postinitscripts/"
-            elif [[ -f /imagesinit/dev/postinitscripts/fog.postinit ]]; then
-                postinitpath="/imagesinit/dev/postinitscripts/"
-            fi
-            . ${postinitpath}fog.postinit
-        fi
-        umount /imagesinit >/dev/null 2>&1
-        echo "Done"
-        debugPause
-    else
-        echo "Skipped"
-        debugPause
+    [[ $? -eq 0 ]] || return 1
+    postinitFrom=nfs
+    [[ -f /imagesinit/.mntcheck ]] || return 1
+    if [[ -f /imagesinit/postinitscripts/fog.postinit ]]; then
+        postinitpath="/imagesinit/postinitscripts/"
+    elif [[ -f /imagesinit/dev/postinitscripts/fog.postinit ]]; then
+        postinitpath="/imagesinit/dev/postinitscripts/"
     fi
+    return 0
+}
+# Ends the post-init step after bin/fog sourced the scripts: removes the
+# staged tree (HTTPS) or unmounts the share (NFS), and prints the result.
+finishPostInitScripts() {
+    local top=""
+    case $postinitFrom in
+        https)
+            # Only a staged folder under /imagesinit is removed, never
+            # /imagesinit itself.
+            top="${contentScriptsDir#/imagesinit/}"
+            top="${top%%/*}"
+            [[ $contentScriptsDir == /imagesinit/?* && -n $top ]] && rm -rf "/imagesinit/$top"
+            echo "Done"
+            ;;
+        nfs)
+            umount /imagesinit >/dev/null 2>&1
+            echo "Done"
+            ;;
+        *)
+            echo "Skipped"
+            ;;
+    esac
+    debugPause
 }
 # A failed HTTPS stream leaves nothing bootable (fos#126). partclone writes a
 # stream to the disk before its sha256 can be checked, so a transfer error, a
@@ -3455,7 +3487,15 @@ completeTasking() {
             # The report token (fogproject#2549) must not reach the
             # post-download scripts. No report post runs after this point.
             rm -f /tmp/fogreport.vars
-            if [[ -f /images/postdownloadscripts/fog.postdownload ]]; then
+            if [[ $contentDeploy == 1 ]]; then
+                # HTTPS deploy (fogproject#2545): only the copy that
+                # stageContentScripts checked, never a path under /images. A
+                # bind onto /images/postdownloadscripts follows a symlink there,
+                # and the share can move that symlink after the bind.
+                postdownpath="/tmp/fogscripts/postdownloadscripts/"
+                [[ $postdownpath == "$contentScriptsDir/" ]] || handleError "The staged post-download scripts are not in $postdownpath (${FUNCNAME[0]})\n   Args Passed: $*"
+                [[ -f ${postdownpath}fog.postdownload ]] && . ${postdownpath}fog.postdownload
+            elif [[ -f /images/postdownloadscripts/fog.postdownload ]]; then
                 postdownpath="/images/postdownloadscripts/"
                 . ${postdownpath}fog.postdownload
             fi
