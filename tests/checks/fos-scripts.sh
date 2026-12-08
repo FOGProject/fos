@@ -22,7 +22,7 @@
 #     uses -k without a pin;
 #   * fosscripts is a plain global of 1 to 10 digits, or the boot fails;
 #   * with no fosscripts (an older FOG server) FOS reads the share as it did
-#     before; on an http web= it reads the share and prints one warning line;
+#     before; an http web= fetches from the FOG server with the same checks;
 #   * the post-download tree is fetched before any disk is written, on an NFS
 #     deploy and on a multicast deploy, and only that copy is sourced.
 #
@@ -643,6 +643,10 @@ curl_run() { # <env assignments...> -- <fog.curl arguments...>
 curl_run web=https://fog.example/ -- --strict -s https://fog.example/x
 check "$RC" 0 'fog.curl --strict, chain verifies: succeeds'
 check "$CL" "$(printf -- '-sL -o /dev/null --connect-timeout 5 --max-time 10 https://fog.example/\n-s https://fog.example/x')" 'fog.curl --strict, chain verifies: one probe, then the request with no -k and no --strict argument'
+# an http web= (HTTP netboot): the request is made over http, with no -k
+curl_run web=http://fog.example/ -- --strict -s http://fog.example/x
+check "$RC" 0 'fog.curl --strict, http web=: succeeds'
+check "$CL" "$(printf -- '-sL -o /dev/null --connect-timeout 5 --max-time 10 http://fog.example/\n-s http://fog.example/x')" 'fog.curl --strict, http web=: one probe, then the http request with no -k'
 # no pin, the chain does not verify: refused, no request, never -k
 for rc in 60 77; do
     curl_run web=https://fog.example/ FC_PROBE_RC=$rc -- --strict -s https://fog.example/x
