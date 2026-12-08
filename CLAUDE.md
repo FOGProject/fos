@@ -510,8 +510,19 @@ and add a new ADR for any similarly hard-to-reverse decision:
   check against a simple shadow, not a boundary: a kernel line built to defeat
   it can do so (a read-only function that `funcs.sh` defines later, or
   read-only `unalias`/`enable`/`unset` shadows with an alias). The kernel line
-  already runs commands as an admin. Guarded by
-  `tests/checks/register-continue.sh` and `tests/checks/https-deploy.sh`.
+  already runs commands as an admin. The report token is fogproject#2549.
+  `fetchHostInfo()` sends `report=1` on every call. `moveReportToken()` then
+  moves the `fogreporttoken` statement to `/tmp/fogreport.vars`. It does this
+  before any caller reads `hinfo.txt`. A failed move removes both files.
+  `reportTokenField()` reads the file as text at each of the six report posts.
+  Never read the token from the environment. Never source the file.
+  `completeTasking()` removes the file before the post-download scripts.
+  `handleError()` removes it too. `contentCleanup()` must not remove it.
+  It runs on every NFS deploy, before the inventory and disk health posts.
+  The post-init scripts can read the token. They run before every report post.
+  They are admin code with the kernel line's trust. Guarded by
+  `tests/checks/register-continue.sh`, `tests/checks/https-deploy.sh` and
+  `tests/checks/report-token.sh`.
 - **0024 — Intel RST remapped NVMe.** On chipsets before 11th gen, BIOS "RAID
   On" hides each NVMe inside the SATA controller, and mainline cannot see it
   (fogproject#2269, Precision 3640). `linux.patch` carries the downstream

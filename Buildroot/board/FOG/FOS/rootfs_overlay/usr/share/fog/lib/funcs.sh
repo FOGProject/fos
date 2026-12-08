@@ -2884,6 +2884,7 @@ firmwareScanPost() {
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$fw" | base64 -w0 | jq -sRj '@uri'
+        reportTokenField
     } > "$fwpost"
     # One attempt, no retry: callServer returns non-zero on a 404 (a server
     # without service/firmware.php) and on a network error, and neither stops
@@ -3084,7 +3085,7 @@ reportDiskHealth() {
     body+="&protocol=$(urlEncode "${have_detail:+$dh_protocol}")&sizebytes=${have_detail:+$dh_sizebytes}"
     body+="&tempc=${have_detail:+$dh_tempc}&wearpct=${have_detail:+$dh_wearpct}&mediaerrors=${have_detail:+$dh_mediaerrors}"
     body+="&reallocated=${have_detail:+$dh_reallocated}&pending=${have_detail:+$dh_pending}&poweronhours=${have_detail:+$dh_poweronhours}"
-    body+="&selftest=$(urlEncode "$selftest")"
+    body+="&selftest=$(urlEncode "$selftest")$(reportTokenField)"
     while ((tries < maxtries)); do
         # Not callServer: it sets no time limit on the request.
         raw=$(fog.curl -Ls --max-time "$maxtime" -w $'\n%{http_code}' --data "$body" "${web}service/diskhealth.php" 2>/dev/null)
@@ -3220,6 +3221,9 @@ completeTasking() {
             ;;
         down)
             killStatusReporter
+            # The report token (fogproject#2549) must not reach the
+            # post-download scripts. No report post runs after this point.
+            rm -f /tmp/fogreport.vars
             if [[ -f /images/postdownloadscripts/fog.postdownload ]]; then
                 postdownpath="/images/postdownloadscripts/"
                 . ${postdownpath}fog.postdownload
@@ -3510,58 +3514,125 @@ splitHostInfoReply() {
     rm -f /tmp/fogcontent.vars
     (
         umask 077
-        awk -v varsfile=/tmp/fogcontent.vars '
-            # True when v is one escapeshellarg() token: single-quoted segments joined
-            # only by \047, and nothing else (no ; and no unquoted text).
-            function oneToken(v,    i, j, n) {
-                n = length(v)
-                if (substr(v, 1, 1) != q) return 0
-                i = 1
-                while (1) {
-                    j = index(substr(v, i + 1), q)
-                    if (!j) return 0
-                    i += j
-                    if (i == n) return 1
-                    if (substr(v, i + 1, 3) != "\\" q q) return 0
-                    i += 3
-                }
-            }
-            function emit(s,    p, n1, n2) {
-                if (!match(s, /^\[\[ -z \$[A-Za-z_][A-Za-z0-9_]* \]\] && export [A-Za-z_][A-Za-z0-9_]*=/))
-                    return
-                split(substr(s, 1, RLENGTH), p, " ")
-                n1 = substr(p[3], 2)
-                n2 = substr(p[7], 1, length(p[7]) - 1)
-                if (n1 != n2 || n1 == "hostadpass" || n1 == "hostproductkey")
-                    return
-                if (!oneToken(substr(s, RLENGTH + 1))) return
-                if (n1 == "fogcontenturl" || n1 == "fogcontentpin" || n1 == "fogcontenttoken" || n1 == "fogcontentmanifest") {
-                    print substr(s, index(s, "&& ") + 3) > varsfile
-                    return
-                }
-                print substr(s, index(s, "&& ") + 3)
-            }
-            BEGIN { q = "\047" }
-            {
-                stmt = stmt $0
-                cont = 0
-                for (i = 1; i <= length($0); i++) {
-                    c = substr($0, i, 1)
-                    if (inq) {
-                        if (c == q) inq = 0
-                    } else if (c == q) {
-                        inq = 1
-                    } else if (c == "\\") {
-                        if (i == length($0)) cont = 1
-                        i++
-                    }
-                }
-                if (inq || cont) { stmt = stmt "\n"; next }
-                emit(stmt)
-                stmt = ""
-            }
-        ' "$1" > "$2"
+        hostInfoStatements split /tmp/fogcontent.vars "$1" > "$2"
     )
+}
+# The one quote-aware statement split of a hostinfo.php reply, shared by
+# splitHostInfoReply() and moveReportToken(), so the two cannot disagree on
+# where a statement ends. A line inside another value's quotes is part of that
+# value, never a statement of its own.
+#
+# split: prints each well-formed statement without its "[[ -z ]] &&" prefix,
+# drops hostadpass, hostproductkey and an unfinished statement, and writes the
+# four fogcontent* statements to $2.
+# token: prints every statement as it came, writes the fogreporttoken
+# statement (prefix stripped) to $2, and drops an unfinished token statement.
+#
+# $1 is "split" or "token"
+# $2 is the file for the statements taken out
+# $3 is the reply file
+hostInfoStatements() {
+    awk -v mode="$1" -v varsfile="$2" '
+        # True when v is one escapeshellarg() token: single-quoted segments joined
+        # only by \047, and nothing else (no ; and no unquoted text).
+        function oneToken(v,    i, j, n) {
+            n = length(v)
+            if (substr(v, 1, 1) != q) return 0
+            i = 1
+            while (1) {
+                j = index(substr(v, i + 1), q)
+                if (!j) return 0
+                i += j
+                if (i == n) return 1
+                if (substr(v, i + 1, 3) != "\\" q q) return 0
+                i += 3
+            }
+        }
+        function emit(s,    p, n1, n2) {
+            if (!match(s, /^\[\[ -z \$[A-Za-z_][A-Za-z0-9_]* \]\] && export [A-Za-z_][A-Za-z0-9_]*=/))
+                return
+            split(substr(s, 1, RLENGTH), p, " ")
+            n1 = substr(p[3], 2)
+            n2 = substr(p[7], 1, length(p[7]) - 1)
+            if (n1 != n2 || n1 == "hostadpass" || n1 == "hostproductkey")
+                return
+            if (!oneToken(substr(s, RLENGTH + 1))) return
+            if (n1 == "fogcontenturl" || n1 == "fogcontentpin" || n1 == "fogcontenttoken" || n1 == "fogcontentmanifest") {
+                print substr(s, index(s, "&& ") + 3) > varsfile
+                return
+            }
+            print substr(s, index(s, "&& ") + 3)
+        }
+        function isToken(s) {
+            return s ~ /^\[\[ -z \$fogreporttoken \]\] && export fogreporttoken=/
+        }
+        BEGIN { q = "\047" }
+        {
+            stmt = stmt $0
+            cont = 0
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (inq) {
+                    if (c == q) inq = 0
+                } else if (c == q) {
+                    inq = 1
+                } else if (c == "\\") {
+                    if (i == length($0)) cont = 1
+                    i++
+                }
+            }
+            if (inq || cont) { stmt = stmt "\n"; next }
+            if (mode != "token")
+                emit(stmt)
+            else if (isToken(stmt))
+                print substr(stmt, index(stmt, "&& ") + 3) > varsfile
+            else
+                print stmt
+            stmt = ""
+        }
+        END { if (mode == "token" && stmt != "" && !isToken(stmt)) printf "%s", stmt }
+    ' "$3"
+}
+# Moves the fogreporttoken statement out of /tmp/hinfo.txt into
+# /tmp/fogreport.vars (fogproject#2549). fetchHostInfo() runs it right after
+# its curl, inside its umask 077 subshell, so every caller (the USB path, which
+# sources hinfo.txt, included) sees a reply with no token. The token never
+# reaches hinfo.txt, hinfo.continue or the environment. reportTokenField()
+# reads the file as text. Every other statement is written back unchanged.
+#
+# Fail closed: when the rewrite fails, the reply and the token file are both
+# removed, so the token cannot stay in hinfo.txt. The caller then has no reply.
+moveReportToken() {
+    [[ -f /tmp/hinfo.txt ]] || return 0
+    if hostInfoStatements token /tmp/fogreport.vars /tmp/hinfo.txt > /tmp/hinfo.txt.new \
+        && mv -f /tmp/hinfo.txt.new /tmp/hinfo.txt; then
+        return 0
+    fi
+    rm -f /tmp/hinfo.txt /tmp/hinfo.txt.new /tmp/fogreport.vars
+    return 1
+}
+# Prints "&fogreporttoken=<token>" for a report post, or nothing
+# (fogproject#2549). The six report endpoints write only when the post carries
+# the token hostinfo.php minted for the task. It reads /tmp/fogreport.vars as
+# text at each post, so a re-fetch by contentRefetch() is picked up. The file
+# must be a regular file, not a symlink, holding exactly one line
+# export fogreporttoken='<64 lowercase hex>'. Anything else prints nothing, and
+# the post goes without the field: an older server sends no token and accepts
+# the post as before. The token is never read from the environment, so a
+# kernel-line fogreporttoken= is ignored.
+reportTokenField() {
+    local LC_ALL=C
+    local file="/tmp/fogreport.vars"
+    local re="^export fogreporttoken='[0-9a-f]{64}'\$"
+    local line="" val="" n=0
+    [[ -f $file && ! -L $file ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        n=$((n + 1))
+        val="$line"
+    done < "$file"
+    [[ $n -eq 1 && $val =~ $re ]] || return 0
+    val="${val#*\'}"
+    printf '&fogreporttoken=%s' "${val%\'}"
 }
 # Reads the task settings from the server when the kernel line has taskinfo=1.
 #
@@ -3713,12 +3784,18 @@ fetchHostInfo() {
     # missing kernel arguments rather than as a failed request.
     [[ -z $key && $1 != strict ]] && echo " * Could not get this host's key: ${serverReason:-the server returned no key}"
     [[ $1 == strict && ( $keyrc -ne 0 || ! $key =~ ^[0-9a-f]{128}$ ) ]] && return 1
-    rm -f /tmp/hinfo.txt
+    rm -f /tmp/hinfo.txt /tmp/fogreport.vars
     # Left as a raw curl deliberately: -o writes a file rather than returning a
     # body, which is not what callServer is for.
+    # report=1 asks for the report token (fogproject#2549). Every call sends
+    # it: each hostinfo.php call replaces the task's token on the server.
+    # moveReportToken() takes it out of the reply before any caller reads it.
     (
         umask 077
-        fog.curl -Ls -o /tmp/hinfo.txt --data "sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2" "${web}service/hostinfo.php" -A ''
+        fog.curl -Ls -o /tmp/hinfo.txt --data "sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1" "${web}service/hostinfo.php" -A ''
+        rc=$?
+        moveReportToken
+        exit $rc
     )
     # With "strict", a transfer that curl reports as failed is a failure even
     # when it left a file: a reply cut off mid-stream can still carry the mac
@@ -3735,6 +3812,8 @@ handleError() {
     local part=""
     # The token must not outlive the task, report or no report.
     contentCleanup
+    # The report token (fogproject#2549) ends with the task too.
+    rm -f /tmp/fogreport.vars
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                         An error has been detected!                        #"

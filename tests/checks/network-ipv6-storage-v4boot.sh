@@ -43,11 +43,12 @@ sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.
     -e "s#/sbin/ip #$STUBBIN/ip #g" \
     -e "s#/proc/cmdline#$SANDBOX/cmdline#g" \
     -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
+    -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 sed -e "s#/images#$SANDBOX/images#g" "$FOG_MOUNT" > "$SANDBOX/fog.mount"
 
 # Every rewrite has to land, or a case would use the host's own network.
-for path in /sbin/ip /usr/bin/udhcpc6 /proc/cmdline /tmp/hinfo /usr/share/fog/lib/ipv6; do
+for path in /sbin/ip /usr/bin/udhcpc6 /proc/cmdline /tmp/hinfo /tmp/fogreport /usr/share/fog/lib/ipv6; do
     if grep -v '^ *#' "$SANDBOX/funcs.sh" "$SANDBOX/ipv6-funcs.sh" | grep -Fq -- "$path"; then
         echo "ERROR: $path survived the sandbox rewrite" >&2
         exit 2

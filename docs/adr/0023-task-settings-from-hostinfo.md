@@ -188,6 +188,41 @@ one task, so it must not reach a script that someone else wrote.
 
 Guarded by `tests/checks/https-deploy.sh`.
 
+## Amendment: the report token (fogproject#2549)
+
+Six report endpoints need a token: firmware, disk health, inventory,
+performance test, network discovery and Secure Boot report. Each writes only
+when the post carries the token. `hostinfo.php` mints it for the host's active
+task.
+
+- `fetchHostInfo()` sends `report=1` on every `hostinfo.php` request.
+  `loadTaskInfo()`, `continueIntoTask()`, `contentRefetch()` and the USB path
+  all call it. Each call replaces the token on the server.
+- Right after the curl, `moveReportToken()` moves the `fogreporttoken`
+  statement. It goes from `/tmp/hinfo.txt` to `/tmp/fogreport.vars` (0600).
+  The move uses the statement split of `splitHostInfoReply()`
+  (`hostInfoStatements()`). That split follows the quoting rules. A line
+  inside another value's quotes stays in that value. No caller sees the token
+  in `hinfo.txt`, `hinfo.continue` or the environment. This holds on the PXE
+  path and on the USB path. When the move fails, both files are removed. The
+  caller then has no reply.
+- `reportTokenField()` reads `fogreport.vars` as text at each post. It needs
+  exactly one line with 64 lowercase hex digits. The file must not be a
+  symlink. Anything else gives no token. FOS never reads the token from the
+  environment. So a kernel-line `fogreporttoken=` is ignored. A post with no
+  token leaves the field out. An older server sends no token. It accepts the
+  post as before.
+- The file is removed in two places. `completeTasking()` removes it before the
+  post-download scripts run. That is after the last report post of the
+  deploy. `handleError()` removes it when the task ends. `contentCleanup()`
+  does not remove it. `contentFallback()` runs `contentCleanup()` on every NFS
+  deploy. That happens before `fog.download` posts inventory and disk health.
+- The post-init scripts can read the token. `bin/fog` runs them before every
+  report post, so the file cannot be removed first. They are admin code with
+  the same trust as the kernel line.
+
+Guarded by `tests/checks/report-token.sh` and the harness of each report post.
+
 ## Consequences
 
 - Each FOS task boot makes two more requests (`hostgetkey.php`,

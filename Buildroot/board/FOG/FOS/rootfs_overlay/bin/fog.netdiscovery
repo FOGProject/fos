@@ -172,6 +172,7 @@ dots "Sending network discovery"
 {
     printf 'mac=%s&netdiscovery=' "$(urlEncode "$mac")"
     printf '%s' "$ndresult" | base64 -w0 | jq -sRj '@uri'
+    reportTokenField
 } > "$ndpost"
 if callServer "${web}service/netdiscovery.php" "@$ndpost" && [[ $serverBody == "##" ]]; then
     echo "Done"

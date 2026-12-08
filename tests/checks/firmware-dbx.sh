@@ -808,9 +808,13 @@ note "fwCertBlocked: an embedded certificate openssl cannot load cannot be check
 # 4. A normal run: no BitLocker, one ESP mounted read-only, no Secure Boot kit
 # on the server, nothing the update revokes: the install runs.
 reset
+# The boot's report token (fogproject#2549) rides on the scan's post.
+REPORT_TOKEN=$(printf 'd4%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$REPORT_TOKEN" > "$SANDBOX/tmp/fogreport.vars"
 run_dbx
 why=""
-grep -qF "fwupdtool install $SANDBOX/tmp/fog-lvfs/$DBX_CAB $DBX_ID --no-safety-check --no-reboot-check" "$SANDBOX/timeout.calls" || why="no install under timeout with both flags"
+[[ $(cat "$SANDBOX/tmp/fog.firmware.post" 2>/dev/null) == *"&fogreporttoken=$REPORT_TOKEN" ]] || why="the scan's post does not carry the report token"
+grep -qF "fwupdtool install $SANDBOX/tmp/fog-lvfs/$DBX_CAB $DBX_ID --no-safety-check --no-reboot-check" "$SANDBOX/timeout.calls" || why="${why:+$why; }no install under timeout with both flags"
 grep -A1 "^install " "$SANDBOX/fwupdtool.calls" | grep -qx 'stdin=/dev/null' || why="${why:+$why; }install stdin is not /dev/null"
 grep -qx -- "-t vfat -o ro /dev/sda1 $SANDBOX/tmp/fog-esp/1" "$SANDBOX/mount.calls" || why="${why:+$why; }the ESP was not mounted read-only: $(cat "$SANDBOX/mount.calls" 2>/dev/null)"
 grep -qxF "$SB/MOK.der " "$SANDBOX/curl.log" || why="${why:+$why; }MOK.der was not asked for"

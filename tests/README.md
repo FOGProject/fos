@@ -616,6 +616,18 @@ tests/checks/perftest.sh
                               # stream cut mid-way, scaling compressed rates
                               # to uncompressed, and which stage it blames.
                               # See fos#55
+tests/checks/report-token.sh
+                              # the report token (fogproject#2549): every
+                              # hostinfo.php request carries report=1; the
+                              # fogreporttoken statement leaves hinfo.txt for
+                              # fogreport.vars (quote-aware, fail closed);
+                              # never in hinfo.continue or the environment on
+                              # the PXE and USB paths; reportTokenField()
+                              # accepts one 64-hex line, no symlink, never the
+                              # kernel line; fog.inventory posts it; the file
+                              # is gone before the post-download scripts and in
+                              # handleError, and kept by contentCleanup. See
+                              # ADR-0023
 tests/checks/os-class.sh
                               # osClass (ADR-0022): a truth table of the osid
                               # lists each site had before the change, run

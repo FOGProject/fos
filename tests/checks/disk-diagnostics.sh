@@ -38,6 +38,7 @@ cp "$HERE"/fixtures/disk-diagnostics/*.json "$FIX/"
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
     "$FUNCS" > "$SANDBOX/funcs.sh"
 # What a task needs from the machine: no lsblk, no screen, no key press.
 cat >> "$SANDBOX/funcs.sh" <<'EOF'
@@ -344,6 +345,21 @@ TOKEN='tok&en=1 2' run_deploy /dev/sda
 [[ $(post 2 fogtoken) == 'tok&en=1 2' ]] || why="${why:+$why; }fogtoken not encoded and sent: '$(post 2 fogtoken)'"
 TOKEN=""
 note "deploy record: mac, fogtoken only when set and URL-encoded" "$why"
+
+# 9b. The report token from hostinfo.php rides on the record (fogproject#2549),
+# next to fogtoken, which stays. With no token file the field is left out.
+reset
+DC=warn FAKE_RC="/dev/sda=0"
+REPORT_TOKEN=$(printf 'f6%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$REPORT_TOKEN" > "$SANDBOX/fogreport.vars"
+TOKEN='tok' run_deploy /dev/sda
+why=""
+[[ $(post 1 fogreporttoken) == "$REPORT_TOKEN" ]] || why="fogreporttoken '$(post 1 fogreporttoken)'"
+[[ $(post 1 fogtoken) == tok ]] || why="${why:+$why; }fogtoken '$(post 1 fogtoken)'"
+rm -f "$SANDBOX/fogreport.vars"
+run_deploy /dev/sda
+grep -q 'fogreporttoken=' <<< "$(grep -F 'service/diskhealth.php' "$SANDBOX/curl.log" | sed -n 2p)" && why="${why:+$why; }fogreporttoken sent with no token file"
+note "deploy record: fogreporttoken from the token file, beside fogtoken" "$why"
 
 # 10. Off: the disk is still recorded, and a failing disk neither warns nor blocks.
 reset

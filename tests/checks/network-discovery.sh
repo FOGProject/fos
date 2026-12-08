@@ -317,6 +317,21 @@ body=$(cat "$post")
 [[ ${body#*netdiscovery=} != *[+/=\ ]* ]] || why="${why:+$why; }the value holds an unencoded + / = or space"
 note "POST data is @file, one line, only encoded characters, mac first" "$why"
 
+# 8b. The report token from hostinfo.php rides on the post, after the
+# netdiscovery value (fogproject#2549). The other cases have no token file, so
+# they post without the field, as to an older server.
+reset
+REPORT_TOKEN=$(printf 'e5%.0s' {1..32})
+printf "export fogreporttoken='%s'\n" "$REPORT_TOKEN" > "$SANDBOX/tmp/fogreport.vars"
+run_nd
+body=$(cat "$post" 2>/dev/null)
+enc=${body#*netdiscovery=}
+enc=${enc%&fogreporttoken=*}
+why=""
+[[ $body == mac=02%3A00%3A00%3A00%3A0E%3A11\&netdiscovery=*\&fogreporttoken=$REPORT_TOKEN ]] || why="body ends '${body: -80}'"
+[[ $(printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null | jq -cS . 2>/dev/null) == "$(want "$N0_ETH0")" ]] || why="${why:+$why; }the netdiscovery value no longer decodes"
+note "the post carries the report token after the netdiscovery value" "$why"
+
 # 9. Auto-negotiation: false stays false (the real capture), true stays true.
 reset
 FAKE_NB=neighbors-vlansubif.json

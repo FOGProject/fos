@@ -149,7 +149,7 @@ dots "Sending results to the FOG server"
 sample64=$(echo -n "${sample#/images/}" | base64 | tr -d '\n')
 kernel=$(uname -r)
 initver=$(awk -F= '/^export initversion=/{print $2}' /usr/share/fog/lib/funcs.sh)
-callServer "${web}service/perftest.php" "mac=${mac}&disk=${hd}&diskmbps=${diskmbps}&netmbps=${netmbps}&cpumbps=${cpumbps}&ratio=${ratio100}&format=${fmt}&sample=${sample64}&bottleneck=${bottleneck}&kernel=${kernel}&initversion=${initver}"
+callServer "${web}service/perftest.php" "mac=${mac}&disk=${hd}&diskmbps=${diskmbps}&netmbps=${netmbps}&cpumbps=${cpumbps}&ratio=${ratio100}&format=${fmt}&sample=${sample64}&bottleneck=${bottleneck}&kernel=${kernel}&initversion=${initver}$(reportTokenField)"
 if [[ $serverBody == "##" ]]; then
     echo "Done"
 else

@@ -1,0 +1,355 @@
+#!/bin/bash
+#
+# Assertion harness for the report token (fogproject#2549): fetchHostInfo(),
+# moveReportToken() and reportTokenField() in funcs.sh, and the six report posts.
+#
+#   tests/checks/report-token.sh   # run all cases, non-zero on failure
+#
+# The six report endpoints (firmware, diskhealth, inventory, perftest,
+# netdiscovery, secureboot.report) write only when the post carries the token
+# that hostinfo.php minted for the host's active task. What has to hold here:
+#
+#   * every hostinfo.php request carries report=1, whichever caller makes it
+#     (loadTaskInfo, continueIntoTask, contentRefetch, the USB path), because
+#     every call replaces the token on the server;
+#   * the fogreporttoken statement leaves /tmp/hinfo.txt before fetchHostInfo()
+#     returns and lands in /tmp/fogreport.vars (0600). A line inside another
+#     value's quotes is not a statement, so it is not moved;
+#   * the token never reaches hinfo.continue or the environment, on the PXE
+#     path or the USB path;
+#   * reportTokenField() reads the file as text: exactly one line with 64
+#     lowercase hex digits, not a symlink, else nothing. A kernel-line
+#     fogreporttoken= is never read. A re-fetch's new token is picked up;
+#   * each of the six posts adds the field when there is a token, and leaves it
+#     out when there is none (an older server sends none);
+#   * the file is gone before the post-download scripts run, and when
+#     handleError ends the task. contentCleanup() keeps it: it runs on every
+#     NFS deploy before the inventory and disk health posts.
+#
+# The per-script harnesses check the field in each post's body:
+# firmware-inventory.sh, firmware-update.sh, firmware-dbx.sh,
+# network-discovery.sh, disk-diagnostics.sh, disk-health.sh,
+# secureboot-enrollment-report.sh and perftest.sh. This one drives
+# fog.inventory, which has no harness of its own.
+#
+# Mechanism mirrors tests/checks/register-continue.sh: a sandbox copy of
+# funcs.sh with /tmp/ and /proc/cmdline rewritten, a PATH-shadowed fog.curl that
+# writes the reply a case chose and records the post data, and callServer
+# stubbed for the key.
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OVERLAY="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
+REPO_LIB="$OVERLAY/usr/share/fog/lib"
+REPO_BIN="$OVERLAY/bin"
+[[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
+
+export SANDBOX
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+mkdir -p "$SANDBOX/tmp" "$SANDBOX/bin"
+
+MAC="02:00:00:00:0E:11"
+KEY="$(printf 'ab%.0s' {1..64})"
+TOK="$(printf '9f%.0s' {1..32})"
+TOK2="$(printf '0e%.0s' {1..32})"
+printf 'loglevel=3 web=http://fog.example/fog/ mac=%s\n' "$MAC" > "$SANDBOX/cmdline"
+
+cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
+cp "$REPO_LIB/ipv6-funcs.sh" "$SANDBOX/ipv6-funcs.sh"
+# The /tmp rule goes first: the sandbox itself lives under /tmp.
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
+    -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#^\. /usr/share/fog/lib/ipv6-funcs\.sh#. $SANDBOX/ipv6-funcs.sh#" \
+    -e "s#/proc/cmdline#$SANDBOX/cmdline#g" \
+    -e "s#/images/postdownloadscripts/#$SANDBOX/images/postdownloadscripts/#g" \
+    -e "s#\. /bin/fog\.imgcomplete#. $SANDBOX/imgcomplete.sh#g" \
+    "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
+
+printf '#!/bin/bash\nprintf "%%s" "44454C4C-4C00-1034-8044-C4C04F435431"\n' > "$SANDBOX/bin/dmidecode"
+printf '#!/bin/bash\nexit 0\n' > "$SANDBOX/bin/usleep"
+# fog.curl double: writes $FAKE_HINFO to the -o file and records the post data.
+cat > "$SANDBOX/bin/fog.curl" <<'EOF'
+#!/bin/bash
+out="" data=""
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -o) out="$2"; shift ;;
+        --data) data="$2"; shift ;;
+    esac
+    shift
+done
+printf '%s\n' "$data" >> "$SANDBOX/hostinfo.calls"
+[[ -n $out ]] && printf '%s\n' "$FAKE_HINFO" > "$out"
+exit 0
+EOF
+# fog.download double for continueIntoTask: a new process that sources the
+# library, as every FOS script does, and records what it can see.
+cat > "$SANDBOX/bin/fog.download" <<'EOF'
+#!/bin/bash
+. "$SANDBOX/funcs.sh" >/dev/null 2>&1
+{
+    echo "var=$(declare -p fogreporttoken 2>/dev/null)"
+    echo "env=$(env | grep -c '^fogreporttoken=')"
+} > "$SANDBOX/download.saw"
+EOF
+chmod +x "$SANDBOX"/bin/*
+
+fails=0
+note() {
+    if [[ -z $2 ]]; then
+        echo "PASS: $1"
+    else
+        echo "FAIL: $1 ($2)"
+        fails=$((fails + 1))
+    fi
+}
+
+# The reply hostinfo.php prints: one statement per field, escapeshellarg values.
+# $1 = the token ("-" leaves the statement out).
+reply() {
+    printf '[[ -z $mac ]] && export mac=%s\n' "'$MAC'"
+    printf '[[ -z $storage ]] && export storage=%s\n' "'10.0.0.5:/images/'"
+    printf '[[ -z $hostdesc ]] && export hostdesc=%s\n' "'a b'\\''c'"
+    [[ $1 != - ]] && printf '[[ -z $fogreporttoken ]] && export fogreporttoken=%s\n' "'$1'"
+    printf '[[ -z $samebootok ]] && export samebootok=%s\n' "'1'"
+}
+
+# sh_run <reply> <script> : runs the script in a fresh shell that sourced the
+# sandbox library, with the key stubbed. Output in OUT.
+sh_run() {
+    OUT=$(
+        cd "$SANDBOX" || exit 1
+        export FAKE_HINFO="$1" PATH="$SANDBOX/bin:$PATH"
+        bash -c '
+            set +u
+            . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+            getMACAddresses() { echo "'"$MAC"'"; }
+            callServer() { serverBody="'"$KEY"'"; serverReason=stubbed; return 0; }
+            web="http://fog.example/fog/"
+            '"$2" 2>&1
+    )
+}
+clean() { rm -rf "$SANDBOX/tmp" "$SANDBOX/hostinfo.calls" "$SANDBOX/download.saw"; mkdir -p "$SANDBOX/tmp"; }
+vars() { cat "$SANDBOX/tmp/fogreport.vars" 2>/dev/null; }
+modeof() { stat -c %a "$1" 2>/dev/null; }
+
+# ---- 1. every hostinfo.php request carries report=1 --------------------------
+why=""
+for extra in "" "&content=1" "&taskinfo=1&content=1"; do
+    clean
+    export EXTRA="$extra"
+    # The USB path passes nothing; the others pass strict and their data.
+    sh_run "$(reply "$TOK")" 'if [[ -z $EXTRA ]]; then fetchHostInfo; else fetchHostInfo strict "$EXTRA"; fi'
+    [[ $(cat "$SANDBOX/hostinfo.calls" 2>/dev/null) == "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY$extra&report=1" ]] \
+        || why="${why:+$why; }fetchHostInfo '$extra' sent '$(cat "$SANDBOX/hostinfo.calls" 2>/dev/null)'"
+done
+unset EXTRA
+note "1. fetchHostInfo adds report=1 after the caller's data, on every request" "$why"
+
+why=""
+for caller in "taskinfo=1; loadTaskInfo" continueIntoTask contentRefetch; do
+    clean
+    sh_run "$(reply "$TOK")" "$caller"
+    n=$(grep -c . "$SANDBOX/hostinfo.calls" 2>/dev/null)
+    r=$(grep -c '&report=1$' "$SANDBOX/hostinfo.calls" 2>/dev/null)
+    [[ $n -eq 1 && $r -eq 1 ]] || why="${why:+$why; }$caller: $r of $n requests carry report=1"
+done
+note "1b. loadTaskInfo, continueIntoTask and contentRefetch each send report=1" "$why"
+
+# ---- 2. the token moves out of hinfo.txt into fogreport.vars -----------------
+clean
+sh_run "$(reply "$TOK")" 'umask 022; fetchHostInfo strict "&content=1"'
+why=""
+grep -q fogreporttoken "$SANDBOX/tmp/hinfo.txt" && why="hinfo.txt still holds the token"
+[[ $(cat "$SANDBOX/tmp/hinfo.txt") == "$(reply -)" ]] || why="${why:+$why; }the other statements changed: $(cat "$SANDBOX/tmp/hinfo.txt")"
+[[ $(vars) == "export fogreporttoken='$TOK'" ]] || why="${why:+$why; }fogreport.vars is '$(vars)'"
+[[ $(modeof "$SANDBOX/tmp/fogreport.vars") == 600 ]] || why="${why:+$why; }fogreport.vars mode $(modeof "$SANDBOX/tmp/fogreport.vars")"
+[[ $(modeof "$SANDBOX/tmp/hinfo.txt") == 600 ]] || why="${why:+$why; }hinfo.txt mode $(modeof "$SANDBOX/tmp/hinfo.txt")"
+note "2. the token statement leaves hinfo.txt for fogreport.vars (0600); the rest is unchanged" "$why"
+
+# A token line inside another value's quotes is part of that value.
+HIDDEN="$(printf '[[ -z $mac ]] && export mac=%s\n' "'$MAC'")
+[[ -z \$hostdesc ]] && export hostdesc='line one
+[[ -z \$fogreporttoken ]] && export fogreporttoken='\\''$TOK'\\''
+line three'
+[[ -z \$samebootok ]] && export samebootok='1'"
+clean
+sh_run "$HIDDEN" 'fetchHostInfo'
+why=""
+[[ -e $SANDBOX/tmp/fogreport.vars ]] && why="a quoted line was moved: '$(vars)'"
+[[ $(cat "$SANDBOX/tmp/hinfo.txt") == "$HIDDEN" ]] || why="${why:+$why; }hinfo.txt changed"
+note "2b. a token line inside another value's quotes is not moved" "$why"
+
+# A reply with no token (an older server) leaves no file, and an earlier
+# boot's file does not survive the call.
+clean
+printf "export fogreporttoken='%s'\n" "$TOK2" > "$SANDBOX/tmp/fogreport.vars"
+sh_run "$(reply -)" 'fetchHostInfo'
+why=""
+[[ -e $SANDBOX/tmp/fogreport.vars ]] && why="fogreport.vars is '$(vars)'"
+[[ $(cat "$SANDBOX/tmp/hinfo.txt") == "$(reply -)" ]] || why="${why:+$why; }hinfo.txt changed"
+note "2c. no token in the reply: no fogreport.vars, and the old one is gone" "$why"
+
+# The rewrite fails (an awk that wrote part of its output and then failed):
+# fail closed. The reply and the token file are both gone, so the token cannot
+# stay in hinfo.txt, and a strict caller sees a failed request.
+REAL_AWK=$(command -v awk)
+mkdir -p "$SANDBOX/awkfail"
+cat > "$SANDBOX/awkfail/awk" <<EOF
+#!/bin/bash
+if [[ " \$* " == *" mode=token "* ]]; then cat "\${@: -1}"; exit 2; fi
+exec "$REAL_AWK" "\$@"
+EOF
+chmod +x "$SANDBOX/awkfail/awk"
+clean
+sh_run "$(reply "$TOK")" 'PATH="$SANDBOX/awkfail:$PATH"; fetchHostInfo strict "&content=1"; echo "rc=$?"'
+why=""
+[[ $OUT == *"rc=1"* ]] || why="fetchHostInfo strict did not fail: $OUT"
+[[ -e $SANDBOX/tmp/hinfo.txt ]] && why="${why:+$why; }hinfo.txt is left: $(grep -c fogreporttoken "$SANDBOX/tmp/hinfo.txt") token line(s)"
+[[ -e $SANDBOX/tmp/fogreport.vars || -e $SANDBOX/tmp/hinfo.txt.new ]] && why="${why:+$why; }a token file is left"
+note "2d. a failed rewrite removes the reply and the token file" "$why"
+
+# ---- 3. never in hinfo.continue or the environment ---------------------------
+clean
+sh_run "$(reply "$TOK")" 'taskinfo=1; loadTaskInfo >/dev/null'
+why=""
+grep -q fogreporttoken "$SANDBOX/tmp/hinfo.continue" && why="hinfo.continue holds the token"
+grep -q "export storage='10.0.0.5:/images/'" "$SANDBOX/tmp/hinfo.continue" || why="${why:+$why; }loadTaskInfo wrote no settings"
+# A later script: sources funcs.sh, which sources hinfo.continue.
+sh_run "" 'declare -p fogreporttoken 2>/dev/null; env | grep "^fogreporttoken="; echo "field=[$(reportTokenField)]"'
+[[ $OUT == "field=[&fogreporttoken=$TOK]" ]] || why="${why:+$why; }a later script saw: $OUT"
+note "3. PXE (loadTaskInfo): not in hinfo.continue or a later script's shell; reportTokenField reads it" "$why"
+
+clean
+sh_run "$(reply "$TOK")" 'continueIntoTask'
+why=""
+grep -q fogreporttoken "$SANDBOX/tmp/hinfo.continue" && why="hinfo.continue holds the token"
+[[ $(cat "$SANDBOX/download.saw" 2>/dev/null) == $'var=\nenv=0' ]] || why="${why:+$why; }fog.download saw: $(cat "$SANDBOX/download.saw" 2>/dev/null)"
+[[ $(vars) == "export fogreporttoken='$TOK'" ]] || why="${why:+$why; }fogreport.vars is '$(vars)'"
+note "3b. continueIntoTask: the deploy's shell has no token; it is in fogreport.vars" "$why"
+
+# The USB path: the block in bin/fog sources the whole reply.
+USBBLOCK=$(awk '/^if \[\[ \$boottype == usb/ {on=1} on {print} on && /^fi$/ {exit}' "$REPO_BIN/fog" \
+    | sed "s#/tmp/#$SANDBOX/tmp/#g")
+[[ -n $USBBLOCK ]] || { echo "FAIL: no USB block in bin/fog"; exit 1; }
+clean
+sh_run "$(reply "$TOK")" 'boottype=usb
+'"$USBBLOCK"'
+echo "storage=[$storage]"
+declare -p fogreporttoken 2>/dev/null
+env | grep "^fogreporttoken="
+echo "field=[$(reportTokenField)]"'
+why=""
+[[ $OUT == *"storage=[10.0.0.5:/images/]"* ]] || why="the reply was not sourced"
+# Only the field line names the token: no declare line, no env line.
+[[ $(grep -c fogreporttoken <<< "$OUT") -eq 1 && $OUT == *"field=[&fogreporttoken=$TOK]"* ]] || why="${why:+$why; }the shell holds the token: $(tr '\n' '|' <<< "$OUT")"
+note "3c. USB: the sourced reply sets no fogreporttoken; reportTokenField reads the file" "$why"
+
+# ---- 4. a re-fetch rotates the token -----------------------------------------
+clean
+printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
+sh_run "$(reply "$TOK2")" 'contentRefetch; echo "field=[$(reportTokenField)]"'
+note "4. contentRefetch: the next post uses the new token" "$([[ $OUT == *"field=[&fogreporttoken=$TOK2]"* ]] || echo "saw: $OUT")"
+
+# ---- 5. reportTokenField reads only a well-formed file -----------------------
+field() {
+    sh_run "" 'echo "field=[$(reportTokenField)]"'
+    printf '%s' "${OUT#field=}"
+}
+why=""
+clean
+printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
+[[ $(field) == "[&fogreporttoken=$TOK]" ]] || why="a good file gave $(field)"
+printf "export fogreporttoken='%s'" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
+[[ $(field) == "[&fogreporttoken=$TOK]" ]] || why="${why:+$why; }no final newline gave $(field)"
+while IFS= read -r bad; do
+    printf '%b' "$bad" > "$SANDBOX/tmp/fogreport.vars"
+    [[ $(field) == "[]" ]] || why="${why:+$why; }'$bad' gave $(field)"
+done <<EOF
+export fogreporttoken='${TOK^^}'\n
+export fogreporttoken='${TOK:1}'\n
+export fogreporttoken='${TOK}0'\n
+export fogreporttoken=''\n
+export fogreporttoken='$TOK'\nexport fogreporttoken='$TOK'\n
+export fogreporttoken='$TOK'\n\n
+export fogreporttoken='$TOK';x\n
+[[ -z \$fogreporttoken ]] && export fogreporttoken='$TOK'\n
+export fogreporttoken=$TOK\n
+EOF
+rm -f "$SANDBOX/tmp/fogreport.vars"
+printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/good.vars"
+ln -s "$SANDBOX/good.vars" "$SANDBOX/tmp/fogreport.vars"
+[[ $(field) == "[]" ]] || why="${why:+$why; }a symlink gave $(field)"
+rm -f "$SANDBOX/tmp/fogreport.vars"
+[[ $(field) == "[]" ]] || why="${why:+$why; }no file gave $(field)"
+# A kernel-line value is never read.
+printf 'loglevel=3 web=http://fog.example/fog/ mac=%s fogreporttoken=%s\n' "$MAC" "$TOK" > "$SANDBOX/cmdline"
+[[ $(field) == "[]" ]] || why="${why:+$why; }the kernel line gave $(field)"
+printf 'loglevel=3 web=http://fog.example/fog/ mac=%s\n' "$MAC" > "$SANDBOX/cmdline"
+note "5. reportTokenField: one line, 64 lowercase hex, no symlink, never the kernel line" "$why"
+
+# ---- 6. fog.inventory posts the token ------------------------------------------
+# The machine reads are stubbed after the library; the post goes to a callServer
+# double that records it.
+cp "$SANDBOX/funcs.sh" "$SANDBOX/funcs-inv.sh"
+cat >> "$SANDBOX/funcs-inv.sh" <<'EOF'
+getHardDisk() { :; }
+doInventory() { :; }
+dots() { :; }
+debugPause() { :; }
+callServer() { printf '%s %s\n' "$1" "$2" >> "$SANDBOX/inventory.calls"; serverBody="##"; return 0; }
+EOF
+sed -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs-inv.sh#" "$REPO_BIN/fog.inventory" > "$SANDBOX/fog.inventory"
+inv() {
+    rm -f "$SANDBOX/inventory.calls"
+    (cd "$SANDBOX" && PATH="$SANDBOX/bin:$PATH" web="http://fog.example/fog/" mac="$MAC" bash "$SANDBOX/fog.inventory" true </dev/null >/dev/null 2>&1)
+    cat "$SANDBOX/inventory.calls" 2>/dev/null
+}
+clean
+printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
+got=$(inv)
+why=""
+[[ $got == "http://fog.example/fog/service/inventory.php mac=$MAC&"*"&fogreporttoken=$TOK" ]] || why="with a token: '$got'"
+rm -f "$SANDBOX/tmp/fogreport.vars"
+got=$(inv)
+[[ $got == "http://fog.example/fog/service/inventory.php mac=$MAC&"* && $got != *fogreporttoken* ]] || why="${why:+$why; }with no token: '$got'"
+note "6. fog.inventory adds the token when there is one, and no field when there is none" "$why"
+
+# ---- 7. the other five posts: driven by firmware-inventory.sh, firmware-update.sh, firmware-dbx.sh, disk-diagnostics.sh, disk-health.sh, perftest.sh, network-discovery.sh and secureboot-enrollment-report.sh.
+
+# ---- 8. the token ends before the post-download scripts and in handleError -----
+# A post-download script runs in the deploy's shell (completeTasking sources
+# it), after the last report post. It must not be able to read the token.
+mkdir -p "$SANDBOX/images/postdownloadscripts"
+cat > "$SANDBOX/images/postdownloadscripts/fog.postdownload" <<EOF
+echo "script field=[\$(reportTokenField)] file=[\$(cat "$SANDBOX/tmp/fogreport.vars" 2>/dev/null)]"
+EOF
+echo 'echo "imgcomplete ran"' > "$SANDBOX/imgcomplete.sh"
+clean
+printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
+sh_run "" 'killStatusReporter() { :; }; type=down; osClass=""; completeTasking'
+why=""
+[[ $OUT == *"script field=[] file=[]"* ]] || why="the post-download script saw: $(grep 'script field' <<< "$OUT")"
+[[ $OUT == *"imgcomplete ran"* ]] || why="${why:+$why; }the task did not complete"
+note "8. a post-download script cannot read the report token" "$why"
+
+clean
+printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
+sh_run "" 'reportToServer() { :; }; isdebug=""; handleError "test" >/dev/null'
+note "8b. handleError removes the report token" "$([[ -e $SANDBOX/tmp/fogreport.vars ]] && echo "fogreport.vars is still there")"
+
+# contentCleanup runs on every NFS deploy (contentFallback, from
+# stageContentImage) before fog.download posts inventory and disk health. So it
+# must keep the token.
+clean
+printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
+sh_run "" 'contentFallback "test" >/dev/null; echo "field=[$(reportTokenField)]"'
+note "8c. the NFS fallback (contentCleanup) keeps the token for the later posts" "$([[ $OUT == *"field=[&fogreporttoken=$TOK]"* ]] || echo "saw: $OUT")"
+
+echo
+if [[ $fails -ne 0 ]]; then
+    echo "$fails check(s) failed"
+    exit 1
+fi
+echo "all checks passed"
+exit 0

@@ -200,7 +200,7 @@ sbReport() {
     # leaves Setup Mode -- so the state at the end is the one that describes
     # the machine the administrator will next look at.
     callServer "${web}service/secureboot.report.php" \
-        "mac=${mactosend}&result=${result}&cert=${cert}&sbstate=$(sbState)"
+        "mac=${mactosend}&result=${result}&cert=${cert}&sbstate=$(sbState)$(reportTokenField)"
     [[ $serverBody == "##ok" ]] && return 0
     # Started from the PXE menu: no task exists, so the server keeps no record.
     if [[ $serverBody == "##notasking" || $serverBody == "##unknownhost" ]]; then
