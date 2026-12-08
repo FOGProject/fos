@@ -1,6 +1,15 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
 . /bin/fog.checkin
+# A deploy with fwfirst=1 runs the approved firmware updates first, on this
+# check-in (fogproject#2457 phase 4). It returns with the ESP unmounted, before
+# any disk is written, and whatever the per-device results are the deploy goes
+# on. After a staged capsule it reboots and does not return; the next PXE boot
+# runs the same deploy, and the second pass verifies the capsule.
+if [[ $fwfirst == 1 ]]; then
+    . /usr/share/fog/lib/fwupd-funcs.sh
+    fwRunUpdates deploy
+fi
 . /bin/fog.checkimgvar
 hd=""
 disks=""

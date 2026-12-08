@@ -1,0 +1,447 @@
+#!/bin/bash
+#
+# Assertion harness for firmware-first deploys (fogproject#2457, phase 4):
+# a deploy with fwfirst=1 runs the approved firmware updates (fwRunUpdates in
+# fwupd-funcs.sh) after its own check-in and before it images.
+#
+#   tests/checks/firmware-first.sh      # run all cases, exit non-zero on any failure
+#
+# Runs bin/fog.download and bin/fog.fwupdate as scripts, with the real funcs.sh,
+# fwupd-funcs.sh and the real check-in loop of bin/fog.checkin. The doubles:
+#
+#   fwupdtool, timeout, curl, usleep, dmidecode, reboot, sync, lsblk, blkid, dd,
+#   mount, umount  on PATH, the same as tests/checks/firmware-update.sh (the
+#       fwupdtool double and the disk doubles are copies of its design; the
+#       devices are its fixture). The curl double answers Pre_Stage1.php with
+#       ##@GO, or with a hold for the first FAKE_CHECKIN_N calls.
+#   fwLoadMetadata, fwCabFetch  stubbed in the sandbox copy of fwupd-funcs.sh.
+#       The trust chain (LVFS signature, CAB SHA-256) is not what changed; it
+#       has its own cases in firmware-update.sh. The stubs return success.
+#   fog.checkin  a stub copy: it takes the real checkin() function out of
+#       bin/fog.checkin and calls it, so the real wait loop runs.
+#   fog.checkimgvar, fog.nonimgcomplete  stubs that log their call.
+#   stageContentImage  the first imaging step of fog.download. A stub logs
+#       "deploy" with the number of ESP mounts still open and ends the script.
+#
+# Every double that matters writes one line to $SANDBOX/order.log, so a case
+# reads the order of the steps of one boot.
+#
+# Red-proof hooks: DOWNLOAD_SCRIPT points the cases at a modified fog.download
+# (one with no firmware-first block), CHECKIN_SCRIPT at a modified fog.checkin
+# (one with no ##@WAIT branch), FWUPDATE_SCRIPT at a modified fog.fwupdate and
+# FWUPD_FUNCS at a modified fwupd-funcs.sh.
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$HERE/../.."
+OVERLAY="$REPO/Buildroot/board/FOG/FOS/rootfs_overlay"
+REPO_LIB="$OVERLAY/usr/share/fog/lib"
+DL="${DOWNLOAD_SCRIPT:-$OVERLAY/bin/fog.download}"
+CHK="${CHECKIN_SCRIPT:-$OVERLAY/bin/fog.checkin}"
+FWU="${FWUPDATE_SCRIPT:-$OVERLAY/bin/fog.fwupdate}"
+FWLIB="${FWUPD_FUNCS:-$REPO_LIB/fwupd-funcs.sh}"
+. "$HERE/../lib/curl-writeout.sh"
+. "$HERE/../lib/disk-doubles.sh"
+
+[[ -f $REPO_LIB/funcs.sh && -f $DL && -f $CHK && -f $FWU && -f $FWLIB ]] || { echo "ERROR: cannot find the scripts under test" >&2; exit 2; }
+command -v jq > /dev/null || { echo "ERROR: jq is required" >&2; exit 2; }
+REAL_DD=$(command -v dd)
+
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+
+FIX="$SANDBOX/fx"
+STUBBIN="$SANDBOX/bin"
+FWBIN="$SANDBOX/fwbin"
+mkdir -p "$FIX" "$SANDBOX/tmp" "$SANDBOX/etc/fwupd/remotes.d" "$STUBBIN" "$FWBIN"
+cp "$HERE"/fixtures/firmware-update/getdevices.json "$FIX/"
+
+# The sandbox libraries, as firmware-update.sh makes them: /tmp and /etc/fwupd
+# paths go into the sandbox, and the screen is gone.
+cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
+cp "$REPO_LIB/ipv6-funcs.sh" "$SANDBOX/ipv6-funcs.sh"
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
+    -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#^\. /usr/share/fog/lib/ipv6-funcs\.sh#. $SANDBOX/ipv6-funcs.sh#" \
+    "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
+cat >> "$SANDBOX/funcs.sh" <<'EOF'
+clearScreen() { :; }
+displayBanner() { :; }
+dots() { printf '%s... ' "$*"; }
+# The first imaging step of fog.download. The deploy is "reached" here: the log
+# keeps how many ESP mounts are still open, and nothing is written to a disk.
+stageContentImage() {
+    echo "deploy mounts=$(cat "$SANDBOX/mounts" 2> /dev/null | wc -l)" >> "$SANDBOX/order.log"
+    echo "DEPLOY STARTED"
+    exit 0
+}
+EOF
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
+    -e "s#/etc/fwupd/#$SANDBOX/etc/fwupd/#g" \
+    "$FWLIB" > "$SANDBOX/fwupd-funcs.sh"
+cat >> "$SANDBOX/fwupd-funcs.sh" <<'EOF'
+# Trust is checked by firmware-update.sh. Here both steps succeed.
+fwLoadMetadata() { mkdir -p "$lvfs"; fwMetaWhy=""; return 0; }
+fwCabFetch() { mkdir -p "$lvfs"; : > "$lvfs/$1"; return 0; }
+EOF
+
+REWRITE=(-e "s#/tmp/#$SANDBOX/tmp/#g"
+         -e "s#/etc/fwupd/#$SANDBOX/etc/fwupd/#g"
+         -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs.sh#"
+         -e "s#^\( *\)\. /usr/share/fog/lib/fwupd-funcs\.sh#\1. $SANDBOX/fwupd-funcs.sh#"
+         -e "s#\. /bin/fog\.checkin#. $SANDBOX/fog.checkin.stub#"
+         -e "s#\. /bin/fog\.checkimgvar#. $SANDBOX/checkimgvar.stub#"
+         -e "s#\. /bin/fog\.nonimgcomplete#. $SANDBOX/nonimgcomplete.stub#g")
+sed "${REWRITE[@]}" "$DL" > "$SANDBOX/fog.download"
+sed "${REWRITE[@]}" "$FWU" > "$SANDBOX/fog.fwupdate"
+echo 'echo "checkimgvar" >> "$SANDBOX/order.log"' > "$SANDBOX/checkimgvar.stub"
+echo 'echo "complete" >> "$SANDBOX/order.log"' > "$SANDBOX/nonimgcomplete.stub"
+# The real checkin() of bin/fog.checkin, from "checkin() {" to the first "}" in
+# column 0, called as the script calls it. The sandbox rewrites its /tmp paths.
+{
+    echo 'sysuuid=$(dmidecode -s system-uuid)'
+    sed -n '/^checkin() {$/,/^}$/p' "$CHK"
+    echo 'checkin "sysuuid=${sysuuid}&mac=$mac&type=$type" Pre_Stage1.php'
+} | sed "s#/tmp/#$SANDBOX/tmp/#g" > "$SANDBOX/fog.checkin.stub"
+
+sed "s#^statefile=.*#statefile=\"$SANDBOX/fog.tls\"#" "$OVERLAY/bin/fog.curl" > "$STUBBIN/fog.curl"
+chmod +x "$STUBBIN/fog.curl"
+echo verified > "$SANDBOX/fog.tls"
+cp "$HERE/../lib/curl-writeout.sh" "$SANDBOX/curl-writeout.sh"
+
+# curl: one line per call in curl.log. Pre_Stage1 sends the go, or a hold for
+# the first FAKE_CHECKIN_N calls; firmware.php takes the posts.
+cat > "$STUBBIN/curl" <<'EOF'
+#!/bin/bash
+. "$SANDBOX/curl-writeout.sh"
+data="" url="" out="" prev=""
+for a in "$@"; do
+    [[ $prev == --data ]] && data="$a"
+    [[ $prev == -o ]] && out="$a"
+    prev="$a"
+    url="$a"
+done
+echo "$url $data" >> "$SANDBOX/curl.log"
+body="##" code=200
+case $url in
+    *Pre_Stage1.php)
+        n=$(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log")
+        body="##@GO"
+        if [[ -n $FAKE_CHECKIN_N && $n -le $FAKE_CHECKIN_N ]]; then
+            body="$FAKE_CHECKIN_BODY"
+            echo "checkin-hold" >> "$SANDBOX/order.log"
+        else
+            echo "checkin" >> "$SANDBOX/order.log"
+        fi ;;
+    *service/firmware.php)
+        if [[ $data == @* ]]; then
+            n=$(ls "$SANDBOX"/fwpost.* 2>/dev/null | wc -l)
+            cp "${data#@}" "$SANDBOX/fwpost.$((n + 1))"
+        fi
+        echo "post" >> "$SANDBOX/order.log" ;;
+esac
+if [[ -n $out ]]; then
+    printf '%s' "$body" > "$out"
+else
+    printf '%s' "$body"
+fi
+curl_writeout "$code" "" "$@"
+EOF
+chmod +x "$STUBBIN/curl"
+
+# fwupdtool, as in firmware-update.sh: get-devices prints the fixture, with the
+# effect of each install so far. An install on a uefi_capsule device stages the
+# capsule on the ESP (the device keeps its version, UpdateState 4).
+cat > "$FWBIN/fwupdtool" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$SANDBOX/fwupdtool.calls"
+asjson() { jq -Rn '[inputs | split(" ") | {key: .[0], value: .[1]}] | from_entries' < "$1" 2>/dev/null; }
+case $1 in
+    get-devices)
+        echo scan >> "$SANDBOX/order.log"
+        installed=$(asjson "$SANDBOX/installed.list")
+        staged=$(asjson "$SANDBOX/staged.list")
+        applied=$(asjson "$SANDBOX/applied.list")
+        jq --argjson inst "${installed:-{\}}" --argjson staged "${staged:-{\}}" --argjson applied "${applied:-{\}}" --arg after "${FAKE_AFTER:-done}" '.Devices |= map(
+            (if $applied[.DeviceId // ""] == null then . else .Version = $applied[.DeviceId] end)
+            | (if $staged[.DeviceId // ""] == null then . else .UpdateState = 4 end)
+            | if $inst[.DeviceId // ""] == null then .
+              elif $after == "done" then .Version = $inst[.DeviceId]
+              else . end)' "$FIX/getdevices.json"
+        ;;
+    install)
+        version=$(jq -r --arg cab "${2##*/}" '[.Devices[].Releases[]? | select(any(.Locations[]?; endswith("/" + $cab))) | .Version][0]' "$FIX/getdevices.json")
+        plugin=$(jq -r --arg id "$3" 'first(.Devices[] | select(.DeviceId == $id) | .Plugin) // ""' "$FIX/getdevices.json")
+        echo "install $plugin" >> "$SANDBOX/order.log"
+        if [[ $plugin == uefi_capsule ]]; then
+            if [[ ! -d ${FWUPD_UEFI_ESP_PATH:-} ]]; then
+                echo "failed to get ESP: failed to get system bus"
+                exit 1
+            fi
+            mkdir -p "$FWUPD_UEFI_ESP_PATH/EFI/UpdateCapsule"
+            echo "capsule $3" > "$FWUPD_UEFI_ESP_PATH/EFI/UpdateCapsule/fwupd-$3.cap"
+            echo "$3 $version" >> "$SANDBOX/staged.list"
+        else
+            echo "$3 $version" >> "$SANDBOX/installed.list"
+        fi
+        echo "Successfully installed firmware"
+        ;;
+esac
+exit 0
+EOF
+chmod +x "$FWBIN/fwupdtool"
+
+printf '#!/bin/bash\nif [[ $2 == fwupdtool ]]; then shift; exec "$@"; fi\nshift; exec "$@"\n' > "$STUBBIN/timeout"
+printf '#!/bin/bash\necho "usleep $*" >> "$SANDBOX/usleep.calls"\nexit 0\n' > "$STUBBIN/usleep"
+printf '#!/bin/bash\necho 4c4c4544-0044-0000-8000-000000000000\n' > "$STUBBIN/dmidecode"
+printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/sync"
+cat > "$STUBBIN/reboot" <<'EOF'
+#!/bin/bash
+echo "reboot" >> "$SANDBOX/order.log"
+exit 0
+EOF
+chmod +x "$STUBBIN"/*
+write_disk_doubles "$STUBBIN"
+# umount logs its call, then does what the disk double does.
+mv "$STUBBIN/umount" "$STUBBIN/umount.real"
+cat > "$STUBBIN/umount" <<'EOF'
+#!/bin/bash
+echo "umount" >> "$SANDBOX/order.log"
+exec "$(dirname "$0")/umount.real" "$@"
+EOF
+chmod +x "$STUBBIN/umount"
+
+host_windows() {
+    disk sda
+    part sda1 "$ESP_TYPE" 'MSDOS5.0'
+    part sda2 "$BASIC_TYPE" "${1:-NTFS    }"
+}
+
+PASS=0
+FAIL=0
+note() {
+    if [[ -z $2 ]]; then
+        echo "PASS: $1"
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL: $1 ($2)"
+        FAIL=$((FAIL + 1))
+        echo "      order: $(order)"
+        echo "      out: $(tr '\n' '|' <<< "$OUT" | cut -c1-700)"
+    fi
+}
+join_why() { local w="" x; for x in "$@"; do [[ -n $x ]] && w="${w:+$w; }$x"; done; echo "$w"; }
+
+NVME_ID=$(jq -r '.Devices[] | select(.Name == "KXG60ZNV512G NVMe KIOXIA 512GB") | .DeviceId' "$FIX/getdevices.json")
+CAPSULE_ID=$(jq -r '.Devices[] | select(.Plugin == "uefi_capsule") | .DeviceId' "$FIX/getdevices.json")
+CAPSULE_CAB=$(jq -r '[.Devices[].Releases[]? | select(.Version == "1.2.4") | .Locations[] | select(startswith("https://"))][0] | split("/") | last' "$FIX/getdevices.json")
+COD_SUMMARY="UEFI System Resource Table device (Updated via capsule-on-disk)"
+FIXTURE_ORIG="$SANDBOX/getdevices.orig.json"
+cp "$FIX/getdevices.json" "$FIXTURE_ORIG"
+# A device set with no capsule device, and one whose capsule takes capsule-on-disk.
+jq 'del(.Devices[] | select(.Plugin == "uefi_capsule"))' "$FIXTURE_ORIG" > "$SANDBOX/getdevices.nocap.json"
+jq --arg s "$COD_SUMMARY" '.Devices |= map(if .Plugin == "uefi_capsule" then .Summary = $s else . end)' "$FIXTURE_ORIG" > "$SANDBOX/getdevices.cod.json"
+
+order() { tr '\n' ' ' < "$SANDBOX/order.log" 2> /dev/null; }
+clear_logs() {
+    rm -f "$SANDBOX"/order.log "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/usleep.calls \
+          "$SANDBOX"/lsblk.calls "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/fwpost.*
+    : > "$SANDBOX/order.log"
+}
+# reset DEVICES: a new host. DEVICES is nocap, cod or orig.
+reset() {
+    clear_logs
+    rm -f "$SANDBOX"/installed.list "$SANDBOX"/staged.list "$SANDBOX"/applied.list "$SANDBOX"/mounts "$SANDBOX"/blockdevs
+    rm -rf "$SANDBOX"/tmp/* "$SANDBOX/devs"
+    mkdir -p "$SANDBOX/devs"
+    case ${1:-nocap} in
+        nocap) cp "$SANDBOX/getdevices.nocap.json" "$FIX/getdevices.json" ;;
+        cod) cp "$SANDBOX/getdevices.cod.json" "$FIX/getdevices.json" ;;
+        *) cp "$FIXTURE_ORIG" "$FIX/getdevices.json" ;;
+    esac
+    FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST=""
+}
+# The host restarts after a capsule run: /tmp is gone, the logs start again,
+# and the firmware applies each staged capsule. The ESP stays.
+next_boot() {
+    clear_logs
+    rm -rf "$SANDBOX"/tmp/*
+    rm -f "$SANDBOX/installed.list" "$SANDBOX/mounts"
+    cat "$SANDBOX/staged.list" >> "$SANDBOX/applied.list" 2> /dev/null
+    rm -f "$SANDBOX/staged.list"
+}
+# run <script>: the script with the doubles on PATH and the FOS variables of a
+# task. FWFIRST sets fwfirst. OUT is the output, RC the exit status.
+run() {
+    OUT="$(
+        set +u
+        export PATH="$FWBIN:$STUBBIN:$PATH"
+        export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY
+        unset FWUPD_UEFI_ESP_PATH fwfirst
+        [[ -n $FWFIRST ]] && export fwfirst="$FWFIRST"
+        export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" img=testimg
+        bash "$SANDBOX/$1" < /dev/null
+        echo "RC=$?"
+    )" 2>&1
+    RC=$(sed -n 's/^RC=//p' <<< "$OUT")
+}
+# The order of the firmware steps, as a pattern check: every word of $@ appears
+# in order.
+in_order() {
+    local o=" $(order)" w
+    for w; do
+        [[ $o == *" $w "* ]] || { echo "no '$w' in the right place"; return; }
+        o=" ${o#*" $w "}"
+    done
+}
+count() { grep -c "^$1\( \|\$\)" "$SANDBOX/order.log" 2> /dev/null; }
+esp_file() { [[ -e $SANDBOX/devs/sda1.fs/$1 ]]; }
+
+# 1. Firmware Update task, no capsule: the same steps in the same order, the
+# same posts, then the completion. One check-in, one scan before and one after,
+# the offer post, the install, the final post, the unmount, then complete.
+reset orig
+host_windows
+FWFIRST=""
+run fog.fwupdate
+why=$(in_order checkin scan post install scan post umount complete)
+[[ $(count checkin) -eq 1 && $(count post) -eq 2 && $(count reboot) -eq 0 ]] || why=$(join_why "$why" "checkin/post/reboot counts: $(count checkin)/$(count post)/$(count reboot)")
+[[ $OUT == *"Firmware Update Results"* ]] || why=$(join_why "$why" "no results table")
+note "Firmware Update task: check-in, scan, offer post, install, scan, post, unmount, complete" "$why"
+
+# 2. Firmware Update task, capsule staged: reboot after the unmount, no completion.
+reset cod
+host_windows
+run fog.fwupdate
+why=$(in_order checkin scan post install scan post umount reboot)
+[[ $(count complete) -eq 0 ]] || why=$(join_why "$why" "the task completed")
+esp_file EFI/fog/fwupdate-staged || why=$(join_why "$why" "no marker")
+note "Firmware Update task, capsule staged: marker, unmount, reboot, no completion" "$why"
+
+# 3. A deploy without fwfirst runs no firmware step.
+reset orig
+host_windows
+run fog.download
+why=""
+[[ $(order) == "checkin checkimgvar deploy mounts=0 " ]] || why="order is '$(order)'"
+[[ ! -e $SANDBOX/fwupdtool.calls && ! -e $SANDBOX/mount.calls ]] || why=$(join_why "$why" "fwupdtool or mount was called")
+[[ $RC == 0 && $OUT == *"DEPLOY STARTED"* ]] || why=$(join_why "$why" "the deploy did not start")
+note "a deploy without fwfirst runs no firmware step" "$why"
+
+# 4. fwfirst=0 is no firmware step either.
+reset orig
+host_windows
+FWFIRST=0
+run fog.download
+why=""
+[[ $(order) == "checkin checkimgvar deploy mounts=0 " && ! -e $SANDBOX/fwupdtool.calls ]] || why="order is '$(order)'"
+note "fwfirst=0 runs no firmware step" "$why"
+
+# 5. fwfirst=1, no capsule: one check-in, the firmware installs and posts, the
+# ESP is unmounted, then the deploy, in one boot.
+reset nocap
+host_windows
+FWFIRST=1
+run fog.download
+why=$(in_order checkin scan post install scan post umount checkimgvar deploy)
+[[ $(count checkin) -eq 1 && $(count reboot) -eq 0 && $(count complete) -eq 0 ]] || why=$(join_why "$why" "counts checkin/reboot/complete: $(count checkin)/$(count reboot)/$(count complete)")
+[[ $(order) == *"deploy mounts=0 " ]] || why=$(join_why "$why" "the ESP was still mounted at the deploy")
+[[ $OUT == *"Firmware Update Results"* && $RC == 0 ]] || why=$(join_why "$why" "no results table or the deploy did not start")
+note "fwfirst=1, no capsule: check-in, firmware installs and posts, ESP unmounted, then the deploy" "$why"
+
+# 6. fwfirst=1, capsule staged: the host reboots, the task is not completed,
+# and the deploy does not start.
+reset cod
+host_windows
+FWFIRST=1
+run fog.download
+why=$(in_order checkin scan post install scan post umount reboot)
+[[ $(count complete) -eq 0 && $(count deploy) -eq 0 ]] || why=$(join_why "$why" "completed or deployed after staging a capsule")
+esp_file EFI/fog/fwupdate-staged || why=$(join_why "$why" "no marker on the ESP")
+[[ $(count checkin) -eq 1 ]] || why=$(join_why "$why" "$(count checkin) check-ins")
+note "fwfirst=1, capsule staged: unmount, reboot, no completion, no deploy" "$why"
+
+# 7. The next boot, marker present: the same deploy checks in, runs the second
+# pass (the capsule applied), removes the marker, posts the inventory, and the
+# deploy goes on. No second staging, no second reboot.
+next_boot applied
+FWFIRST=1
+run fog.download
+why=$(in_order checkin scan post umount checkimgvar deploy)
+esp_file EFI/fog/fwupdate-staged && why=$(join_why "$why" "the marker is still on the ESP")
+[[ $(count reboot) -eq 0 && $(count "install uefi_capsule") -eq 0 ]] || why=$(join_why "$why" "rebooted or staged the capsule again")
+[[ $OUT == *"Checking the capsules staged before the reboot"* ]] || why=$(join_why "$why" "no second pass")
+[[ $(count post) -ge 1 ]] || why=$(join_why "$why" "no inventory post")
+[[ $(order) == *"deploy mounts=0 " ]] || why=$(join_why "$why" "the ESP was still mounted at the deploy")
+note "fwfirst=1, marker present: second pass, marker removed, inventory posted, the deploy goes on" "$why"
+
+# 8. A failed install still deploys: the device keeps its old version.
+reset nocap
+host_windows
+FWFIRST=1
+FAKE_AFTER=same
+run fog.download
+why=$(in_order install scan post umount deploy)
+[[ $OUT == *"failed"* ]] || why=$(join_why "$why" "the failure is not in the results")
+note "a failed install still deploys" "$why"
+
+# 9. A BitLocker volume skips the capsule, and the deploy goes on.
+reset cod
+host_windows '-FVE-FS-'
+FWFIRST=1
+run fog.download
+why=$(in_order checkin scan post umount deploy)
+[[ $OUT == *"BitLocker"* ]] || why=$(join_why "$why" "no BitLocker reason")
+[[ $(count reboot) -eq 0 && $(count "install uefi_capsule") -eq 0 ]] || why=$(join_why "$why" "staged a capsule")
+note "a BitLocker skip still deploys" "$why"
+
+# 10. No ESP skips the capsule, and the deploy goes on.
+reset cod
+disk sda
+part sda1 "$BASIC_TYPE" 'NTFS    '
+FWFIRST=1
+run fog.download
+why=$(in_order checkin scan post deploy)
+[[ $OUT == *"no EFI system partition"* ]] || why=$(join_why "$why" "no ESP reason")
+[[ $(count reboot) -eq 0 && $(count "install uefi_capsule") -eq 0 ]] || why=$(join_why "$why" "staged a capsule")
+note "an ESP skip (no ESP) still deploys" "$why"
+
+# 11. An ESP that does not mount skips the capsule, and the deploy goes on.
+reset cod
+host_windows
+FWFIRST=1
+mv "$SANDBOX/devs/sda1.fs" "$SANDBOX/devs/sda1.fs.gone"
+run fog.download
+why=$(in_order checkin scan post deploy)
+[[ $OUT == *"did not mount"* ]] || why=$(join_why "$why" "no mount reason")
+note "an ESP skip (does not mount) still deploys" "$why"
+
+# 12. A hold: the check-in waits on ##@WAIT, prints the server's text without
+# the prefix, takes no firmware step meanwhile, and proceeds on ##@GO.
+reset nocap
+host_windows
+FWFIRST=1
+FAKE_CHECKIN_N=2
+FAKE_CHECKIN_BODY="##@WAIT 2 firmware updates are running; the limit is 2"
+run fog.download
+why=""
+[[ $(count checkin-hold) -eq 2 && $(count checkin) -eq 1 ]] || why="holds/go: $(count checkin-hold)/$(count checkin)"
+[[ $OUT == *"2 firmware updates are running; the limit is 2 (waiting )"* && $OUT == *"limit is 2 (waiting 30)"* ]] || why=$(join_why "$why" "the wait text is wrong")
+[[ $OUT != *"##@WAIT"* ]] || why=$(join_why "$why" "the prefix is printed")
+[[ $(grep -c 'usleep 30000000' "$SANDBOX/usleep.calls") -eq 2 ]] || why=$(join_why "$why" "no 30 s sleep per hold")
+o=$(order)
+[[ $o == "checkin-hold checkin-hold checkin scan "* ]] || why=$(join_why "$why" "firmware step before the go")
+[[ $o == *"deploy mounts=0 " ]] || why=$(join_why "$why" "the deploy did not start after the go")
+note "fog.checkin waits on ##@WAIT (the server's text, 30 s) and proceeds on ##@GO" "$why"
+
+# 13. ##@GO at once: no wait.
+reset nocap
+host_windows
+FWFIRST=1
+run fog.download
+why=""
+[[ $OUT != *"waiting"* && $(count checkin-hold) -eq 0 ]] || why="waited on a go"
+note "fog.checkin proceeds on ##@GO without a wait" "$why"
+
+echo
+echo "$PASS passed, $FAIL failed"
+[[ $FAIL -eq 0 ]]

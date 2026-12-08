@@ -1097,8 +1097,8 @@ why=""
 grep -q 'fwPickRelease ' "$OVERLAY/bin/fog.fwdbx" || why="fog.fwdbx does not call fwPickRelease"
 grep -qE 'fwPickApprovedRelease|fwLoadApproval|fwapproval' "$OVERLAY/bin/fog.fwdbx" && why="${why:+$why; }fog.fwdbx mentions approval"
 grep -q '^fwPickRelease() {' "$REPO_LIB/fwupd-funcs.sh" || why="${why:+$why; }fwPickRelease is gone"
-grep -q 'fwPickApprovedRelease "\$id"' "$OVERLAY/bin/fog.fwupdate" || why="${why:+$why; }fog.fwupdate does not call fwPickApprovedRelease"
-note "fog.fwdbx and fwPickRelease are unchanged; fog.fwupdate picks with fwPickApprovedRelease" "$why"
+grep -q 'fwPickApprovedRelease "\$id"' "$FWLIB" || why="${why:+$why; }fwRunUpdates does not call fwPickApprovedRelease"
+note "fog.fwdbx and fwPickRelease are unchanged; fwRunUpdates (fog.fwupdate) picks with fwPickApprovedRelease" "$why"
 
 # 41. A ##@WAIT reply is a hold (fogproject#2457): the task waits without a
 # limit, prints the message without the prefix and the wait, and starts when
