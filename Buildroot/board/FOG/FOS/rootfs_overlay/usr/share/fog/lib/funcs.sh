@@ -2707,7 +2707,10 @@ diskIdentity() {
 }
 # Lets the person at the client choose the disk to deploy to (fogproject#2419).
 # The server sends diskselect=1 when the admin ticked "Choose the target disk
-# at the client" on the deploy task. Nothing is written to any disk or to the
+# at the client" on the deploy task: getHardDisk() then always shows the menu.
+# It sends diskselect=multi from the iPXE Deploy Image paths: getHardDisk()
+# then shows the menu only when two or more disks are in the pool and no Host
+# Primary Disk is set (fos#270). Nothing is written to any disk or to the
 # server here: the choice lives in memory for this boot only.
 #
 # Shows a numbered menu of the pool, reads the number (5 minute timeout) and
@@ -2859,8 +2862,14 @@ getHardDisk() {
     # The admin asked to choose the disk at the client (fogproject#2419). It
     # sets $fdrive, so the branch below resolves the choice. Once per boot:
     # getHardDisk() can run again, and $diskselectid is set after the first.
-    if [[ $diskselect == 1 && $type == down && $imgType != mpa && -z $diskselectid ]]; then
-        selectTargetDisk "$devs"
+    # diskselect=1 always asks, and overrides Host Primary Disk. diskselect=multi
+    # asks only when the pool holds two or more disks and no Host Primary Disk
+    # is set; otherwise the automatic choice below runs (fos#270).
+    if [[ $type == down && $imgType != mpa && -z $diskselectid ]]; then
+        if [[ $diskselect == 1 ]] ||
+           [[ $diskselect == multi && -z $fdrive && $(wc -w <<<"$devs") -ge 2 ]]; then
+            selectTargetDisk "$devs"
+        fi
     fi
 
     if [[ -n $fdrive ]]; then

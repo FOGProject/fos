@@ -649,7 +649,11 @@ tests/checks/firmware-raid.sh
 tests/checks/disk-select.sh   # choosing the target disk at the client
                               # (fogproject#2419). With diskselect=1 on a
                               # unicast deploy, getHardDisk() shows a numbered
-                              # menu once per boot and the pick becomes fdrive
+                              # menu once per boot. With diskselect=multi
+                              # (fos#270) it shows the menu only when two or
+                              # more disks are in the pool (USB included) and
+                              # no Host Primary Disk is set; one disk deploys
+                              # with no menu. The pick becomes fdrive
                               # (WWN, else serial, else path), in memory only.
                               # A timeout, a cancel, or three invalid answers
                               # stop the task before any write. A USB or

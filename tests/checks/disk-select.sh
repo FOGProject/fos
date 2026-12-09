@@ -5,10 +5,15 @@
 #   tests/checks/disk-select.sh   # run all cases, exit non-zero on any failure
 #
 # The server sends diskselect=1 on a deploy task when the admin ticks "Choose
-# the target disk at the client". This harness locks the FOS half:
+# the target disk at the client". It sends diskselect=multi from the iPXE
+# Deploy Image paths (fos#270). This harness locks the FOS half:
 #
 #   1. getHardDisk() shows selectTargetDisk()'s menu only for a unicast deploy
-#      (type=down, imgType != mpa) with diskselect=1, and only once per boot.
+#      (type=down, imgType != mpa), and only once per boot. diskselect=1
+#      always asks, even over a Host Primary Disk. diskselect=multi asks only
+#      when the pool holds two or more disks (USB included) and no Host
+#      Primary Disk is set; else the automatic choice runs. Any other value
+#      shows no menu.
 #   2. The choice becomes $fdrive (WWN, else serial, else path) in memory, and
 #      the existing Host Primary Disk matcher resolves it. A twin that shares
 #      the identity is refused rather than guessed.
@@ -109,11 +114,11 @@ fail=0
 ok()  { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; [[ -n $2 ]] && echo "      $2"; fail=1; }
 
-# ghd <type> <imgType> <diskselect>: run getHardDisk with the stdin passed on
-# the caller's redirect. Prints the menu, then the result line, which an abort
-# never reaches.
+# ghd <type> <imgType> <diskselect> [fdrive]: run getHardDisk with the stdin
+# passed on the caller's redirect. Prints the menu, then the result line, which
+# an abort never reaches. The optional fourth argument is the Host Primary Disk.
 ghd() {
-    fdrive=""; imgType="$2"; type="$1"; diskselect="$3"; img="TestImage"
+    fdrive="${4:-}"; imgType="$2"; type="$1"; diskselect="$3"; img="TestImage"
     largesize=""; smallsize=""; hd=""; disks=""; diskselectid=""; diskselectdev=""
     getHardDisk 2>&1
     echo "RESULT hd=$hd|fdrive=$fdrive|id=$diskselectid"
@@ -247,6 +252,58 @@ got=$(
 [[ $got == *"RESULT hd=/dev/sdb"* && $(grep -c 'Select the target disk' <<<"$got") -eq 1 ]] &&
     ok "a second getHardDisk() call does not ask again" ||
     bad "a second getHardDisk() call does not ask again" "got: $got"
+
+# diskselect=multi (fos#270): the menu only when two or more disks qualify and
+# no Host Primary Disk is set. The pool is the one the menu lists, USB included.
+got=$(ghd down n multi <<<"2")
+[[ $got == *"Select the target disk for this deploy"* &&
+   $(result "$got") == "RESULT hd=/dev/sdb|fdrive=0xbbb|id=0xbbb" ]] &&
+    ok "multi, two internal disks: the menu appears, input 2 selects the second" ||
+    bad "multi, two internal disks: the menu appears, input 2 selects the second" "got: $got"
+got=$(FAKE_DISKS="sda sdb sdc" ghd down n multi <<<"1")
+[[ $got == *"  1) /dev/sda "* && $got == *"  2) /dev/sdb "* && $got == *"  3) /dev/sdc "* &&
+   $(result "$got") == "RESULT hd=/dev/sda|fdrive=0xaaa|id=0xaaa" ]] &&
+    ok "multi, two internal disks and a USB disk: the menu lists three" ||
+    bad "multi, two internal disks and a USB disk: the menu lists three" "got: $got"
+got=$(FAKE_DISKS="sda sdc" ghd down n multi <<<"1")
+[[ $got == *"  1) /dev/sda "* && $got == *"  2) /dev/sdc "* && $got != *"  3) "* &&
+   $(result "$got") == "RESULT hd=/dev/sda|fdrive=0xaaa|id=0xaaa" ]] &&
+    ok "multi, one internal disk and a USB disk: the menu lists two" ||
+    bad "multi, one internal disk and a USB disk: the menu lists two" "got: $got"
+got=$(FAKE_DISKS="sda" ghd down n multi </dev/null)
+[[ $got != *"Select the target disk"* && $got != *ABORT* &&
+   $(result "$got") == "RESULT hd=/dev/sda|fdrive=|id=" ]] &&
+    ok "multi, one internal disk: no menu, hd is that disk" ||
+    bad "multi, one internal disk: no menu, hd is that disk" "got: $got"
+got=$(ghd down n multi SERB </dev/null)
+[[ $got != *"Select the target disk"* && $got != *ABORT* &&
+   $(result "$got") == "RESULT hd=/dev/sdb|fdrive=SERB|id=" ]] &&
+    ok "multi with a Host Primary Disk: no menu, hd resolves from fdrive" ||
+    bad "multi with a Host Primary Disk: no menu, hd resolves from fdrive" "got: $got"
+got=$(FAKE_DISKS="sdc" ghd down n multi </dev/null)
+[[ $got != *"Select the target disk"* && $got != *"Type yes"* && $got != *ABORT* &&
+   $(result "$got") == "RESULT hd=/dev/sdc|fdrive=|id=" ]] &&
+    ok "multi, one USB disk and no internal disk: no menu, no typed yes" ||
+    bad "multi, one USB disk and no internal disk: no menu, no typed yes" "got: $got"
+got=$(ghd up n multi </dev/null)
+[[ $got != *"Select the target disk"* && $(result "$got") == "RESULT hd=/dev/sda|fdrive=|id=" ]] &&
+    ok "multi, type=up: no menu, the automatic choice" ||
+    bad "multi, type=up: no menu, the automatic choice" "got: $got"
+got=$(ghd down mpa multi </dev/null)
+[[ $got != *"Select the target disk"* && $got != *ABORT* ]] &&
+    ok "multi, imgType=mpa: no menu" ||
+    bad "multi, imgType=mpa: no menu" "got: $got"
+for v in 0 yes MULTI 2; do
+    got=$(ghd down n "$v" </dev/null)
+    [[ $got != *"Select the target disk"* && $(result "$got") == "RESULT hd=/dev/sda|fdrive=|id=" ]] &&
+        ok "diskselect='$v': no menu, the automatic choice" ||
+        bad "diskselect='$v': no menu, the automatic choice" "got: $got"
+done
+# diskselect=1 still overrides a Host Primary Disk, as before fos#270.
+got=$(ghd down n 1 SERB <<<"1")
+[[ $got == *"Select the target disk"* && $(result "$got") == "RESULT hd=/dev/sda|fdrive=0xaaa|id=0xaaa" ]] &&
+    ok "diskselect=1 with a Host Primary Disk: the menu still appears and wins" ||
+    bad "diskselect=1 with a Host Primary Disk: the menu still appears and wins" "got: $got"
 
 # fog.debug runs getHardDisk() for its variable dump, as its own process, before
 # the tech runs `fog`. It must not show the menu, because fog.download asks
