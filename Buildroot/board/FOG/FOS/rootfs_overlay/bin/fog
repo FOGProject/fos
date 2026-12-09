@@ -15,8 +15,13 @@ if [[ $boottype == usb && ! -z $web ]]; then
 fi
 # Over HTTPS on an HTTPS deploy, else over NFS (funcs.sh, fogproject#2545).
 # The source stays here, at the top level, so a declare in a script is global.
+# The secrets of the scripts (fogproject#2607) are fetched once, then set as
+# plain variables around each source and unset right after it.
+fetchFosSecrets
 if preparePostInitScripts; then
+    setFosSecrets
     . ${postinitpath}fog.postinit
+    unsetFosSecrets
 fi
 finishPostInitScripts
 if [[ -n $mode && $mode != +(*debug*) && -z $type ]]; then
@@ -96,3 +101,4 @@ else
             ;;
     esac
 fi
+removeFosSecrets
