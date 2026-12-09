@@ -192,6 +192,7 @@ hasnt "$ARGV" "02%3A00" "the MAC is not on the command line"
 
 # ---- the fetch goes through --strict, with no -L ----
 case " $ARGV " in *" --strict "*) ;; *) fail "the fetch goes through fog.curl --strict" ;; esac
+case " $ARGV " in *" --proto =https "*) ;; *) fail "curl itself refuses any scheme but https" ;; esac
 case "$ARGV" in *-L*) fail "the fetch does not follow redirects (no -L)" ;; esac
 
 # ---- a command after the source, and a child, see no value ----
