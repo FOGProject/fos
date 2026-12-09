@@ -1,6 +1,19 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
 . /bin/fog.checkin
+# A deploy with fwfirst=1 runs the approved firmware updates first, on this
+# check-in (fogproject#2457 phase 4). It returns with the ESP unmounted, before
+# any disk is written, and whatever the per-device results are the deploy goes
+# on. After a staged capsule, with its marker or not, it reboots before it
+# images; the next PXE boot runs the same deploy, and the second pass verifies
+# the capsule. An ESP that stays mounted stops the deploy: it must not write the
+# disk under it.
+if [[ $fwfirst == 1 ]]; then
+    . /usr/share/fog/lib/fwupd-funcs.sh
+    fwRunUpdates
+    [[ -n $fwCapsuleStaged ]] && fwReboot
+    [[ -n $fwEspBusy ]] && handleError "Could not unmount the EFI system partition after the firmware updates, so the deploy does not write the disk ($0)\n   Args Passed: $*"
+fi
 . /bin/fog.checkimgvar
 hd=""
 disks=""

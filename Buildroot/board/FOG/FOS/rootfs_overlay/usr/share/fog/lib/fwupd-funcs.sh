@@ -52,14 +52,8 @@ fwCheckIn() {
         callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
         res="$serverBody"
         if [[ $res == "##@WAIT "* ]]; then
-            echo "Waiting"
-            debugPause
-            echo -n " * ${res#\#\#@WAIT } (waiting "
-            sec2string "$waittime"
-            echo ")"
+            fwHold "$res" waittime
             count=0
-            let waittime+=30
-            usleep 30000000
             dots "Attempting to checkin"
             continue
         fi
@@ -626,4 +620,297 @@ fwCertBlocked() {
         done
     done
     return 1
+}
+
+# Reboots so the firmware applies a staged capsule. No fog.nonimgcomplete: the
+# task stays open, so the host returns to it after the capsule applies. reboot,
+# not S99fog's shutdown choice: a power-off would not come back to the task.
+fwReboot() {
+    echo " * Rebooting so the firmware applies the capsule; the task stays open"
+    sync
+    reboot -f
+    exit 0
+}
+
+# The firmware work that bin/fog.fwupdate (a Firmware Update task) and
+# bin/fog.download (a deploy with fwfirst=1, fogproject#2457 phase 4) share. It
+# runs after the caller's check-in: the scan, the installs, the staging of
+# capsules, the second pass after a capsule reboot, the results table and the
+# unmount of the ESP. It never reboots and always returns 0, whatever the
+# per-device results are. It sets three globals for the caller:
+#
+#   fwRebootNow     a capsule is staged and its marker is on the ESP
+#   fwCapsuleStaged a capsule is staged, with or without the marker
+#   fwEspBusy       /tmp/esp did not unmount
+#
+# A Firmware Update task prompts, then reboots on fwRebootNow (fwReboot). A
+# deploy reboots on fwCapsuleStaged before it images, and stops on fwEspBusy:
+# it must not write the disk under a mounted or staged ESP.
+fwRunUpdates() {
+    local esp=/tmp/esp
+    local marker=$esp/EFI/fog/fwupdate-staged
+    local cod="(Updated via capsule-on-disk)"
+    local id version plugin devname devversion summary cab why state nowversion
+    local -a esps
+    # Per device, by DeviceId: the name, the version before, the release chosen,
+    # the result, and why an install did not give the new version. A capsule
+    # device also keeps its release's URL and SHA-256 and its Summary until it is
+    # staged, and fwMarked holds the target version of each device in the marker.
+    local -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked fwSkip
+    local -a fwIds=() capsules=() staged=()
+    local updates="" secondPass="" bitlocker="" espWhy=""
+    fwRebootNow="" fwCapsuleStaged="" fwEspBusy=""
+
+    # The ESP. With exactly one, it is mounted read-write at /tmp/esp, and
+    # FWUPD_UEFI_ESP_PATH names it for every fwupdtool call, the scans too. fwupd
+    # 2.0.4 finds an ESP only through udisks2, which FOS does not have, and
+    # EspLocation only chooses among udisks2 volumes. The variable is its one
+    # route from a path (fu-context.c, where it says it is for the test suite).
+    # FOS never creates or formats an ESP.
+    mapfile -t esps < <(fwFindEsps)
+    case ${#esps[@]} in
+        0)
+            espWhy="no EFI system partition"
+            ;;
+        1)
+            mkdir -p "$esp"
+            if mount -t vfat -o rw "${esps[0]}" "$esp" > /dev/null 2>&1; then
+                export FWUPD_UEFI_ESP_PATH=$esp
+            else
+                espWhy="the EFI system partition ${esps[0]} did not mount"
+            fi
+            ;;
+        *)
+            espWhy="more than one EFI system partition"
+            ;;
+    esac
+
+    # A marker on the ESP means this is the second pass after a capsule reboot.
+    # Each line must be a DeviceId (40 hex digits) and a version; anything else in
+    # the file is ignored.
+    if [[ -n $FWUPD_UEFI_ESP_PATH && -f $marker ]]; then
+        secondPass=1
+        echo " * Checking the capsules staged before the reboot"
+        while read -r id version _; do
+            [[ $id =~ ^[0-9a-f]{40}$ && -n $version ]] || continue
+            fwMarked[$id]=$version
+        done < "$marker"
+    fi
+
+    if ! fwLoadMetadata; then
+        echo " * No firmware updates: $fwMetaWhy"
+    else
+        dots "Looking for firmware updates"
+        if ! firmwareScan; then
+            echo "Skipped"
+            debugPause
+            echo " * No firmware updates: $fwScanWhy"
+        else
+            echo "Done"
+            debugPause
+            updates=1
+            # The offered releases go to the server before any install, so a flash
+            # does not erase them. Both passes post them.
+            firmwareOfferPost
+        fi
+    fi
+
+    if [[ -n $updates ]]; then
+        # The approval mode and the decision list (fogproject#2457, phase 3). With
+        # required and a list that does not decode, no release is picked.
+        fwLoadApproval
+        if [[ $fwApproval == required && -n $fwDecisionsBad ]]; then
+            echo " * The approval list from the server is not readable, so no firmware is flashed"
+        fi
+        # The records come in on fd 3, not stdin. debugPause reads stdin, so in a
+        # debug run each pause took the next device's record.
+        while IFS=$us read -r -u 3 id plugin devname devversion summary; do
+            [[ -z $id ]] && continue
+            fwIds+=("$id")
+            fwName[$id]=$devname
+            fwOld[$id]=$devversion
+            fwPickApprovedRelease "$id"
+            fwNew[$id]=$relversion
+            fwSkip[$id]=$fwPickWhy
+            case $plugin in
+                uefi_dbx)
+                    fwResult[$id]="skipped: $plugin is not part of this task"
+                    echo " * $devname: ${fwResult[$id]}"
+                    continue
+                    ;;
+                uefi_capsule)
+                    # Staged after every other device, below.
+                    capsules+=("$id")
+                    fwUrl[$id]=$relurl
+                    fwSha[$id]=$relsha
+                    fwSummary[$id]=$summary
+                    continue
+                    ;;
+            esac
+            if [[ -z $relversion ]]; then
+                if [[ -n $fwPickWhy ]]; then
+                    fwResult[$id]="skipped: $fwPickWhy"
+                    echo " * $devname: ${fwResult[$id]}"
+                else
+                    fwResult[$id]="No updates"
+                fi
+                continue
+            fi
+            if [[ -z $relurl || -z $relsha ]]; then
+                fwResult[$id]="failed: the metadata gives no https location or no SHA-256"
+                echo " * $devname: ${fwResult[$id]}"
+                continue
+            fi
+            cab=${relurl##*/}
+            # The device gets a line of its own. So the dots labels below keep
+            # a fixed length, whatever the device name is.
+            echo " * $devname: $devversion -> $relversion"
+            if ! fwCabFetch "$cab" "$relsha"; then
+                fwResult[$id]="failed: $fwCabWhy"
+                continue
+            fi
+            fwInstall "$lvfs/$cab" "$id"
+            fwWhy[$id]=$fwInstallWhy
+            fwResult[$id]=installed
+        done 3<<< "$(printf '%s' "$fwScan" | jq -r '.Devices[] | select(.Name and .DeviceId) | [.DeviceId, (.Plugin // ""), .Name, (.Version // "no version"), (.Summary // "")] | '"$jqfields")"
+    fi
+
+    # The capsules, after every other device. A marked device is judged after the
+    # scan below and never staged again.
+    for id in "${capsules[@]}"; do
+        [[ -n ${fwMarked[$id]+x} ]] && continue
+        devname=${fwName[$id]}
+        if [[ -z ${fwNew[$id]} ]]; then
+            if [[ -n ${fwSkip[$id]} ]]; then
+                fwResult[$id]="skipped: ${fwSkip[$id]}"
+                echo " * $devname: ${fwResult[$id]}"
+            else
+                fwResult[$id]="No updates"
+            fi
+            continue
+        fi
+        if [[ -z $bitlocker ]]; then
+            bitlocker=no
+            fwHasBitLocker && bitlocker=yes
+        fi
+        why=""
+        if [[ -n $secondPass ]]; then
+            why="this pass checks the capsules staged before the reboot; run the task again"
+        elif [[ $bitlocker == yes ]]; then
+            why="this host has a BitLocker volume"
+        elif [[ -n $espWhy ]]; then
+            why=$espWhy
+        elif [[ ${fwSummary[$id]} != *"$cod"* ]]; then
+            why="the firmware does not take capsule updates from disk"
+        fi
+        if [[ -n $why ]]; then
+            fwResult[$id]="skipped: $why"
+            echo " * $devname: ${fwResult[$id]}"
+            continue
+        fi
+        if [[ -z ${fwUrl[$id]} || -z ${fwSha[$id]} ]]; then
+            fwResult[$id]="failed: the metadata gives no https location or no SHA-256"
+            echo " * $devname: ${fwResult[$id]}"
+            continue
+        fi
+        cab=${fwUrl[$id]##*/}
+        echo " * $devname: ${fwOld[$id]} -> ${fwNew[$id]}"
+        if ! fwCabFetch "$cab" "${fwSha[$id]}"; then
+            fwResult[$id]="failed: $fwCabWhy"
+            continue
+        fi
+        # fwupd writes the capsule to the ESP and sets the OsIndications bit. Only
+        # an install that finished with exit 0 counts as staged; anything else is
+        # failed, and no reboot follows for it.
+        fwInstall "$lvfs/$cab" "$id"
+        if [[ $fwInstallRc -eq 0 ]]; then
+            fwResult[$id]="staged: the firmware applies it at the next boot"
+            staged+=("$id")
+        else
+            fwResult[$id]="failed: $fwInstallWhy"
+        fi
+    done
+
+    # The marker goes on the ESP before the reboot. If it cannot be written, a
+    # Firmware Update task completes instead (fwRebootNow stays empty): a reboot
+    # without it would run no second pass. A deploy reboots anyway, on
+    # fwCapsuleStaged, because it must not image over a staged capsule. Its next
+    # boot runs a first pass, and the fresh scan shows the new version, so the
+    # capsule is not staged again. The firmware applies it at that reboot.
+    if [[ ${#staged[@]} -gt 0 ]]; then
+        fwCapsuleStaged=1
+        dots "Writing the capsule marker"
+        if mkdir -p "${marker%/*}" 2>/dev/null && for id in "${staged[@]}"; do printf '%s %s\n' "$id" "${fwNew[$id]}"; done > "$marker" 2>/dev/null; then
+            echo "Done"
+            fwRebootNow=1
+        else
+            echo "Failed"
+            echo ' * Could not write \EFI\fog\fwupdate-staged on the ESP, so FOS does not check the capsule after it applies'
+            for id in "${staged[@]}"; do
+                fwResult[$id]="staged, not checked: FOS could not write its marker"
+            done
+        fi
+        debugPause
+    fi
+
+    echo
+    firmwareScanPost
+
+    # The second pass judges each marked device from this scan, then removes the
+    # marker. With no scan the marker stays, so the next run stages nothing and
+    # judges them again. fwVerdict is not used here: it calls UpdateState 4
+    # "pending reboot", but after the reboot any version other than the target
+    # means the firmware did not apply the capsule.
+    if [[ -n $secondPass ]]; then
+        for id in "${!fwMarked[@]}"; do
+            if [[ -z ${fwName[$id]+x} ]]; then
+                fwIds+=("$id")
+                fwName[$id]=$(jq -r --arg id "$id" 'first(.Devices[] | select(.DeviceId == $id) | .Name // empty) // $id | gsub("[[:cntrl:]]"; "")' "$fwScanFile" 2>/dev/null)
+                [[ -z ${fwName[$id]} ]] && fwName[$id]=$id
+            fi
+            if ! state=$(fwScanState "$id"); then
+                fwNew[$id]=${fwMarked[$id]}
+                fwResult[$id]="not confirmed: no scan after the reboot"
+                continue
+            fi
+            IFS=$us read -r nowversion _ <<< "$state"
+            if [[ -n $nowversion && $nowversion == "${fwMarked[$id]}" ]]; then
+                fwOld[$id]=$nowversion
+                fwNew[$id]=""
+                fwResult[$id]="Done"
+            else
+                fwOld[$id]=${nowversion:-no version}
+                fwNew[$id]=${fwMarked[$id]}
+                fwResult[$id]="failed: the firmware did not apply the capsule"
+            fi
+        done
+        if [[ -n $fwScanFile ]]; then
+            rm -f "$marker" 2>/dev/null || echo ' * Could not remove \EFI\fog\fwupdate-staged from the ESP'
+        fi
+    fi
+
+    if [[ ${#fwIds[@]} -gt 0 ]]; then
+        echo
+        echo "   +-----------------------------------------+"
+        echo "   |         Firmware Update Results         |"
+        echo "   +-----------------------------------------+"
+        for id in "${fwIds[@]}"; do
+            if [[ ${fwResult[$id]} == installed ]]; then
+                fwResult[$id]=$(fwVerdict "$id" "${fwNew[$id]}" "${fwWhy[$id]}")
+            fi
+            if [[ -n ${fwNew[$id]} ]]; then
+                printf '   %s  %s -> %s  %s\n' "${fwName[$id]}" "${fwOld[$id]}" "${fwNew[$id]}" "${fwResult[$id]}"
+            else
+                printf '   %s  %s  %s\n' "${fwName[$id]}" "${fwOld[$id]}" "${fwResult[$id]}"
+            fi
+        done
+    fi
+
+    # The ESP is unmounted before the task ends or reboots, and before a deploy
+    # writes the disk.
+    if [[ -n $FWUPD_UEFI_ESP_PATH ]] && ! umount "$esp" > /dev/null 2>&1; then
+        echo " * Could not unmount the EFI system partition"
+        fwEspBusy=1
+    fi
+    return 0
 }

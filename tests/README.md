@@ -172,6 +172,17 @@ tests/checks/firmware-update.sh
                               # and lvfs-testing.conf must equal the files
                               # fwupd built in fssource<arch>/, apart from
                               # Enabled
+tests/checks/firmware-first.sh
+                              # the firmware-first deploy (fogproject#2457 phase
+                              # 4): bin/fog.download with fwfirst=1 runs
+                              # fwRunUpdates after its own check-in, then
+                              # images. Cases: the Firmware Update task keeps its
+                              # order; no firmware step without fwfirst; no
+                              # capsule; capsule staged (reboot, no completion,
+                              # with or without the marker); second pass after
+                              # the reboot; failed install, BitLocker and ESP
+                              # skips still deploy; an ESP that does not unmount
+                              # stops the deploy; fog.checkin waits on ##@WAIT
 tests/checks/firmware-dbx.sh
                               # the Secure Boot dbx Update task (fos#248), all
                               # of bin/fog.fwdbx with the real funcs.sh and
@@ -737,3 +748,8 @@ Sourced by the scripts in `checks/`, never run on their own.
   `$SANDBOX/devs`, and `disk` and `part` add a device. `firmware-update.sh` and
   `firmware-dbx.sh` use it. `FAKE_MOUNT_FAIL=<name>` makes that device's mount
   fail. A read-write mount is copied back at `umount`.
+- `fwupdtool-double.sh` — `write_fwupdtool_double <bin dir>` writes the
+  `fwupdtool` double over the fixture in `$FIX/getdevices.json`. An install
+  changes what the next scan shows. A capsule install stages on the ESP. With
+  `ORDER_LOG` set, the double logs each scan and install. `firmware-update.sh`
+  and `firmware-first.sh` use it.
