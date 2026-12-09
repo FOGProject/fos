@@ -80,7 +80,7 @@ sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
 # fetching it.
 cp "$SANDBOX/funcs.sh" "$SANDBOX/funcs.pi.sh"
 cat >> "$SANDBOX/funcs.pi.sh" <<'EOF'
-preparePostInitScripts() { postinitpath="$SANDBOX/pi/"; postinitFrom=none; [[ -f ${postinitpath}fog.postinit ]]; }
+preparePostInitScripts() { postinitpath="$SANDBOX/pi/"; postinitFrom="${PIFROM:-server}"; [[ -f ${postinitpath}fog.postinit ]]; }
 EOF
 sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     -e "s#/imagesinit#$SANDBOX/imagesinit#g" \
@@ -132,7 +132,7 @@ printf '#!/bin/bash\necho "CHILD_X=[${FOGSECRET_X-unset}]"\n' > "$SANDBOX/bin/fo
 chmod +x "$SANDBOX/bin/usleep" "$SANDBOX/bin/fog.wipe"
 : > "$SANDBOX/bin/fog.imgcomplete"
 
-REPORT_TOKEN=$(printf 'ab%.0s' {1..32})
+export REPORT_TOKEN=$(printf 'ab%.0s' {1..32})
 BOOT_TOKEN=bootbootbootboot
 BASECMD='loglevel=3 web=https://fog.example/fog/ mac=02:00:00:00:0e:11 mode=wipe'
 
@@ -158,7 +158,7 @@ fresh() {
 # script is in $SANDBOX/pi/fog.postinit.
 run() {
     fresh "$2" "$3"
-    OUT=$(cd "$SANDBOX" && FS_MODE="$1" PATH="$SANDBOX/bin:$PATH" timeout 60 bash -c '
+    OUT=$(cd "$SANDBOX" && PIFROM="${PIFROM:-server}" FS_MODE="$1" PATH="$SANDBOX/bin:$PATH" timeout 60 bash -c '
         . "$SANDBOX/funcs.sh" >/dev/null 2>&1
         bash "$SANDBOX/'"${4:-fogmain}"'"
         echo "RC=$?"
@@ -190,12 +190,34 @@ hasnt "$ARGV" "$REPORT_TOKEN" "the report token is not on the command line"
 hasnt "$ARGV" "02%3A00" "the MAC is not on the command line"
 [[ -e $T/fogsecrets.vars ]] && fail "bin/fog removes the secrets file at its end"
 
+# ---- the fetch goes through --strict, with no -L ----
+case " $ARGV " in *" --strict "*) ;; *) fail "the fetch goes through fog.curl --strict" ;; esac
+case "$ARGV" in *-L*) fail "the fetch does not follow redirects (no -L)" ;; esac
+
 # ---- a command after the source, and a child, see no value ----
 echo 'echo "IN_Y=[$FOGSECRET_Y]"' > "$SANDBOX/pi/fog.postinit"
 run ok report "" fogmain.after
 has "$OUT" "IN_Y=[plain]" "the script sees the value"
 has "$OUT" "AFTER_X=[unset] AFTER_Y=[unset]" "a command after the post-init source sees no value"
 has "$OUT" "CHILD_X=[unset]" "a child process of bin/fog sees no value"
+
+# ---- a kernel-line word FOGSECRET_X=k exports the name; the value must not travel ----
+cp "$SANDBOX/post.sh" "$SANDBOX/pi/fog.postinit"
+run ok report "FOGSECRET_X=k"
+has "$OUT" "SEEN_Y=[plain]" "with FOGSECRET_X on the kernel line the other values still arrive"
+has "$OUT" "ENVHAS=0" "a kernel-line FOGSECRET_X does not export the real value"
+has "$OUT" "SEEN_X=[$X_VALUE]" "the real value replaces the kernel-line value"
+
+# ---- a post-init script that calls exit still removes the file ----
+echo 'echo EXITING; exit 3' > "$SANDBOX/pi/fog.postinit"
+run ok report ""
+has "$OUT" "EXITING" "the exiting script ran"
+[[ -e $T/fogsecrets.vars ]] && fail "bin/fog removes the secrets file when a post-init script exits"
+
+# ---- a share (NFS) post-init script gets no secrets and no file ----
+echo 'echo "SH_X=[${FOGSECRET_X-unset}] FILE=$([[ -e '"$T"'/fogsecrets.vars ]] && echo yes || echo no)"' > "$SANDBOX/pi/fog.postinit"
+PIFROM=nfs run ok report ""
+has "$OUT" "SH_X=[unset] FILE=no" "a share post-init script sees no FOGSECRET_ and no file"
 
 # ---- hostless boot: the boot token ----
 cp "$SANDBOX/post.sh" "$SANDBOX/pi/fog.postinit"
@@ -269,6 +291,40 @@ OUT=$(cd "$SANDBOX" && FS_MODE=ok PATH="$SANDBOX/bin:$PATH" timeout 60 bash -c '
 has "$OUT" "PD_Y=[plain] ENVHAS=0" "post-download sees the value, not exported"
 has "$OUT" "AFTER_Y=[unset]" "a command after the post-download source sees no value"
 has "$OUT" "FILE=no" "the file is gone after the post-download scripts"
+
+# ---- the share post-download arm: the file is gone before the script runs ----
+fresh report ""
+mkdir -p "$SANDBOX/images/postdownloadscripts"
+echo 'echo "SHPD_FILE=$([[ -e '"$T"'/fogsecrets.vars ]] && echo yes || echo no) Y=[${FOGSECRET_Y-unset}]"' > "$SANDBOX/images/postdownloadscripts/fog.postdownload"
+sed -e "s#/images/#$SANDBOX/images/#g" "$SANDBOX/funcs.ct.sh" > "$SANDBOX/funcs.share.sh" 2>/dev/null || sed -e "s#/images/#$SANDBOX/images/#g" "$SANDBOX/funcs.sh" > "$SANDBOX/funcs.share.sh"
+OUT=$(cd "$SANDBOX" && FS_MODE=ok PATH="$SANDBOX/bin:$PATH" timeout 60 bash -c '
+    . "$SANDBOX/funcs.share.sh" >/dev/null 2>&1
+    type=down; capone=0; osClass=linux; disks=""
+    killStatusReporter() { :; }
+    fosScriptsFromServer() { return 1; }
+    fetchFosSecrets
+    echo "BEFORE=$([[ -f $SANDBOX/tmp/fogsecrets.vars ]] && echo yes || echo no)"
+    completeTasking
+' 2>&1)
+has "$OUT" "BEFORE=yes" "share arm: the file exists before the task ends"
+has "$OUT" "SHPD_FILE=no Y=[unset]" "share arm: the file is gone and no value is set when the share script runs"
+
+# ---- a registration that runs on into a deploy fetches the secrets ----
+fresh report ""
+printf '%s\n' "loglevel=3 web=https://fog.example/fog/ mode=autoreg" > "$SANDBOX/cmdline"
+OUT=$(cd "$SANDBOX" && FS_MODE=ok PATH="$SANDBOX/bin:$PATH" timeout 60 bash -c '
+    . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+    hostInfoMac=02:00:00:00:0e:11
+    fetchHostInfo() {
+        printf "%s\n" "[[ -z \$samebootok ]] && export samebootok='"'"'1'"'"'" > "$SANDBOX/tmp/hinfo.txt"
+        printf "export fogreporttoken='"'"'%s'"'"'\n" "$REPORT_TOKEN" > "$SANDBOX/tmp/fogreport.vars"
+    }
+    writeHostInfoOverride() { :; }
+    fog.download() { echo "DL_FILE=$([[ -f $SANDBOX/tmp/fogsecrets.vars ]] && echo yes || echo no)"; }
+    continueIntoTask
+' 2>&1)
+has "$OUT" "DL_FILE=yes" "continueIntoTask fetches the secrets before the deploy"
+has "$(cat "$SANDBOX/body.log" 2>/dev/null)" "mac=02%3A00%3A00%3A00%3A0e%3A11&fogreporttoken=$REPORT_TOKEN" "the registration fetch posts the MAC and the report token"
 
 if [[ $fails -eq 0 ]]; then
     echo "fos-secrets: all checks passed"

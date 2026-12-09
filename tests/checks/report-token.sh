@@ -78,6 +78,8 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+# fossecrets.php (data on stdin, fogproject#2607) is not a hostinfo.php request.
+[[ $data == @- ]] && exit 0
 printf '%s\n' "$data" >> "$SANDBOX/hostinfo.calls"
 [[ -n $out ]] && printf '%s\n' "$FAKE_HINFO" > "$out"
 exit 0

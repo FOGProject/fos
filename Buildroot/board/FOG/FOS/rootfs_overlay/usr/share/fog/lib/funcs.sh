@@ -3578,6 +3578,9 @@ completeTasking() {
                     unsetFosSecrets
                 fi
             elif [[ -f /images/postdownloadscripts/fog.postdownload ]]; then
+                # The share is writable by any host: no secret may exist
+                # while its script runs.
+                removeFosSecrets
                 postdownpath="/images/postdownloadscripts/"
                 . ${postdownpath}fog.postdownload
             fi
@@ -3830,7 +3833,9 @@ continueIntoTask() {
     fi
     # The reply is no longer needed, and it can hold the join password.
     rm -f /tmp/hinfo.txt
-    [[ $ok -eq 1 ]] && fog.download
+    # A registration that runs on into a deploy has a task now, so it fetches
+    # the secrets here (fogproject#2607); bin/fog ran before it had one.
+    [[ $ok -eq 1 ]] && { fetchFosSecrets; fog.download; }
     return 0
 }
 # Turns the hostinfo reply in /tmp/hinfo.txt into /tmp/hinfo.continue.
@@ -4168,26 +4173,32 @@ fetchHostInfo() {
 # older FOG server) or any other failure leaves no file, and the scripts see no
 # FOGSECRET_ variable. A registered task posts its report token; a hostless
 # boot posts the boot token from the kernel line.
+# The NAME shape a secret may have, for the grep in fetchFosSecrets() and the
+# check in setFosSecrets().
+fosSecretNameRe='[A-Z][A-Z0-9_]{0,63}'
 fetchFosSecrets() {
-    local body="" tok="" code=""
+    local body="" tok="" code="" m="${hostInfoMac:-${mac-}}"
     rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
-    [[ -n ${web-} && -n ${mac-} ]] || return 0
+    [[ -n ${web-} && -n $m ]] || return 0
     tok="$(reportTokenField)"
     if [[ -n $tok ]]; then
-        body="mac=$(urlEncode "$mac")$tok"
+        body="mac=$(urlEncode "$m")$tok"
     elif [[ -n ${fogtoken-} ]]; then
-        body="mac=$(urlEncode "$mac")&fogtoken=$(urlEncode "$fogtoken")"
+        body="mac=$(urlEncode "$m")&fogtoken=$(urlEncode "$fogtoken")"
     else
         return 0
     fi
     code=$(
         umask 077
-        fog.curl -Ls --max-time 10 -o /tmp/fogsecrets.raw -w '%{http_code}' --data @- "${web}service/fossecrets.php" 2>/dev/null <<< "$body"
+        # --strict, like fetchFosScripts(): the request carries a token and
+        # returns secrets, so it never falls back to -k. No -L: a redirect
+        # must not carry the POST body to another host.
+        fog.curl --strict -s --max-time 10 -o /tmp/fogsecrets.raw -w '%{http_code}' --data @- "${web}service/fossecrets.php" 2>/dev/null <<< "$body"
     )
     if [[ $code == 200 && -f /tmp/fogsecrets.raw ]]; then
         (
             umask 077
-            LC_ALL=C grep -E '^[A-Z][A-Z0-9_]{0,63}=[A-Za-z0-9+/]*={0,2}$' /tmp/fogsecrets.raw > /tmp/fogsecrets.vars
+            LC_ALL=C grep -E "^${fosSecretNameRe}=[A-Za-z0-9+/]*={0,2}\$" /tmp/fogsecrets.raw > /tmp/fogsecrets.vars
         )
         [[ -s /tmp/fogsecrets.vars ]] || rm -f /tmp/fogsecrets.vars
     fi
@@ -4207,8 +4218,12 @@ setFosSecrets() {
     [[ -f /tmp/fogsecrets.vars && ! -L /tmp/fogsecrets.vars ]] || return 0
     while IFS= read -r line || [[ -n $line ]]; do
         name="${line%%=*}"
-        [[ $name =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || continue
+        [[ $name =~ ^${fosSecretNameRe}$ ]] || continue
         val="$(printf '%s' "${line#*=}" | base64 -d 2>/dev/null; printf x)"
+        # The kernel-line loop exports every word, so a name may already carry
+        # the export attribute or be a nameref. Drop both first.
+        unset -n "FOGSECRET_$name" 2>/dev/null
+        unset -v "FOGSECRET_$name"
         printf -v "FOGSECRET_$name" '%s' "${val%x}"
         fosSecretNames+=("FOGSECRET_$name")
     done < /tmp/fogsecrets.vars
