@@ -244,6 +244,20 @@ for m in empty 404; do
     [[ -e $T/fogsecrets.vars ]] && fail "$m: a secrets file is left"
 done
 
+# ---- an http:// server gets no request: the token and values never cross in cleartext ----
+fresh report ""
+OUT=$(cd "$SANDBOX" && FS_MODE=ok PATH="$SANDBOX/bin:$PATH" timeout 60 bash -c '
+    . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+    web="http://fog.example/fog/"
+    fetchFosSecrets
+    echo "HTTPFILE=$([[ -f $SANDBOX/tmp/fogsecrets.vars ]] && echo yes || echo no)"
+    web="HTTPS://fog.example/fog/"
+    fetchFosSecrets
+    echo "HTTPSFILE=$([[ -f $SANDBOX/tmp/fogsecrets.vars ]] && echo yes || echo no)"
+' 2>&1)
+has "$OUT" "HTTPFILE=no" "an http:// server: no secrets are fetched"
+has "$OUT" "HTTPSFILE=yes" "an https:// server in any case: secrets are fetched"
+
 # ---- handleError removes the file ----
 fresh report ""
 OUT=$(cd "$SANDBOX" && FS_MODE=ok PATH="$SANDBOX/bin:$PATH" timeout 60 bash -c '

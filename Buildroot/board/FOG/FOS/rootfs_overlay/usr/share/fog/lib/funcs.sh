@@ -4180,6 +4180,9 @@ fetchFosSecrets() {
     local body="" tok="" code="" m="${hostInfoMac:-${mac-}}"
     rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
     [[ -n ${web-} && -n $m ]] || return 0
+    # HTTPS only: over http:// the token and every secret would cross the
+    # network in cleartext. An http-only server gives its scripts no secrets.
+    [[ ${web,,} == https://* ]] || return 0
     tok="$(reportTokenField)"
     if [[ -n $tok ]]; then
         body="mac=$(urlEncode "$m")$tok"
