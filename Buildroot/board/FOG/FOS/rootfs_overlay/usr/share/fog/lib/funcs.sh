@@ -3556,6 +3556,7 @@ completeTasking() {
         up)
             chmod -R 775 "$imagePath" >/dev/null 2>&1
             killStatusReporter
+            removeFosSecrets
             . /bin/fog.imgcomplete
             ;;
         down)
@@ -3571,11 +3572,19 @@ completeTasking() {
                 # call): change both together.
                 postdownpath="/tmp/fogscripts/postdownloadscripts/"
                 [[ $postdownpath == "$fosScriptsDir/" ]] || handleError "The staged post-download scripts are not in $postdownpath (${FUNCNAME[0]})\n   Args Passed: $*"
-                [[ -f ${postdownpath}fog.postdownload ]] && . ${postdownpath}fog.postdownload
+                if [[ -f ${postdownpath}fog.postdownload ]]; then
+                    setFosSecrets
+                    . ${postdownpath}fog.postdownload
+                    unsetFosSecrets
+                fi
             elif [[ -f /images/postdownloadscripts/fog.postdownload ]]; then
+                # The share is writable by any host: no secret may exist
+                # while its script runs.
+                removeFosSecrets
                 postdownpath="/images/postdownloadscripts/"
                 . ${postdownpath}fog.postdownload
             fi
+            removeFosSecrets
             # A capone task with a boot token is a real hostless task on the
             # server, so it still has to complete there. Without a token there
             # is nothing to complete against.
@@ -3824,7 +3833,9 @@ continueIntoTask() {
     fi
     # The reply is no longer needed, and it can hold the join password.
     rm -f /tmp/hinfo.txt
-    [[ $ok -eq 1 ]] && fog.download
+    # A registration that runs on into a deploy has a task now, so it fetches
+    # the secrets here (fogproject#2607); bin/fog ran before it had one.
+    [[ $ok -eq 1 ]] && { fetchFosSecrets; fog.download; }
     return 0
 }
 # Turns the hostinfo reply in /tmp/hinfo.txt into /tmp/hinfo.continue.
@@ -4151,6 +4162,91 @@ fetchHostInfo() {
     [[ $? -ne 0 && $1 == strict ]] && return 1
     [[ -f /tmp/hinfo.txt ]]
 }
+# Fetches the secrets of the post-init and post-download scripts
+# (fogproject#2607). One POST to service/fossecrets.php, once per task, before
+# the post-init scripts. The token and the MAC travel in the POST body, never in
+# the query string, and the body goes in on stdin, not on the command line. The
+# reply is one NAME=BASE64 line for each secret. Only lines of that shape are
+# kept, in /tmp/fogsecrets.vars with mode 0600. The file is never sourced.
+#
+# Nothing here can fail the task. A refusal (200 with an empty body), a 404 (an
+# older FOG server) or any other failure leaves no file, and the scripts see no
+# FOGSECRET_ variable. A registered task posts its report token; a hostless
+# boot posts the boot token from the kernel line.
+# The NAME shape a secret may have, for the grep in fetchFosSecrets() and the
+# check in setFosSecrets().
+fosSecretNameRe='[A-Z][A-Z0-9_]{0,63}'
+fetchFosSecrets() {
+    local body="" tok="" code="" m="${hostInfoMac:-${mac-}}"
+    rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
+    [[ -n ${web-} && -n $m ]] || return 0
+    # HTTPS only: over http:// the token and every secret would cross the
+    # network in cleartext. An http-only server gives its scripts no secrets.
+    [[ ${web,,} == https://* ]] || return 0
+    tok="$(reportTokenField)"
+    if [[ -n $tok ]]; then
+        body="mac=$(urlEncode "$m")$tok"
+    elif [[ -n ${fogtoken-} ]]; then
+        body="mac=$(urlEncode "$m")&fogtoken=$(urlEncode "$fogtoken")"
+    else
+        return 0
+    fi
+    code=$(
+        umask 077
+        # --strict, like fetchFosScripts(): the request carries a token and
+        # returns secrets, so it never falls back to -k. No -L: a redirect
+        # must not carry the POST body to another host. --proto =https keeps
+        # curl itself on https if a later change adds -L or rewrites web=.
+        fog.curl --strict --proto =https -s --max-time 10 -o /tmp/fogsecrets.raw -w '%{http_code}' --data @- "${web}service/fossecrets.php" 2>/dev/null <<< "$body"
+    )
+    if [[ $code == 200 && -f /tmp/fogsecrets.raw ]]; then
+        (
+            umask 077
+            LC_ALL=C grep -E "^${fosSecretNameRe}=[A-Za-z0-9+/]*={0,2}\$" /tmp/fogsecrets.raw > /tmp/fogsecrets.vars
+        )
+        [[ -s /tmp/fogsecrets.vars ]] || rm -f /tmp/fogsecrets.vars
+    fi
+    rm -f /tmp/fogsecrets.raw
+    return 0
+}
+# Sets each secret as a plain shell variable FOGSECRET_<NAME>, not exported, so
+# no child process sees it. The caller sources the scripts next and then runs
+# unsetFosSecrets. It must stay a function that sets globals: the source stays
+# at the top level of bin/fog and completeTasking(), where a script's declare is
+# global. A value is decoded byte for byte, with its trailing newlines (the
+# sentinel keeps $(...) from stripping them); bash cannot hold a NUL byte, so
+# one is dropped. A value is never printed.
+setFosSecrets() {
+    local line="" name="" val=""
+    fosSecretNames=()
+    [[ -f /tmp/fogsecrets.vars && ! -L /tmp/fogsecrets.vars ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        name="${line%%=*}"
+        [[ $name =~ ^${fosSecretNameRe}$ ]] || continue
+        val="$(printf '%s' "${line#*=}" | base64 -d 2>/dev/null; printf x)"
+        # The kernel-line loop exports every word, so a name may already carry
+        # the export attribute or be a nameref. Drop both first.
+        unset -n "FOGSECRET_$name" 2>/dev/null
+        unset -v "FOGSECRET_$name"
+        printf -v "FOGSECRET_$name" '%s' "${val%x}"
+        fosSecretNames+=("FOGSECRET_$name")
+    done < /tmp/fogsecrets.vars
+    return 0
+}
+# Unsets the variables setFosSecrets set. Runs right after each source.
+unsetFosSecrets() {
+    local n=""
+    for n in "${fosSecretNames[@]}"; do
+        unset "$n"
+    done
+    fosSecretNames=()
+    return 0
+}
+# Removes the secrets file. The task end and handleError both call it.
+removeFosSecrets() {
+    rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
+    return 0
+}
 # Prints an error with visible information
 #
 # $1 is the string to inform what went wrong
@@ -4162,6 +4258,7 @@ handleError() {
     contentCleanup
     # The report token (fogproject#2549) ends with the task too.
     rm -f /tmp/fogreport.vars
+    removeFosSecrets
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                         An error has been detected!                        #"

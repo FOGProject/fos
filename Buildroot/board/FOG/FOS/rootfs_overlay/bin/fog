@@ -15,8 +15,21 @@ if [[ $boottype == usb && ! -z $web ]]; then
 fi
 # Over HTTPS on an HTTPS deploy, else over NFS (funcs.sh, fogproject#2545).
 # The source stays here, at the top level, so a declare in a script is global.
+# The secrets of the scripts (fogproject#2607) are fetched once, then set as
+# plain variables around each source and unset right after it.
+# The EXIT trap removes the file when a post-init script calls exit.
+trap removeFosSecrets EXIT
+fetchFosSecrets
 if preparePostInitScripts; then
+    # Only a tree from the FOG server gets the secrets. A share script is
+    # writable by any host, so its file goes before it runs.
+    if [[ $postinitFrom == server ]]; then
+        setFosSecrets
+    else
+        removeFosSecrets
+    fi
     . ${postinitpath}fog.postinit
+    unsetFosSecrets
 fi
 finishPostInitScripts
 if [[ -n $mode && $mode != +(*debug*) && -z $type ]]; then
@@ -96,3 +109,4 @@ else
             ;;
     esac
 fi
+removeFosSecrets

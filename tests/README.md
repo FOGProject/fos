@@ -355,6 +355,15 @@ tests/checks/fos-scripts.sh
                               # that copy is sourced. A USB boot takes
                               # fosscripts from the hostinfo reply. fog.curl
                               # --strict never uses -k without a pin
+tests/checks/fos-secrets.sh
+                              # The secrets of the post-init and post-download
+                              # scripts (fogproject#2607). One POST to
+                              # fossecrets.php with the token in the body only.
+                              # FOGSECRET_<NAME> is a plain variable, set around
+                              # each source and unset after it, never exported.
+                              # The 0600 file goes at handleError and task end.
+                              # A refusal or a 404 sets nothing; an http://
+                              # web= sends no request
 tests/checks/kernel-line.sh
                               # The kernel-line loop in funcs.sh and in
                               # S40network (fos#254). A word that fails in its
