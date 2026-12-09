@@ -14,10 +14,58 @@
 # maintained by the same people and a suite that reports differently in each is
 # a suite people read less carefully.
 #
+# PARALLEL, REPORTED IN NAME ORDER (fos#267)
+#
+# Each check is its own bash process, and most of a check's time is that
+# process and its sandbox starting up. Run one at a time, the CI job took 3 to
+# 3.6 minutes; the longest single check takes about 24 s. So the checks run
+# $(nproc) at a time, through the same self-call as fogproject's runner:
+# xargs -P starts `sh run-all.sh --one <results> <check>` per check.
+#
+# Unlike fogproject's workers, these print nothing. Each writes the check's exit
+# status and output to the results directory, and the parent prints every line
+# afterward, in name order. So the output is identical from run to run and
+# identical to the serial runner's, and the CI summary step in fog-workflows'
+# fos-tests.yml, which reads the last 20 lines, sees what it always saw.
+#
+# FOG_TEST_JOBS=1 runs the checks one at a time, for when a failure looks like
+# two checks interfering with each other.
+#
 # Usage: sh tests/run-all.sh
-# Exit status 0 = every test passed, 1 = at least one failed.
+# Exit status 0 = every test passed, 1 = at least one failed,
+# 2 = awk is not gawk, or FOG_TEST_JOBS is not a positive integer.
+
+# Internal: one check, run by a worker. Writes the check's exit status to
+# <results>/<name>.rc and its output to <results>/<name>.out, and prints
+# nothing. The check path comes LAST because xargs appends it.
+if [ "$1" = '--one' ]; then
+    results=$2
+    t=$3
+    # GNU xargs runs the command once with no path when its input is empty.
+    [ -n "$t" ] || exit 0
+    name=$(basename "$t")
+
+    # bash, not sh. Every check carries a #!/bin/bash shebang and uses
+    # bash-only constructs -- [[ ]], arrays, ${BASH_SOURCE[0]},
+    # ${var//pat/rep} -- because the code they exercise (funcs.sh,
+    # partition-funcs.sh) is itself bash and cannot be sourced by anything
+    # else. Running them with `sh` works only where /bin/sh happens to BE
+    # bash; on Debian and Ubuntu it is dash, and there they die on "Bad
+    # substitution" before running a single assertion, which reads as a
+    # failing suite rather than a mis-invoked one.
+    #
+    # Output is captured rather than streamed so a passing check contributes
+    # one line instead of its own hundred; a failing one gets its output
+    # replayed in full by the parent, which is when it is actually wanted.
+    # </dev/null: a check that reads stdin gets end of file, not the input of
+    # another worker.
+    bash "$t" >"$results/$name.out" 2>&1 </dev/null
+    echo "$?" >"$results/$name.rc"
+    exit 0
+fi
 
 testdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+self="$testdir/run-all.sh"
 
 # gawk, not any awk. procsfdisk.awk uses asort() and PROCINFO and funcs.sh uses
 # gensub(), all of which are gawk extensions -- so this is a requirement of the
@@ -40,49 +88,70 @@ if ! awk 'BEGIN { exit (gensub(/a/, "b", "g", "aa") == "bb") ? 0 : 1 }' </dev/nu
     exit 2
 fi
 
+jobs=${FOG_TEST_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}
+# xargs -P 0 means "no limit", and a non-number makes xargs refuse to start, so
+# every check would report as never finished. Refuse it here instead.
+case $jobs in
+    '' | *[!0-9]*) jobs_ok=no ;;
+    *) [ "$jobs" -gt 0 ] && jobs_ok=yes || jobs_ok=no ;;
+esac
+if [ "$jobs_ok" = no ]; then
+    printf 'ERROR: FOG_TEST_JOBS must be a positive integer, not "%s".\n' "$jobs" >&2
+    exit 2
+fi
+
+results=$(mktemp -d) || exit 1
+trap 'rm -rf "$results"' EXIT
+trap 'exit 1' INT TERM
+
 pass=0
 fail=0
 failed=''
 
-run_one() {
+# Prints one check's line, and its output when it failed. The output goes
+# through $(...) and printf, as the serial runner did, so trailing blank lines
+# are dropped and an empty output still prints one indented empty line.
+report() {
     name=$1
-    shift
-
-    # Output is captured rather than streamed so a passing test contributes one
-    # line instead of its own hundred; a failing one gets its output replayed in
-    # full below, which is when it is actually wanted.
-    out=$("$@" 2>&1)
-    status=$?
-
-    if [ $status -eq 0 ]; then
+    status=$2
+    out=$3
+    if [ "$status" = 0 ]; then
         pass=$((pass + 1))
         printf 'ok    %s\n' "$name"
     else
         fail=$((fail + 1))
         failed="$failed $name"
-        printf 'FAIL  %s (exit %d)\n' "$name" "$status"
+        printf 'FAIL  %s (exit %s)\n' "$name" "$status"
         printf '%s\n' "$out" | sed 's/^/      /'
     fi
 }
 
-# bash, not sh. Every check carries a #!/bin/bash shebang and uses bash-only
-# constructs -- [[ ]], arrays, ${BASH_SOURCE[0]}, ${var//pat/rep} -- because the
-# code they exercise (funcs.sh, partition-funcs.sh) is itself bash and cannot be
-# sourced by anything else. Running them with `sh` works only where /bin/sh
-# happens to BE bash; on Debian and Ubuntu it is dash, and there they die on
-# "Bad substitution" before running a single assertion, which reads as a failing
-# suite rather than a mis-invoked one.
+# Every check, NUL-separated so a checkout under a path with a blank or a quote
+# in it still works (xargs otherwise splits on blanks and reads quotes).
 for t in "$testdir"/checks/*.sh; do
     [ -f "$t" ] || continue
-    run_one "$(basename "$t")" bash "$t"
+    printf '%s\000' "$t"
+done | xargs -0 -n 1 -P "$jobs" sh "$self" --one "$results"
+
+# Report in name order, the glob's order, whatever order the checks finished
+# in. A check with no recorded status never finished -- a worker that died, or
+# a runner that was interrupted -- and counts as a failure rather than
+# vanishing from the totals.
+for t in "$testdir"/checks/*.sh; do
+    [ -f "$t" ] || continue
+    name=$(basename "$t")
+    status=$(cat "$results/$name.rc" 2>/dev/null)
+    report "$name" "${status:-none}" "$(cat "$results/$name.out" 2>/dev/null)"
 done
 
 # The golden harness is a different shape -- one command with a subcommand, and
 # `check` is the only one that asserts anything. `capture` overwrites the
 # fixture, which would make the suite unconditionally green, so it is never what
-# a runner calls.
+# a runner calls. It takes a fraction of a second, so it runs after the pool,
+# on its own, and reports last.
 if [ -x "$testdir/golden/run.sh" ]; then
-    run_one 'golden/run.sh check' "$testdir/golden/run.sh" check
+    out=$("$testdir/golden/run.sh" check 2>&1)
+    report 'golden/run.sh check' "$?" "$out"
 fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
