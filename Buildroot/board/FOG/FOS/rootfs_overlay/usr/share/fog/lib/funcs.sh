@@ -4195,7 +4195,8 @@ fetchFosSecrets() {
         umask 077
         # --strict, like fetchFosScripts(): the request carries a token and
         # returns secrets, so it never falls back to -k. No -L: a redirect
-        # must not carry the POST body to another host.
+        # must not carry the POST body to another host. --proto =https keeps
+        # curl itself on https if a later change adds -L or rewrites web=.
         fog.curl --strict --proto =https -s --max-time 10 -o /tmp/fogsecrets.raw -w '%{http_code}' --data @- "${web}service/fossecrets.php" 2>/dev/null <<< "$body"
     )
     if [[ $code == 200 && -f /tmp/fogsecrets.raw ]]; then

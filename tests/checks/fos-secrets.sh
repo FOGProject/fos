@@ -15,6 +15,7 @@
 #     variable, never exported);
 #   * the secrets file is mode 0600, and gone after handleError and at task end;
 #   * a refusal (200, empty body) and a 404 set nothing and the task goes on;
+#   * an http:// web= sends no request at all; curl runs with --proto =https;
 #   * the token and the MAC travel only in the POST body: the query string is
 #     empty and the argument list holds neither;
 #   * a value with spaces, =, quotes, a newline and a trailing newline comes
@@ -250,13 +251,16 @@ fresh report ""
 OUT=$(cd "$SANDBOX" && FS_MODE=ok PATH="$SANDBOX/bin:$PATH" timeout 60 bash -c '
     . "$SANDBOX/funcs.sh" >/dev/null 2>&1
     web="http://fog.example/fog/"
+    rm -f "$SANDBOX/argv.log"
     fetchFosSecrets
     echo "HTTPFILE=$([[ -f $SANDBOX/tmp/fogsecrets.vars ]] && echo yes || echo no)"
+    echo "HTTPCALLS=$(cat "$SANDBOX/argv.log" 2>/dev/null | wc -l)"
     web="HTTPS://fog.example/fog/"
     fetchFosSecrets
     echo "HTTPSFILE=$([[ -f $SANDBOX/tmp/fogsecrets.vars ]] && echo yes || echo no)"
 ' 2>&1)
 has "$OUT" "HTTPFILE=no" "an http:// server: no secrets are fetched"
+has "$OUT" "HTTPCALLS=0" "an http:// server: no request is sent"
 has "$OUT" "HTTPSFILE=yes" "an https:// server in any case: secrets are fetched"
 
 # ---- handleError removes the file ----
