@@ -1,0 +1,67 @@
+#!/bin/bash
+#
+# Assertion harness for tests/run-all.sh itself (fos#267):
+#
+#   tests/checks/run-all-runner.sh [path/to/run-all.sh]
+#
+# The runner starts the checks in parallel, up to FOG_TEST_JOBS at once, and
+# prints their lines in name order once all of them finished. This proves both
+# halves:
+#
+#   - a-sleep-1.sh and a-sleep-2.sh each sleep 2 s; with FOG_TEST_JOBS=4 the
+#     whole run takes under 3.5 s, where a serial runner takes at least 4 s;
+#   - the sleepers sort first but finish last, so a runner that prints in
+#     completion order puts b-pass and c-fail first and fails here;
+#   - c-fail.sh exits 3 and prints a marker: the runner reports
+#     "FAIL  c-fail.sh (exit 3)", the marker indented six spaces, the summary
+#     "3 passed, 1 failed", and exits 1.
+#
+# Mechanism: a copy of the runner in a mktemp tree with its own tests/checks/
+# and no golden/, so the copy runs only these four checks and never this one.
+#
+# Pass an older run-all.sh to watch this fail on the serial runner.
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNNER="${1:-$HERE/../run-all.sh}"
+[[ -f $RUNNER ]] || { echo "ERROR: cannot find $RUNNER" >&2; exit 2; }
+
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+mkdir -p "$SANDBOX/tests/checks"
+cp "$RUNNER" "$SANDBOX/tests/run-all.sh"
+printf 'sleep 2; exit 0\n' >"$SANDBOX/tests/checks/a-sleep-1.sh"
+printf 'sleep 2; exit 0\n' >"$SANDBOX/tests/checks/a-sleep-2.sh"
+printf 'exit 0\n' >"$SANDBOX/tests/checks/b-pass.sh"
+printf 'echo marker-c\nexit 3\n' >"$SANDBOX/tests/checks/c-fail.sh"
+
+fails=0
+check() { # check <got> <want> <message>
+    [[ $1 == "$2" ]] && return 0
+    echo "FAIL: $3"
+    printf '      want: %q\n      got:  %q\n' "$2" "$1"
+    fails=$((fails + 1))
+}
+
+start=$(date +%s%N)
+OUT=$(FOG_TEST_JOBS=4 sh "$SANDBOX/tests/run-all.sh" 2>&1)
+rc=$?
+end=$(date +%s%N)
+ms=$(((end - start) / 1000000))
+
+check "$rc" 1 "the runner exits 1 when a check fails"
+[[ $OUT == *$'\n3 passed, 1 failed\n'* ]] ||
+    check "$OUT" '... 3 passed, 1 failed ...' "the summary line counts 3 passed and 1 failed"
+[[ $OUT == *$'FAIL  c-fail.sh (exit 3)\n      marker-c\n'* ]] ||
+    check "$OUT" '... FAIL  c-fail.sh (exit 3) / marker-c ...' "the failing check's line is followed by its output, indented"
+order=$(printf '%s\n' "$OUT" | sed -n 's/^\(ok\|FAIL\)  *\([^ ]*\).*/\2/p' | tr '\n' ' ')
+check "$order" 'a-sleep-1.sh a-sleep-2.sh b-pass.sh c-fail.sh ' "the checks are reported in name order, not in completion order"
+((ms < 3500)) ||
+    check "${ms} ms" 'under 3500 ms' "two 2 s checks run at once with FOG_TEST_JOBS=4"
+
+if [[ $fails -gt 0 ]]; then
+    echo "runner output:"
+    printf '%s\n' "$OUT" | sed 's/^/      /'
+    echo "FAILED: $fails"
+    exit 1
+fi
+echo "PASS run-all-runner (${ms} ms)"

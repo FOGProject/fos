@@ -27,10 +27,18 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
 FUNCS="${1:-$OVERLAY/usr/share/fog/lib/funcs.sh}"
 [[ -f $FUNCS ]] || { echo "ERROR: cannot find $FUNCS" >&2; exit 2; }
+# Absolute, because the check works from inside the sandbox below.
+FUNCS="$(realpath "$FUNCS")"
 
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 ENTRIES="$SANDBOX/entries"
+# getMemSerials sorts the entry paths with sort -t- -k2 -n, which is right
+# for /sys/firmware/dmi/entries/17-N because the only '-' is the one in
+# 17-N. A sandbox under a TMPDIR with a '-' in it (/tmp/claude-1000/...)
+# shifts that field and sorts 17-10 after 17-1. So the functions read a
+# relative ./entries from inside the sandbox, which has no other '-'.
+cd "$SANDBOX" || exit 2
 
 pass=0
 fail=0
@@ -47,7 +55,7 @@ check() {
 # a lone closing brace. The sysfs path is pointed at the sandbox.
 extract() {
     awk -v name="$1" '$0 ~ "^" name "\\(\\) \\{" { on = 1 } on { print } on && /^}$/ { exit }' "$FUNCS" |
-        sed "s#/sys/firmware/dmi/entries#$ENTRIES#g"
+        sed "s#/sys/firmware/dmi/entries#./entries#g"
 }
 eval "$(extract getMemSerials)"
 eval "$(extract getMemSerials64)"

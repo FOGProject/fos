@@ -3,6 +3,34 @@
 Dev-only tests. They live outside `Buildroot/board/FOG/FOS/rootfs_overlay`, so
 nothing here ever enters the built init.
 
+## run-all.sh — the whole suite
+
+```sh
+sh tests/run-all.sh                   # every check, $(nproc) at a time
+FOG_TEST_JOBS=4 sh tests/run-all.sh   # at most 4 checks at once
+FOG_TEST_JOBS=1 sh tests/run-all.sh   # one at a time
+```
+
+The runner runs each `checks/*.sh` with `bash` as a separate job, up to
+`FOG_TEST_JOBS` at once (default: `nproc`). When all of them have finished, it
+prints one line for each check in name order: `ok    <name>`, or
+`FAIL  <name> (exit N)` followed by the check's output, indented. Then it runs
+`golden/run.sh check` on its own and prints that line last. The last lines are
+`N passed, M failed` and, on a failure, `failed: <names>` on stderr. The exit
+status is 0 when every check passed, 1 when one failed, and 2 when `awk` is not
+gawk or `FOG_TEST_JOBS` is not a positive integer.
+
+The checks run in parallel, so a new check must follow these rules:
+
+- Use `mktemp` (or `mktemp -d`) for every temporary file and directory. Never
+  write to a fixed path, in the repo or under `/tmp`.
+- Bind any server to port 0, and read back the port it got.
+- Do not depend on another check: on its output, its files, or its order.
+- Do not read stdin. The runner gives each check `/dev/null`.
+
+When a check fails only in the full run, run the suite with
+`FOG_TEST_JOBS=1`. A check that passes then is interfering with another check.
+
 ## golden/ — output differential harness
 
 Proves that refactors of the shared libraries (`funcs.sh`,
@@ -236,6 +264,14 @@ tests/checks/lldpd-no-boot.sh
                               # dir> (for example fssourcex64/output/target) the
                               # built rootfs has usr/sbin/lldpd and lldpcli and
                               # no lldpd init script
+tests/checks/run-all-runner.sh
+                              # tests/run-all.sh itself, on a copy in a mktemp
+                              # tree with four throwaway checks: two 2 s
+                              # sleepers finish together under 3.5 s with
+                              # FOG_TEST_JOBS=4, the lines come in name order
+                              # though the sleepers finish last, and a failing
+                              # check prints its exit status, its output
+                              # indented, and makes the runner exit 1 (fos#267)
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
