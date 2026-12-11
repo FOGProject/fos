@@ -216,6 +216,8 @@ tests/checks/nvme-remap-patch.sh     # linux.patch carries intel-nvme-remap with
 tests/checks/multicast-receiver.sh    # udp-receiver gets --start-timeout from mcastMaxWait; an empty stream says no sender answered (fos#48)
 
 tests/checks/fixparts-binary-present.sh  # fs.patch builds fixparts, which runFixparts() calls (fos#194)
+tests/checks/fogzchunk.sh                # fogzchunk (host cc + libzstd): one zstd frame per content-defined chunk, empty input is one frame, -0 works, same bytes for any -T or read() size, one inserted byte keeps >= 95% of frames, error exits (fogproject#2331)
+tests/checks/fogzchunk-wired.sh          # uploadFormat() formats 5 and 6 call fogzchunk and no other format does; fog.mk depends on zstd and installs /bin/fogzchunk (fogproject#2331)
 tests/checks/tmp-size.sh                 # /tmp is real tmpfs, sized from ramdisk_size= and clamped (ADR-0021)
 tests/checks/perftest.sh                 # Performance Test task: rates, sampled image, dev/ share, bottleneck (fos#55)
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)

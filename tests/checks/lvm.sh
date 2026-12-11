@@ -125,7 +125,9 @@ EOF
 
 # zstdmt passes data through unchanged in both directions (compress at capture,
 # -dc at restore), so image files hold the partclone stub's marker verbatim.
+# fogzchunk is the capture-side compressor for formats 5 and 6 and gets the same stub.
 printf '#!/bin/bash\nexec cat\n' > "$STUBBIN/zstdmt"
+printf '#!/bin/bash\nexec cat\n' > "$STUBBIN/fogzchunk"
 
 cat > "$STUBBIN/vgcfgbackup" <<'EOF'
 #!/bin/bash

@@ -4377,13 +4377,14 @@ uploadFormat() {
     cores=$((cores - 1))
     [[ $cores -lt 1 ]] && cores=1
     case $imgFormat in
+        # Formats 5 and 6 use fogzchunk: one zstd frame per content-defined chunk, so a recapture shares most frames with the last one (FOGProject/fogproject#2331).
         6)
             # ZSTD Split files compressed.
-            ( set -o pipefail; zstdmt --rsyncable --ultra $PIGZ_COMP < $fifo | split -a 3 -d -b 200m - ${file}. ) &
+            ( set -o pipefail; fogzchunk --ultra $PIGZ_COMP < $fifo | split -a 3 -d -b 200m - ${file}. ) &
             ;;
         5)
             # ZSTD compressed.
-            zstdmt --rsyncable --ultra $PIGZ_COMP < $fifo > ${file}.000 &
+            fogzchunk --ultra $PIGZ_COMP < $fifo > ${file}.000 &
             ;;
         4)
             # Split files uncompressed.
