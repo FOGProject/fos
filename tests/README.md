@@ -682,6 +682,28 @@ tests/checks/fixparts-binary-present.sh
                               # it. A symbol with no Kconfig definition is
                               # dropped silently, which is how every init from
                               # 2023-12 on shipped without it. See fos#194
+tests/checks/fogzchunk.sh
+                              # fogzchunk, the capture-side compressor of image
+                              # formats 5 and 6 (fogproject#2331). The check
+                              # compiles fogzchunk.c with the host cc and
+                              # -lzstd and needs cc, zstd, python3 and zstd.h;
+                              # a missing one fails the check. Each chunk is
+                              # one zstd frame with a checksum and a content
+                              # size, 32 KiB to 512 KiB (the last may be
+                              # smaller). Empty input is one empty frame.
+                              # Level -0 (what FOG sends) works, and 22 needs
+                              # --ultra. -T 1, 4, 8, the default and a ragged
+                              # pipe at -T 7 write the same bytes. One byte
+                              # inserted in the middle keeps at least 95% of
+                              # the frames. A closed stdout and an unreadable
+                              # stdin exit non-zero
+tests/checks/fogzchunk-wired.sh
+                              # uploadFormat() calls fogzchunk --ultra
+                              # $PIGZ_COMP for formats 5 and 6 and for no other
+                              # format; fog.mk depends on zstd, builds and
+                              # strips fogzchunk and installs /bin/fogzchunk.
+                              # Like fixparts-binary-present.sh, it cannot see
+                              # a built init
 tests/checks/openssl-binary-present.sh
                               # fog.fwdbx runs the openssl tool, which
                               # Buildroot builds only with
@@ -802,3 +824,7 @@ Sourced by the scripts in `checks/`, never run on their own.
   changes what the next scan shows. A capsule install stages on the ESP. With
   `ORDER_LOG` set, the double logs each scan and install. `firmware-update.sh`
   and `firmware-first.sh` use it.
+- `zstd-frames.py` — a script that `fogzchunk.sh` runs with `python3`, not one
+  it sources: `zstd-frames.py <file>` prints one line for each zstd frame,
+  `offset frame_len content_size checksum_flag`, by walking the frame and block
+  headers (RFC 8878) without decoding. It exits 1 on malformed input.
