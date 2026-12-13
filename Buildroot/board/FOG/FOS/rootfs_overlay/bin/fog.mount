@@ -26,15 +26,27 @@ ensureStorageFamily
 #
 # No intr option. The kernel ignores it and logs "nfs: Deprecated parameter
 # 'intr'" on every mount (fogproject#2269).
-case $type in
-    up)
-        mount -t nfs -o nolock,rsize=32768,wsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1
-        ;;
-    down)
-        mount -t nfs -o nolock,rsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1
-        ;;
-esac
-case $? in
+mountImages() {
+    case $type in
+        up)
+            mount -t nfs -o nolock,rsize=32768,wsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1
+            ;;
+        down)
+            mount -t nfs -o nolock,rsize=32768,noatime "$storage" /images >/tmp/mount-output 2>&1
+            ;;
+    esac
+}
+mountImages
+rc=$?
+# A missing route can be fixed by a new lease. Retry twice, only for that error.
+for try in 1 2; do
+    [[ $rc -ne 0 ]] && grep -q 'unreachable' /tmp/mount-output 2>/dev/null || break
+    sleep 5
+    ensureStorageFamily
+    mountImages
+    rc=$?
+done
+case $rc in
     0)
         echo "Done"
         debugPause
@@ -42,6 +54,6 @@ case $? in
     *)
         echo "Failed"
         debugPause
-        handleError "Could not mount images folder ($0)\n   Args Passed: $*\n    Reason: $(cat /tmp/mount-output | tr -d \\0)"
+        handleError "Could not mount images folder ($0)\n   Args Passed: $*\n    Reason: $(cat /tmp/mount-output | tr -d \\0)\n$(storageNetworkReport "${storage%%:*}")"
         ;;
 esac

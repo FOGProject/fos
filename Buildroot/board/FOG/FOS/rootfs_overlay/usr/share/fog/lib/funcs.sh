@@ -4029,6 +4029,52 @@ loadTaskInfo() {
     rm -f /tmp/hinfo.txt
     return 0
 }
+# True when storage= starts with a dotted IPv4 address, <address>:/images/...
+storageIsIPv4() {
+    [[ $storage =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}: ]]
+}
+# The IPv4 address of storage=.
+storageIPv4Address() {
+    printf '%s' "${storage%%:*}"
+}
+# Gives an IPv6-booted PC an IPv4 address when the NFS server is an IPv4 address.
+# Returns 0 at once when a route to the server exists. Otherwise it asks for a
+# lease up to twice. Only the interface that holds the IPv6 address is touched,
+# and its IPv6 address and routes stay. A failure prints one line plus the
+# network state (storageNetworkReport) and returns 0.
+ensureStorageIPv4() {
+    local addr iface try
+    addr=$(storageIPv4Address)
+    /sbin/ip -4 route get "$addr" >/dev/null 2>&1 && return 0
+    iface=$(/sbin/ip -6 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+    [[ -z $iface ]] && iface=$(/sbin/ip -6 -o addr show scope global 2>/dev/null | awk '{print $2; exit}')
+    if [[ -z $iface ]]; then
+        echo "IPv4 is not available for the IPv4 storage address: no route to $addr and no network interface is up."
+        storageNetworkReport "$addr"
+        return 0
+    fi
+    for try in 1 2; do
+        /sbin/udhcpc -i "$iface" --now >/dev/null 2>&1
+        /sbin/ip -4 route get "$addr" >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    echo "IPv4 is not available for the IPv4 storage address on $iface: no route to $addr."
+    storageNetworkReport "$addr"
+    return 0
+}
+# Prints the network state for an error report: links, addresses, routes, the
+# route to the storage address, DHCP clients and the last kernel network
+# messages. $1 = the storage address (optional).
+storageNetworkReport() {
+    echo "Network state:"
+    /sbin/ip -o link show 2>&1
+    /sbin/ip -o addr show 2>&1
+    /sbin/ip -4 route show 2>&1
+    /sbin/ip -6 route show 2>&1
+    [[ -n $1 && $1 != \[* ]] && echo "Route to $1: $(/sbin/ip -4 route get "$1" 2>&1)"
+    echo "DHCP clients: $(pidof udhcpc udhcpc6 2>/dev/null || echo none)"
+    dmesg 2>/dev/null | grep -i -E 'eth|link|nfs|r8169|e1000|igc|bnx|ixgb|tg3' | tail -n 15
+}
 # True when storage= is the bracketed IPv6 form, [<address>]:/images/...
 storageIsIPv6() {
     [[ $storage == \[*\]* ]]
@@ -4044,7 +4090,18 @@ storageIsIPv6() {
 # An IPv4 or host name storage value changes nothing.
 # A PC that already has a global IPv6 address changes nothing.
 # A failure prints one line and returns 0. The mount then reports its own error.
+#
+# The other direction is the same: a PC that booted over IPv6 (ipv6boot=1) has
+# no IPv4 address, and an IPv4 storage address then fails with "Network is
+# unreachable". For storage= with an IPv4 address, ensureStorageFamily asks for
+# an IPv4 lease on the interface of the IPv6 default route, or else on the
+# interface with a global IPv6 address. IPv6 stays. Nothing runs when the PC
+# already has a route to the storage address.
 ensureStorageFamily() {
+    if storageIsIPv4; then
+        ensureStorageIPv4
+        return 0
+    fi
     storageIsIPv6 || return 0
     local iface
     iface=$(/sbin/ip -4 route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
