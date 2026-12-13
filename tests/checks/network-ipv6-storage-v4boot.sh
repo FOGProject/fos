@@ -41,6 +41,7 @@ cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#\. /usr/share/fog/lib/ipv6-funcs\.sh#. $SANDBOX/ipv6-funcs.sh#" \
     -e "s#/sbin/ip #$STUBBIN/ip #g" \
+    -e "s#/sbin/udhcpc #$STUBBIN/udhcpc #g" \
     -e "s#/proc/cmdline#$SANDBOX/cmdline#g" \
     -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
     -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
@@ -48,7 +49,7 @@ sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.
 sed -e "s#/images#$SANDBOX/images#g" "$FOG_MOUNT" > "$SANDBOX/fog.mount"
 
 # Every rewrite has to land, or a case would use the host's own network.
-for path in /sbin/ip /usr/bin/udhcpc6 /proc/cmdline /tmp/hinfo /tmp/fogreport /usr/share/fog/lib/ipv6; do
+for path in /sbin/ip /sbin/udhcpc /usr/bin/udhcpc6 /proc/cmdline /tmp/hinfo /tmp/fogreport /usr/share/fog/lib/ipv6; do
     if grep -v '^ *#' "$SANDBOX/funcs.sh" "$SANDBOX/ipv6-funcs.sh" | grep -Fq -- "$path"; then
         echo "ERROR: $path survived the sandbox rewrite" >&2
         exit 2
@@ -64,6 +65,11 @@ echo "ip \$*" >> "$SANDBOX/calls"
 case "\$*" in
     "-4 route show default")
         [[ -f "$SANDBOX/ipv4" && ! -f "$SANDBOX/noroute" ]] && echo 'default via 192.168.0.1 dev eth0' ;;
+    "-4 route get "*)
+        [[ -f "$SANDBOX/ipv4" ]] || exit 2
+        echo "\${3} via 192.168.0.1 dev eth0" ;;
+    "-6 route show default")
+        [[ -f "$SANDBOX/global" ]] && echo 'default via fe80::1 dev eth0' ;;
     "-4 -o addr show scope global")
         [[ -f "$SANDBOX/ipv4" ]] && echo '2: eth0    inet 192.168.0.5/24 brd 192.168.0.255 scope global eth0' ;;
     *"addr del"*|*"addr flush"*|*"link set"*" down"*) rm -f "$SANDBOX/ipv4" ;;
@@ -80,6 +86,14 @@ cat > "$STUBBIN/udhcpc6" <<EOF
 echo "udhcpc6 \$*" >> "$SANDBOX/calls"
 [[ -f "$SANDBOX/lease" ]] || exit 1
 touch "$SANDBOX/global"
+exit 0
+EOF
+# udhcpc stub (IPv4). With the file "lease4" it gives the IPv4 address.
+cat > "$STUBBIN/udhcpc" <<EOF
+#!/bin/bash
+echo "udhcpc \$*" >> "$SANDBOX/calls"
+[[ -f "$SANDBOX/lease4" ]] || exit 1
+touch "$SANDBOX/ipv4"
 exit 0
 EOF
 cat > "$STUBBIN/mount" <<EOF
@@ -125,7 +139,7 @@ note() {
 # words: global (the interface has a global IPv6 address), lease (udhcpc6 gives
 # one).
 setup() {
-    rm -rf "$SANDBOX/calls" "$SANDBOX/global" "$SANDBOX/lease" "$SANDBOX/noroute" "$SANDBOX/conf" "$SANDBOX/hinfo."*
+    rm -rf "$SANDBOX/calls" "$SANDBOX/global" "$SANDBOX/lease" "$SANDBOX/lease4" "$SANDBOX/noroute" "$SANDBOX/conf" "$SANDBOX/hinfo."*
     mkdir -p "$SANDBOX/conf/eth0"
     echo 1 > "$SANDBOX/conf/eth0/disable_ipv6"
     touch "$SANDBOX/ipv4"
@@ -133,6 +147,8 @@ setup() {
     [[ $2 == *noipv4* ]] && rm -f "$SANDBOX/ipv4"
     [[ $2 == *global* ]] && touch "$SANDBOX/global"
     [[ $2 == *lease* ]] && touch "$SANDBOX/lease"
+    [[ $2 == *lease4* ]] && touch "$SANDBOX/lease4"
+    [[ $2 == *v6only* ]] && rm -f "$SANDBOX/ipv4"
     echo "loglevel=3 web=http://fog.example/fog/ mac=$MAC type=down $1" > "$SANDBOX/cmdline"
 }
 
@@ -231,6 +247,42 @@ why=""
 [[ $(calls_of udhcpc6) -ne 0 ]] && why="$why; ran DHCPv6 with no interface"
 [[ $(calls_of "mount ") -ne 1 ]] && why="$why; the mount did not run"
 note "no IPv4 interface: one line, the mount runs" "$why"
+
+# 10. IPv6 boot, IPv4 storage, no IPv4 address: a lease is requested on the
+# IPv6 interface, the mount runs after it, and IPv6 stays.
+setup "ipv6boot=1 storage=192.168.0.1:/images/dev/" "global v6only lease4"
+out="$(mount_site)"
+why=""
+[[ $(calls_of "udhcpc -i eth0") -lt 1 ]] && why="no IPv4 lease request on eth0: $out"
+[[ $(calls_of "mount ") -ne 1 || $out != *"rc=0" ]] && why="$why; the mount did not run: $out"
+[[ $(calls_of udhcpc6) -ne 0 ]] && why="$why; touched DHCPv6"
+[[ ! -f $SANDBOX/global ]] && why="$why; IPv6 was removed"
+note "IPv6 boot, IPv4 storage: IPv4 comes up, IPv6 stays" "$why"
+
+# 11. The IPv4 lease fails: one line and the report, and the mount still runs.
+setup "ipv6boot=1 storage=192.168.0.1:/images/dev/" "global v6only"
+out="$(mount_site)"
+why=""
+[[ $out != *"IPv4 is not available for the IPv4 storage address on eth0"* ]] && why="wrong line: $out"
+[[ $out != *"Network state:"* ]] && why="$why; no network report"
+[[ $(calls_of "mount ") -ne 1 || $out != *"rc=0" ]] && why="$why; the mount did not run"
+note "IPv4 lease fails: one line, a report, the mount runs" "$why"
+
+# 12. IPv4 boot, IPv4 storage: a route exists, so no lease request.
+setup "storage=192.168.0.1:/images/dev/" ""
+out="$(mount_site)"
+why=""
+[[ $(calls_of udhcpc) -ne 0 ]] && why="requested a lease"
+[[ $(calls_of "mount ") -ne 1 ]] && why="$why; the mount did not run"
+note "IPv4 boot, IPv4 storage: nothing changes" "$why"
+
+# 13. IPv6 boot with IPv4 already up keeps both and asks for nothing.
+setup "ipv6boot=1 storage=192.168.0.1:/images/dev/" "global"
+out="$(mount_site)"
+why=""
+[[ $(calls_of udhcpc) -ne 0 ]] && why="requested a lease"
+ipv4_kept || why="$why; IPv4 was removed"
+note "IPv6 boot with an IPv4 route: no lease request" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"
