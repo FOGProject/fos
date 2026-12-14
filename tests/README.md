@@ -569,6 +569,13 @@ tests/checks/pcie-aspm-config.sh
                               # that reports success, and r8169 enables ASPM and
                               # L1.2 on the NIC believing the OS disabled L1 --
                               # a ~5x deploy throughput loss. See ADR-0013
+tests/checks/acpi-battery-config.sh
+                              # configs/kernel*.config build the ACPI AC and
+                              # battery drivers in, so a post-init or post-
+                              # download script can read /sys/class/power_
+                              # supply/ (fogproject#2802). Also asserts that
+                              # CONFIG_PM, SUSPEND, HIBERNATION and INTEL_IDLE
+                              # stay off on x64/x86 (arm64 needs CONFIG_PM)
 tests/checks/initrd-format.sh
                               # the init image build.sh publishes for each arch
                               # (rootfs.ext2.xz on x64/x86, rootfs.cpio.gz on
