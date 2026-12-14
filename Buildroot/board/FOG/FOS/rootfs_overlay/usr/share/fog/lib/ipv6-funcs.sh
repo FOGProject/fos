@@ -45,13 +45,22 @@ stopUdhcpc6() {
 
 # Get an IPv6 address and the DNS servers on one interface. $1 = interface.
 # This turns IPv6 on for the interface.
-# It runs the stateful udhcpc6 first, with a short time limit. Then it waits
-# for SLAAC. Busybox cannot read the router's M flag.
-# So the stateful request is how a DHCPv6-only network is found.
+# It first waits a short time for a SLAAC address. With one, it sends only the
+# stateless request for the DNS servers. A server that has no address for FOS
+# (DHCPv6 for boot only, SLAAC for the address) then prints no NAK lines and
+# costs no wait (fogproject#2780). Without one, it runs the stateful udhcpc6,
+# with a short time limit, and then waits for SLAAC again. Busybox cannot read
+# the router's M flag. So the stateful request is how a DHCPv6-only network is
+# found: that network gives no SLAAC address.
 getIPv6Address() {
     local iface=$1
     local raWait=10     # seconds to wait for the router advertisement
     local dadWait=5     # seconds to wait for duplicate address detection
+    # Seconds to wait for a SLAAC address before the stateful request. The
+    # kernel sends a router solicitation when IPv6 comes on. The answer and
+    # duplicate address detection usually take 1 to 2 seconds. A DHCPv6-only
+    # network pays this wait once per attempt.
+    local slaacWait=4
     # -n: give up when the server does not answer. -R: release the lease on exit.
     # -T 2 -t 2: send two requests, two seconds apart.
     local dhcp6Opts="-n -R -T 2 -t 2"
@@ -65,6 +74,12 @@ getIPv6Address() {
     stopUdhcpc6
     # udhcpc6 needs the link-local address of the interface to send its requests
     waitForIPv6Address $iface link $dadWait
+    if waitForIPv6Address $iface global $slaacWait; then
+        echo "Using the SLAAC address on $iface. Not asking DHCPv6 for an address."
+        # A global address is what counts. No answer to the stateless DNS request is not fatal.
+        timeout $udhcpc6Limit /usr/bin/udhcpc6 -i $iface $dhcp6Opts -l
+        return 0
+    fi
     # timeout ends a client stuck on NoAddrsAvail (see udhcpc6Limit). After a
     # lease the client forks to the background and this call returns at once,
     # so the limit never touches a held lease.

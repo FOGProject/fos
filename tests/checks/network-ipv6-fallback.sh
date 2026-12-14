@@ -259,11 +259,15 @@ why=""
 [[ $(kills_after_lease "$out") -ne 0 ]] && why="stopped the client that holds the lease: $out"
 note "ipv6boot=1, lease with a late address: the lease's client is kept" "$why"
 
-# 5. A SLAAC network where the DHCPv6 server does not answer: the address is enough.
+# 5. A SLAAC network: the address is there before any DHCPv6 request. Only the
+# stateless request for the DNS servers runs. A stateful request there gets a
+# NAK from a server with no address for FOS, and holds boot (fogproject#2780).
 out="$(run_case 1 1 "global")"
 why=""
 [[ $(status_of "$out") -ne 0 ]] && why="returned failure although SLAAC gave an address"
 [[ $out != *"udhcpc6 "*" -l"* ]] && why="no stateless request for the DNS servers: $out"
+[[ $(sed -n '2,$p' <<<"$out" | grep '^udhcpc6 ' | grep -vc ' -l') -ne 0 ]] \
+    && why="$why; sent a stateful request although SLAAC gave an address: $out"
 [[ $(calls_of "$out" "udhcpc ") -ne 0 ]] && why="ran IPv4 DHCP although IPv6 worked"
 note "ipv6boot=1, SLAAC network: stateless request, no IPv4" "$why"
 
