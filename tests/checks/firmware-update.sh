@@ -37,7 +37,10 @@
 #   curl  answers by URL: Pre_Stage1 sends the go, firmware.php sends ##, and
 #       firmware-cache.php serves the file named by file= from $SANDBOX/cache,
 #       or 404. It writes the body to -o when given, and builds the write-out
-#       from the -w string (tests/lib/curl-writeout.sh).
+#       from the -w string (tests/lib/curl-writeout.sh). An https:// URL for
+#       firmware-cache.php is a storage node (fogproject#2874, slice 5c): it
+#       serves $SANDBOX/nodecache, logs its arguments in node.args, and fails
+#       with FAKE_NODE_RC (curl exit code) or FAKE_NODE_CODE (HTTP status).
 #
 # The capsule cases (phase 2b) add a host with disks, modeled on files in
 # $SANDBOX/devs by the lsblk, blkid, dd, mount and umount doubles of
@@ -95,7 +98,7 @@ SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"
-mkdir -p "$FIX" "$SANDBOX/tmp" "$SANDBOX/etc/fwupd/remotes.d" "$SANDBOX/cache"
+mkdir -p "$FIX" "$SANDBOX/tmp" "$SANDBOX/etc/fwupd/remotes.d" "$SANDBOX/cache" "$SANDBOX/nodecache"
 cp "$HERE"/fixtures/firmware-update/getdevices.json "$FIX/"
 
 # The metadata the server's cache holds. Its bytes do not matter to the
@@ -175,6 +178,26 @@ case $url in
             cp "${data#@}" "$SANDBOX/fwpost.$((n + 1))"
         fi
         [[ -n $FAKE_FW_CODE ]] && { body="Forbidden" code=$FAKE_FW_CODE; } ;;
+    https://*service/firmware-cache.php*)
+        # A storage node (the main server's URL is http://). Its arguments are
+        # kept in node.args. It serves $SANDBOX/nodecache/<file>, or 404. The
+        # cases make it fail with FAKE_NODE_RC (a curl exit code, no reply) or
+        # FAKE_NODE_CODE (an HTTP status).
+        echo "$*" >> "$SANDBOX/node.args"
+        if [[ -n $FAKE_NODE_RC ]]; then
+            curl_writeout 000 "" "$@"
+            exit "$FAKE_NODE_RC"
+        fi
+        name=${url##*file=}
+        name=${name%%&*}
+        name=$(printf '%b' "${name//%/\\x}")
+        if [[ -n $FAKE_NODE_CODE ]]; then
+            body="node error" code=$FAKE_NODE_CODE
+        elif [[ -f $SANDBOX/nodecache/$name ]]; then
+            file="$SANDBOX/nodecache/$name"
+        else
+            body="Not Found" code=404
+        fi ;;
     *service/firmware-cache.php*)
         name=${url##*file=}
         name=${name%%&*}
@@ -350,12 +373,13 @@ cp "$FIX/getdevices.json" "$FIXTURE_ORIG"
 clear_logs() {
     rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/fwupdtool.env "$SANDBOX"/timeout.calls \
           "$SANDBOX"/jcat.calls "$SANDBOX"/complete.marker "$SANDBOX"/jcat.last "$SANDBOX"/lsblk.calls \
-          "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/reboot.calls "$SANDBOX"/fwpost.*
+          "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/reboot.calls "$SANDBOX"/fwpost.* \
+          "$SANDBOX"/node.args
 }
 reset() {
     clear_logs
     rm -f "$SANDBOX"/installed.list "$SANDBOX"/staged.list "$SANDBOX"/applied.list "$SANDBOX"/mounts \
-          "$SANDBOX"/blockdevs "$SANDBOX"/etc/fwupd/remotes.d/* "$SANDBOX"/cache/*
+          "$SANDBOX"/blockdevs "$SANDBOX"/etc/fwupd/remotes.d/* "$SANDBOX"/cache/* "$SANDBOX"/nodecache/*
     rm -rf "$SANDBOX"/tmp/* "$SANDBOX/devs"
     mkdir -p "$SANDBOX/devs"
     cp "$FIXTURE_ORIG" "$FIX/getdevices.json"
@@ -368,6 +392,7 @@ reset() {
     setsha 1.2.4 "$SANDBOX/cache/$CAPSULE_CAB"
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
     FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL="" FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY=""
+    FAKE_NODE_RC="" FAKE_NODE_CODE="" KARG_FWCACHEURL="" KARG_FWCACHEPIN=""
 }
 # The capsule device's Summary, as fwupd gives it for capsule on disk.
 setcod() {
@@ -396,10 +421,13 @@ run_fwu() {
             export PATH="$FWBIN:$JCATBIN:$STUBBIN:$PATH"
         fi
         export SANDBOX FIX GENUINE_SHA FAKE_AFTER FAKE_SCAN_RC FAKE_RESCAN_RC FAKE_INSTALL_TIMEOUT FAKE_JCAT_NOGNUTLS FAKE_JCAT_NOKEYS
-        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL FAKE_FW_CODE FAKE_CHECKIN_N FAKE_CHECKIN_BODY
+        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL FAKE_FW_CODE FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_NODE_RC FAKE_NODE_CODE
         unset FWUPD_UEFI_ESP_PATH
         # A kernel argument that names the approval mode: FOS must ignore it.
         [[ -n $KARG_FWAPPROVAL ]] && export fwapproval="$KARG_FWAPPROVAL"
+        # The same for the storage node: only hinfo.continue may name it.
+        [[ -n $KARG_FWCACHEURL ]] && export fwcacheurl="$KARG_FWCACHEURL"
+        [[ -n $KARG_FWCACHEPIN ]] && export fwcachepin="$KARG_FWCACHEPIN"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug="$DEBUG_RUN"
         bash "$SANDBOX/fog.fwupdate" < /dev/null
     )" 2>&1
@@ -1072,6 +1100,239 @@ why=""
 [[ $OUT == *"Could not checkin"* ]] || why="${why:+$why; }no Could not checkin error"
 [[ $(installs) -eq 0 ]] || why="${why:+$why; }the task updated after a failed check-in"
 note "any other reply still fails the check-in after 10 tries" "$why"
+
+# 42. The storage node for the CABs (fogproject#2874, slice 5c). The server's
+# hostinfo reply carries fwcacheurl and fwcachepin; FOS reads them only from
+# /tmp/hinfo.continue (never the environment), takes only CABs from the node,
+# checks each against the SHA-256 from the signed metadata, and falls back to
+# the FOG server once per CAB. The URL and pin fixtures are the ones the
+# fogproject suite uses (tests/firmware-cache-node-offer.test.php).
+NODE_URL4='https://10.0.0.5/fog/service/firmware-cache.php'
+NODE_URL6='https://[fd00::5]/fog/service/firmware-cache.php'
+NODE_PIN="$(printf 'Ab+/%.0s' {1..10})AbC="
+# hnode <url> <pin>: the two lines hostinfo.php sends, as FOS keeps them (one
+# shell-quoted token each, as escapeshellarg writes it). "-" leaves a line out.
+hnode() {
+    local q="'" rep="'\\''"
+    : > "$SANDBOX/tmp/hinfo.continue"
+    [[ $1 == - ]] || printf "export fwcacheurl='%s'\n" "${1//$q/$rep}" >> "$SANDBOX/tmp/hinfo.continue"
+    [[ $2 == - ]] || printf "export fwcachepin='%s'\n" "${2//$q/$rep}" >> "$SANDBOX/tmp/hinfo.continue"
+}
+# The node holds the right bytes for the NVMe and MST CABs.
+node_cabs() {
+    cp "$SANDBOX/cache/$NVME_CAB" "$SANDBOX/cache/$MST_CAB" "$SANDBOX/nodecache/"
+}
+node_reqs() { local n; n=$(grep -c '^https://' "$SANDBOX/curl.log" 2>/dev/null); echo "${n:-0}"; }
+node_cab_reqs() { local n; n=$(grep -c '^https://.*file=[^&]*\.cab&sha256=' "$SANDBOX/curl.log" 2>/dev/null); echo "${n:-0}"; }
+main_cab_reqs() { local n; n=$(grep -c '^http://fog\.example/.*file=[^&]*\.cab&sha256=' "$SANDBOX/curl.log" 2>/dev/null); echo "${n:-0}"; }
+fallback_lines() { grep -c '^ \* Storage node: ' <<< "$OUT"; }
+# The one line for an offer that fails validation: $1 = fwcacheurl or fwcachepin
+# (the one named), "any" counts both. It never carries the pin's value.
+ignored_lines() {
+    if [[ $1 == any ]]; then
+        grep -c '^ \* Storage node offer ignored: fwcache\(url\|pin\) is not valid; using the FOG server$' <<< "$OUT"
+    else
+        grep -c "^ \* Storage node offer ignored: $1 is not valid; using the FOG server\$" <<< "$OUT"
+    fi
+}
+# Both CABs installed, whichever source gave them.
+both_installed() {
+    [[ $(installed_ids | sort | tr '\n' ' ') == "$(printf '%s\n' "$NVME_ID" "$MST_ID" | sort | tr '\n' ' ')" ]] || echo "installs are '$(installed_ids | tr '\n' ' ')'"
+}
+
+# 42a. A valid node (IPv4, then IPv6): both CABs come from the node with the
+# main server's query, the success line names the node, the call is pinned,
+# waits 10 seconds and has no -L, and no metadata file is asked of the node.
+for u in "$NODE_URL4" "$NODE_URL6"; do
+    reset
+    hnode "$u" "$NODE_PIN"
+    node_cabs
+    run_fwu
+    host=${u#https://}; host=${host%%/*}
+    why=""
+    grep -qxF "$u?mac=02%3A00%3A00%3A00%3A0E%3A11&file=$NVME_CAB&sha256=$(shaof AGGA4104) " "$SANDBOX/curl.log" || why="no NVMe CAB request to the node with the main server's query"
+    [[ $(node_cab_reqs) -eq 2 && $(main_cab_reqs) -eq 0 ]] || why="${why:+$why; }$(node_cab_reqs) node CAB requests and $(main_cab_reqs) main ones, want 2 and 0"
+    [[ $OUT == *" * Firmware files from storage node $host"* ]] || why="${why:+$why; }no success line for $host"
+    [[ $(fallback_lines) -eq 0 ]] || why="${why:+$why; }a fallback line printed"
+    grep -qF -- "-k --pinnedpubkey sha256//$NODE_PIN -s --connect-timeout 10 " "$SANDBOX/node.args" || why="${why:+$why; }the node call is not pinned with a 10 s connect timeout: $(head -1 "$SANDBOX/node.args" 2>/dev/null | cut -c1-120)"
+    grep -qE -- ' -[A-Za-z]*L|--location' "$SANDBOX/node.args" && why="${why:+$why; }the node call follows redirects"
+    # The metadata comes from the FOG server and never from the node.
+    grep -q '^https://.*firmware\.xml\.zst' "$SANDBOX/curl.log" && why="${why:+$why; }metadata was asked of the node"
+    grep -qxF "$cache&file=firmware.xml.zst " "$SANDBOX/curl.log" || why="${why:+$why; }the metadata did not come from the FOG server"
+    [[ $(ignored_lines any) -eq 0 ]] || why="${why:+$why; }the ignored-offer line printed for a valid offer"
+    note "a valid storage node ($host): CABs from the node, pinned, 10 s, no -L, metadata from the FOG server, success line" "$(join_why "$why" "$(both_installed)" "$(scans_posts_completes)")"
+done
+
+# 42b. The metadata is the FOG server's alone: with the main server's metadata
+# missing, a node that holds both metadata files is not asked and the task
+# stops with today's reason line.
+reset
+hnode "$NODE_URL4" "$NODE_PIN"
+node_cabs
+cp "$FIX/firmware.xml.zst" "$FIX/firmware.xml.zst.jcat" "$SANDBOX/nodecache/"
+rm -f "$SANDBOX/cache/firmware.xml.zst"
+run_fwu
+why=""
+[[ $(node_reqs) -eq 0 ]] || why="the node was asked $(node_reqs) times"
+[[ $OUT == *" * No firmware updates: HTTP 404 from service/firmware-cache.php for firmware.xml.zst"* ]] || why="${why:+$why; }no 404 reason line"
+note "metadata the FOG server lacks is never taken from the node" "$(join_why "$why" "$(nothing_installed)" "$(scans_posts_completes)")"
+
+# 42c. Who asks: the kernel line and the environment cannot name a node.
+reset
+KARG_FWCACHEURL=$NODE_URL4 KARG_FWCACHEPIN=$NODE_PIN
+node_cabs
+run_fwu
+why=""
+[[ $(node_reqs) -eq 0 ]] || why="the node was asked $(node_reqs) times for a kernel argument"
+[[ $(main_cab_reqs) -eq 2 ]] || why="${why:+$why; }$(main_cab_reqs) main CAB requests, want 2"
+[[ $(ignored_lines any) -eq 0 ]] || why="${why:+$why; }the ignored-offer line printed for no offer"
+note "fwcacheurl and fwcachepin from the environment only: no node request, no line" "$(join_why "$why" "$(both_installed)")"
+# The file wins over an environment that names another node and pin.
+reset
+KARG_FWCACHEURL='https://10.0.0.99/fog/service/firmware-cache.php' KARG_FWCACHEPIN=$(printf 'Z%.0s' {1..43})=
+hnode "$NODE_URL4" "$NODE_PIN"
+node_cabs
+run_fwu
+why=""
+grep -q '10\.0\.0\.99' "$SANDBOX/curl.log" "$SANDBOX/node.args" 2>/dev/null && why="the environment's node was used"
+[[ $(node_cab_reqs) -eq 2 ]] || why="${why:+$why; }$(node_cab_reqs) node CAB requests, want 2"
+grep -qF -- "sha256//$NODE_PIN " "$SANDBOX/node.args" || why="${why:+$why; }the node call did not use the file's pin"
+note "environment against hinfo.continue: the file's node and pin win" "$(join_why "$why" "$(both_installed)")"
+# A hinfo.continue with no node lines (an older server), or only one of them,
+# does not let the environment fill the gap: both names are unset before the
+# file is read.
+for file in "export hostname='x'" "export fwcacheurl='$NODE_URL4'" "export fwcachepin='$NODE_PIN'"; do
+    reset
+    KARG_FWCACHEURL=$NODE_URL4 KARG_FWCACHEPIN=$NODE_PIN
+    printf '%s\n' "$file" > "$SANDBOX/tmp/hinfo.continue"
+    node_cabs
+    run_fwu
+    why=""
+    [[ $(node_reqs) -eq 0 ]] || why="the node was asked $(node_reqs) times"
+    [[ $(main_cab_reqs) -eq 2 ]] || why="${why:+$why; }$(main_cab_reqs) main CAB requests, want 2"
+    # No node lines at all (an older server) stays silent; a lone line is an offer that fails.
+    want=1; [[ $file == "export hostname="* ]] && want=0
+    [[ $(ignored_lines any) -eq $want ]] || why="${why:+$why; }the ignored-offer line printed $(ignored_lines any) times, want $want"
+    note "environment names fill no gap in hinfo.continue ('${file:0:24}')" "$(join_why "$why" "$(both_installed)")"
+done
+
+# 42d. Two at once: a URL without a pin, or a pin without a URL, is no node.
+for pair in "$NODE_URL4|-" "-|$NODE_PIN" "$NODE_URL4|"; do
+    reset
+    hnode "${pair%%|*}" "${pair#*|}"
+    node_cabs
+    run_fwu
+    why=""
+    [[ $(node_reqs) -eq 0 ]] || why="the node was asked $(node_reqs) times"
+    [[ $(main_cab_reqs) -eq 2 && $(fallback_lines) -eq 0 ]] || why="${why:+$why; }$(main_cab_reqs) main CAB requests and $(fallback_lines) fallback lines, want 2 and 0"
+    [[ $(ignored_lines any) -eq 1 ]] || why="${why:+$why; }the ignored-offer line printed $(ignored_lines any) times, want once"
+    note "one of fwcacheurl and fwcachepin alone ('${pair:0:20}') is no node" "$(join_why "$why" "$(both_installed)")"
+done
+# The node serves wrong bytes for one CAB, the main server the right ones: the
+# NVMe CAB falls back once, the MST CAB still comes from the node.
+reset
+hnode "$NODE_URL4" "$NODE_PIN"
+node_cabs
+printf 'tampered bytes' > "$SANDBOX/nodecache/$NVME_CAB"
+run_fwu
+why=""
+[[ $(fallback_lines) -eq 1 && $OUT == *" * Storage node: $NVME_CAB does not match the SHA-256 in the signed metadata; using the FOG server"* ]] || why="$(fallback_lines) fallback lines, want the one hash line"
+[[ $(main_cab_reqs) -eq 1 && $(node_cab_reqs) -eq 2 ]] || why="${why:+$why; }$(main_cab_reqs) main and $(node_cab_reqs) node CAB requests, want 1 and 2"
+[[ $OUT == *" * Firmware files from storage node 10.0.0.5"* ]] || why="${why:+$why; }no success line for the MST CAB"
+[[ $OUT == *"AGGA4102 -> AGGA4104  Done"* ]] || why="${why:+$why; }the NVMe was not installed from the FOG server"
+note "node bytes that do not hash to the signed SHA-256: one fallback line, the FOG server's CAB is installed" "$(join_why "$why" "$(both_installed)" "$(scans_posts_completes)")"
+# Wrong in both places: nothing installs for that device, as without a node.
+reset
+hnode "$NODE_URL4" "$NODE_PIN"
+node_cabs
+printf 'tampered bytes' > "$SANDBOX/nodecache/$NVME_CAB"
+printf 'tampered bytes' > "$SANDBOX/cache/$NVME_CAB"
+run_fwu
+why=""
+[[ $(fallback_lines) -eq 1 && $(grep -c " \* $NVME_CAB does not match the SHA-256 in the signed metadata\$" <<< "$OUT") -eq 1 ]] || why="$(fallback_lines) fallback lines or no main mismatch line"
+installed_ids | grep -qx "$NVME_ID" && why="${why:+$why; }the NVMe was installed"
+[[ ! -e $SANDBOX/tmp/fog-lvfs/$NVME_CAB ]] || why="${why:+$why; }the CAB was kept"
+note "wrong bytes on the node and on the FOG server: not installed, as without a node" "$(join_why "$why" "$(scans_posts_completes)")"
+
+# 42e. Errors: every way the node fails falls back once, with the reason.
+for c in rc7 rc28 rc90 http404 http500 empty; do
+    reset
+    hnode "$NODE_URL4" "$NODE_PIN"
+    node_cabs
+    case $c in
+        rc7) FAKE_NODE_RC=7; want="could not download $NVME_CAB (curl exit 7)" ;;
+        rc28) FAKE_NODE_RC=28; want="could not download $NVME_CAB (curl exit 28)" ;;
+        rc90) FAKE_NODE_RC=90; want="could not download $NVME_CAB (curl exit 90)" ;;
+        http404) rm -f "$SANDBOX/nodecache/$NVME_CAB"; want="HTTP 404 for $NVME_CAB" ;;
+        http500) FAKE_NODE_CODE=500; want="HTTP 500 for $NVME_CAB" ;;
+        empty) : > "$SANDBOX/nodecache/$NVME_CAB"; want="$NVME_CAB does not match the SHA-256 in the signed metadata" ;;
+    esac
+    run_fwu
+    why=""
+    [[ $OUT == *" * Storage node: $want; using the FOG server"* ]] || why="no fallback line '$want'"
+    [[ $(main_cab_reqs) -ge 1 ]] || why="${why:+$why; }the FOG server was not asked"
+    [[ $OUT == *"AGGA4102 -> AGGA4104  Done"* ]] || why="${why:+$why; }the NVMe was not installed from the FOG server"
+    note "the node fails ($c): the CAB falls back to the FOG server with one line" "$(join_why "$why" "$(both_installed)" "$(scans_posts_completes)")"
+done
+
+# 42f. Edge: a value that is not well formed is ignored, with no request to
+# it. The bad URLs: another scheme, a ".." or "." segment, a query, a
+# fragment, a user, a quote, a space, a newline with a second URL, another
+# file name, a bare host, an empty host.
+BAD_URLS=(
+    'http://10.0.0.5/fog/service/firmware-cache.php'
+    'https://10.0.0.5/fog/../service/firmware-cache.php'
+    'https://10.0.0.5/fog/./service/firmware-cache.php'
+    'https://10.0.0.5/fog/service/firmware-cache.php?x=1'
+    'https://10.0.0.5/fog/service/firmware-cache.php#x'
+    'https://user@10.0.0.5/fog/service/firmware-cache.php'
+    "https://10.0.0.5/fo'g/service/firmware-cache.php"
+    'https://10.0.0.5/fo g/service/firmware-cache.php'
+    $'https://10.0.0.5/fog/service/firmware-cache.php\nhttps://evil.example/service/firmware-cache.php'
+    'https://10.0.0.5/fog/service/other.php'
+    'https://10.0.0.5/'
+    'https:///fog/service/firmware-cache.php'
+    'https://[fd00::5/fog/service/firmware-cache.php'
+)
+i=0
+for bad in "${BAD_URLS[@]}"; do
+    i=$((i + 1))
+    reset
+    hnode "$bad" "$NODE_PIN"
+    node_cabs
+    run_fwu
+    why=""
+    [[ $(node_reqs) -eq 0 ]] || why="the node was asked $(node_reqs) times"
+    [[ $(main_cab_reqs) -eq 2 && $(fallback_lines) -eq 0 ]] || why="${why:+$why; }$(main_cab_reqs) main CAB requests and $(fallback_lines) fallback lines, want 2 and 0"
+    [[ $(ignored_lines fwcacheurl) -eq 1 && $(ignored_lines any) -eq 1 ]] || why="${why:+$why; }the ignored-offer line printed $(ignored_lines any) times, want once for fwcacheurl"
+    note "a bad fwcacheurl is ignored (#$i: $(tr '\n' '~' <<< "${bad:0:40}"))" "$(join_why "$why" "$(both_installed)")"
+done
+# The bad pins: too short, too long, no "=", the URL-safe alphabet, a second
+# "=", a space, a newline, and empty.
+BAD_PINS=(
+    "$(printf 'A%.0s' {1..42})="
+    "$(printf 'A%.0s' {1..44})="
+    "$(printf 'A%.0s' {1..43})"
+    "$(printf 'A%.0s' {1..41})-_="
+    "$(printf 'A%.0s' {1..42})=="
+    "$(printf 'A%.0s' {1..21}) $(printf 'A%.0s' {1..21})="
+    "$(printf 'A%.0s' {1..21})"$'\n'"$(printf 'A%.0s' {1..21})="
+    ""
+)
+i=0
+for bad in "${BAD_PINS[@]}"; do
+    i=$((i + 1))
+    reset
+    hnode "$NODE_URL4" "$bad"
+    node_cabs
+    run_fwu
+    why=""
+    [[ $(node_reqs) -eq 0 ]] || why="the node was asked $(node_reqs) times"
+    [[ $(main_cab_reqs) -eq 2 && $(fallback_lines) -eq 0 ]] || why="${why:+$why; }$(main_cab_reqs) main CAB requests and $(fallback_lines) fallback lines, want 2 and 0"
+    [[ $(ignored_lines fwcachepin) -eq 1 && $(ignored_lines any) -eq 1 ]] || why="${why:+$why; }the ignored-offer line printed $(ignored_lines any) times, want once for fwcachepin"
+    [[ $OUT == *"$bad"* && -n $bad ]] && why="${why:+$why; }the pin value was printed"
+    note "a bad fwcachepin is ignored (#$i)" "$(join_why "$why" "$(both_installed)")"
+done
 
 # 31. No case ever passed --force to fwupdtool: it relaxes fwupd's own checks
 # (src/fu-tool.c:4504-4510, "Force the action by relaxing some runtime checks").

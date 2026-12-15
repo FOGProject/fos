@@ -145,7 +145,7 @@ trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"
 PKI="$SANDBOX/pki"
-mkdir -p "$FIX" "$PKI" "$SANDBOX/tmp" "$SANDBOX/etc/fwupd/remotes.d" "$SANDBOX/cache" "$SANDBOX/sb"
+mkdir -p "$FIX" "$PKI" "$SANDBOX/tmp" "$SANDBOX/etc/fwupd/remotes.d" "$SANDBOX/cache" "$SANDBOX/sb" "$SANDBOX/nodecache"
 cp "$HERE"/fixtures/firmware-update/getdevices.json "$FIX/"
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
@@ -197,6 +197,18 @@ body="##" code=200 file=""
 case $url in
     *Pre_Stage1.php) body="##@GO" ;;
     *service/firmware.php) ;;
+    https://*service/firmware-cache.php*)
+        # A storage node (the main server's URL is http://): its arguments are
+        # kept in node.args, and it serves $SANDBOX/nodecache/<file> or 404.
+        echo "$*" >> "$SANDBOX/node.args"
+        name=${url##*file=}
+        name=${name%%&*}
+        name=$(printf '%b' "${name//%/\\x}")
+        if [[ -f $SANDBOX/nodecache/$name ]]; then
+            file="$SANDBOX/nodecache/$name"
+        else
+            body="Not Found" code=404
+        fi ;;
     *service/firmware-cache.php*)
         name=${url##*file=}
         name=${name%%&*}
@@ -685,12 +697,12 @@ reset() {
     rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/fwupdtool.env "$SANDBOX"/timeout.calls \
           "$SANDBOX"/complete.marker "$SANDBOX"/handleerror.marker "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls \
           "$SANDBOX"/umount.calls "$SANDBOX"/lsblk.calls "$SANDBOX"/extract.cwd "$SANDBOX"/installed.list "$SANDBOX"/mounts \
-          "$SANDBOX"/blockdevs "$SANDBOX"/etc/fwupd/remotes.d/* "$SANDBOX"/cache/*
+          "$SANDBOX"/blockdevs "$SANDBOX"/etc/fwupd/remotes.d/* "$SANDBOX"/cache/* "$SANDBOX"/nodecache/* "$SANDBOX"/node.args
     rm -rf "$SANDBOX"/tmp/* "$SANDBOX/devs" "$SANDBOX/sb"
     mkdir -p "$SANDBOX/devs" "$SANDBOX/sb"
     cp "$FIXTURE_ORIG" "$FIX/getdevices.json"
     cp "$FIX/firmware.xml.zst.jcat" "$SANDBOX/cache/"
-    FAKE_ARCH="" FAKE_MOK_CODE="" FAKE_MOUNT_FAIL="" META_SHAPE=""
+    FAKE_ARCH="" FAKE_MOK_CODE="" FAKE_MOUNT_FAIL="" META_SHAPE="" KARG_FWCACHEURL="" KARG_FWCACHEPIN=""
     host_windows
     payload "$SANDBOX/payload.bin"
     setcab "$SANDBOX/payload.bin"
@@ -702,6 +714,9 @@ run_dbx() {
         export PATH="$STUBBIN:$PATH"
         export SANDBOX FIX GENUINE_SHA REAL_DD REAL_UNAME FAKE_ARCH FAKE_MOK_CODE FAKE_MOUNT_FAIL
         unset FWUPD_UEFI_ESP_PATH
+        # A kernel argument that names the storage node: FOS must ignore it.
+        [[ -n $KARG_FWCACHEURL ]] && export fwcacheurl="$KARG_FWCACHEURL"
+        [[ -n $KARG_FWCACHEPIN ]] && export fwcachepin="$KARG_FWCACHEPIN"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug=""
         bash "$SANDBOX/fog.fwdbx" < /dev/null
     )" 2>&1
@@ -1082,6 +1097,84 @@ why=""
 [[ $OUT == *"   UEFI dbx  20260707  No updates"* ]] || why="no No updates line"
 grep -q "file=$DBX_CAB" "$SANDBOX/curl.log" && why="${why:+$why; }the CAB was downloaded"
 note "no upgrade release: No updates" "$(join_why "$why" "$(ends_clean)")"
+
+# 36. The storage node for the dbx CAB (fogproject#2874, slice 5c), as
+# tests/checks/firmware-update.sh covers it for the other firmware: the node
+# serves the CAB only, the metadata is the FOG server's alone, the hash is
+# checked, a failure falls back to the FOG server once, and only
+# hinfo.continue can name a node. The fixtures are the same as there and in the
+# fogproject suite.
+NODE_URL4='https://10.0.0.5/fog/service/firmware-cache.php'
+NODE_URL6='https://[fd00::5]/fog/service/firmware-cache.php'
+NODE_PIN="$(printf 'Ab+/%.0s' {1..10})AbC="
+hnode() {
+    local q="'" rep="'\\''"
+    : > "$SANDBOX/tmp/hinfo.continue"
+    [[ $1 == - ]] || printf "export fwcacheurl='%s'\n" "${1//$q/$rep}" >> "$SANDBOX/tmp/hinfo.continue"
+    [[ $2 == - ]] || printf "export fwcachepin='%s'\n" "${2//$q/$rep}" >> "$SANDBOX/tmp/hinfo.continue"
+}
+node_reqs() { local n; n=$(grep -c '^https://' "$SANDBOX/curl.log" 2>/dev/null); echo "${n:-0}"; }
+main_cab_reqs() { local n; n=$(grep -c "^http://fog\.example/.*file=$DBX_CAB&sha256=" "$SANDBOX/curl.log" 2>/dev/null); echo "${n:-0}"; }
+fallback_lines() { grep -c '^ \* Storage node: ' <<< "$OUT"; }
+for u in "$NODE_URL4" "$NODE_URL6"; do
+    reset
+    hnode "$u" "$NODE_PIN"
+    cp "$SANDBOX/cache/$DBX_CAB" "$SANDBOX/nodecache/"
+    cp "$SANDBOX/cache/firmware.xml.zst" "$SANDBOX/cache/firmware.xml.zst.jcat" "$SANDBOX/nodecache/"
+    run_dbx
+    host=${u#https://}; host=${host%%/*}
+    why=""
+    [[ $(node_reqs) -eq 1 && $(main_cab_reqs) -eq 0 ]] || why="$(node_reqs) node requests and $(main_cab_reqs) main CAB requests, want 1 and 0"
+    grep -q '^https://.*file=firmware\.xml\.zst' "$SANDBOX/curl.log" && why="${why:+$why; }metadata was asked of the node"
+    [[ $OUT == *" * Firmware files from storage node $host"* ]] || why="${why:+$why; }no success line for $host"
+    grep -qF -- "-k --pinnedpubkey sha256//$NODE_PIN -s --connect-timeout 10 " "$SANDBOX/node.args" || why="${why:+$why; }the node call is not pinned with a 10 s connect timeout"
+    grep -qE -- ' -[A-Za-z]*L|--location' "$SANDBOX/node.args" && why="${why:+$why; }the node call follows redirects"
+    note "dbx: the CAB comes from the storage node ($host), the metadata from the FOG server" "$(join_why "$why" "$(installed_done)")"
+done
+# Wrong bytes on the node: one fallback line, the FOG server's CAB installs.
+reset
+hnode "$NODE_URL4" "$NODE_PIN"
+printf 'tampered bytes' > "$SANDBOX/nodecache/$DBX_CAB"
+run_dbx
+why=""
+[[ $(fallback_lines) -eq 1 && $OUT == *" * Storage node: $DBX_CAB does not match the SHA-256 in the signed metadata; using the FOG server"* ]] || why="$(fallback_lines) fallback lines, want the one hash line"
+[[ $(main_cab_reqs) -eq 1 ]] || why="${why:+$why; }$(main_cab_reqs) main CAB requests, want 1"
+note "dbx: node bytes that do not hash to the signed SHA-256 fall back to the FOG server" "$(join_why "$why" "$(installed_done)")"
+# The node has no CAB (404): fallback.
+reset
+hnode "$NODE_URL4" "$NODE_PIN"
+run_dbx
+why=""
+[[ $OUT == *" * Storage node: HTTP 404 for $DBX_CAB; using the FOG server"* ]] || why="no 404 fallback line"
+note "dbx: a node 404 falls back to the FOG server" "$(join_why "$why" "$(installed_done)")"
+# Who asks: the environment alone, or filling a gap in the file, names no node.
+for mode in env gap-hostname gap-url; do
+    reset
+    KARG_FWCACHEURL=$NODE_URL4 KARG_FWCACHEPIN=$NODE_PIN
+    cp "$SANDBOX/cache/$DBX_CAB" "$SANDBOX/nodecache/"
+    case $mode in
+        gap-hostname) printf "export hostname='x'\n" > "$SANDBOX/tmp/hinfo.continue" ;;
+        gap-url) printf "export fwcacheurl='%s'\n" "$NODE_URL4" > "$SANDBOX/tmp/hinfo.continue" ;;
+    esac
+    run_dbx
+    why=""
+    [[ $(node_reqs) -eq 0 && $(main_cab_reqs) -eq 1 ]] || why="$(node_reqs) node requests and $(main_cab_reqs) main CAB requests, want 0 and 1"
+    # Environment only, or no node lines in the file: silent. A lone line is a failed offer.
+    want=0; [[ $mode == gap-url ]] && want=1
+    [[ $(grep -c '^ \* Storage node offer ignored: ' <<< "$OUT") -eq $want ]] || why="${why:+$why; }the ignored-offer line printed $(grep -c '^ \* Storage node offer ignored: ' <<< "$OUT") times, want $want"
+    note "dbx: fwcacheurl and fwcachepin from the environment ($mode) name no node" "$(join_why "$why" "$(installed_done)")"
+done
+# A bad URL or a bad pin in the file is ignored.
+for pair in 'http://10.0.0.5/fog/service/firmware-cache.php|'"$NODE_PIN" 'https://10.0.0.5/fog/../service/firmware-cache.php|'"$NODE_PIN" 'https://10.0.0.5/fog/service/firmware-cache.php?x=1|'"$NODE_PIN" "$NODE_URL4|$(printf 'A%.0s' {1..42})=" "$NODE_URL4|$(printf 'A%.0s' {1..43})" "$NODE_URL4|-" "-|$NODE_PIN"; do
+    reset
+    hnode "${pair%%|*}" "${pair#*|}"
+    cp "$SANDBOX/cache/$DBX_CAB" "$SANDBOX/nodecache/"
+    run_dbx
+    why=""
+    [[ $(node_reqs) -eq 0 && $(main_cab_reqs) -eq 1 ]] || why="$(node_reqs) node requests and $(main_cab_reqs) main CAB requests, want 0 and 1"
+    [[ $(grep -c '^ \* Storage node offer ignored: fwcache\(url\|pin\) is not valid; using the FOG server$' <<< "$OUT") -eq 1 ]] || why="${why:+$why; }the ignored-offer line did not print once"
+    note "dbx: a bad fwcacheurl or fwcachepin is ignored (${pair:0:44})" "$(join_why "$why" "$(installed_done)")"
+done
 
 # 35. Across every case: --force never reached fwupdtool, and every call had
 # FWUPD_UEFI_ESP_PATH on a directory.

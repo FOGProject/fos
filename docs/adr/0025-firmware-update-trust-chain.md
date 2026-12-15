@@ -214,3 +214,43 @@ fwupd gave none, so the server replaces the host's offer rows. The first run
 under `required` therefore flashes nothing and only reports. The three pickers
 share one release projection, `$jqrelease` in `fwupd-funcs.sh`. Guarded by the
 phase 3 cases of `tests/checks/firmware-update.sh`.
+
+## Amendment: CABs from a storage node (2026-12-15, fogproject#2874 slice 5c)
+
+A storage node can serve the CAB files. The trust chain does not change: FOS
+installs only a CAB whose SHA-256 is in the LVFS-signed metadata that it fetched
+from the FOG server. The node is a new source of bytes, not a new source of
+trust.
+
+- **The metadata never comes from a node.** `firmware.xml.zst` and its `.jcat`
+  prove who signed them, not how recent they are. A node that serves an older
+  signed pair could freeze or roll back the releases and the dbx. Only
+  `fwCabFetch` passes `node` to `fwCacheGet`. `fwLoadMetadata` does not.
+- **The inputs come only from `/tmp/hinfo.continue`.** `fwLoadCacheNode` reads
+  `fwcacheurl` and `fwcachepin`, each in its own subshell with both names unset
+  first, as `fwLoadApproval` does. A kernel argument can never set them, and a
+  `hinfo.continue` with no such line leaves the node off.
+- **Both values must be well formed, or there is no node.** The URL is `https`
+  with a host name, an IPv4 address or a bracketed IPv6 address, an optional
+  port, plain path segments with no `.` or `..` segment, and it ends in
+  `/service/firmware-cache.php`. It has no query, user, quote or space. The pin
+  is 43 base64 characters and one `=`. One value without the other is no node.
+- **The call is pinned and plain.** `fog.curl --node-pin` with a 10 second
+  connect timeout, the same query as the FOG server request (`mac`, `file` and
+  `sha256`), and no `-L` (ADR-0020).
+- **Any failure falls back once.** A curl error, a status other than 200, or a
+  CAB that does not hash to the signed SHA-256 prints
+  ` * Storage node: <why>; using the FOG server`. FOS then fetches the CAB from
+  the FOG server and checks it again, so a node fault costs time and nothing
+  else. A node that works prints ` * Firmware files from storage node <host>`.
+- **An offer that fails its checks is reported.** When `fwcacheurl` or
+  `fwcachepin` is present and fails, FOS prints
+  ` * Storage node offer ignored: <name> is not valid; using the FOG server`
+  once. It never prints the pin. Absent values print nothing.
+- **The dbx task uses the same path.** `fog.fwdbx` calls `fwLoadMetadata`
+  (`fog.fwdbx:292`) and `fwCabFetch` (`fog.fwdbx:327`), the functions that
+  `fog.fwupdate` calls. One helper, `fwCabGet`, checks every CAB against the
+  signed SHA-256, whatever its source.
+
+Guarded by the storage node cases of `tests/checks/firmware-update.sh` and
+`tests/checks/firmware-dbx.sh`.

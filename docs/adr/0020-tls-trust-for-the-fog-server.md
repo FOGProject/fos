@@ -80,6 +80,14 @@ server. Every content request goes through `fog.curl --node-pin`, so the rule
 that no call site runs `curl` directly still holds.
 `tests/checks/tls-trust.sh` cases 13 to 17 cover it.
 
+The same call also fetches firmware CABs from a storage node (fogproject#2874,
+slice 5c; ADR-0025). The pin is then the `fwcachepin` value of the reply. The
+call has a 10 second connect timeout and no `-L`. A redirect would send the
+pinned request to a host that the pin does not name. Any failure, a pin
+mismatch (exit 90) included, falls back to the FOG server for that file. The
+FOG server stays pinned by `fogpin=`. `tests/checks/firmware-update.sh` and
+`tests/checks/firmware-dbx.sh` cover the CAB path.
+
 ## Consequences
 
 - The init carries Buildroot's `ca-certificates` (about 220 KB) on all three
