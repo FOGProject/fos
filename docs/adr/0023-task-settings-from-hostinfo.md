@@ -322,6 +322,22 @@ Guarded by `tests/checks/report-token.sh` and the harness of each report post.
 - The kernel line is still the fallback in phase 1, so a broken `hostinfo.php`
   costs nothing worse than today's behavior.
 
+## Amendment: the firmware storage node (fogproject#2874, slice 5c)
+
+For a firmware task the reply can carry two more statements. Both stay in
+`hinfo.continue`, as `fwapproval` and `fwdecisions` do. Neither one is a secret:
+the pin is a public-key hash and the URL names a node.
+
+| Name | Value | Read by |
+|---|---|---|
+| `fwcacheurl` | `https://<node>/<root>/service/firmware-cache.php`, empty when no node is offered | `fwLoadCacheNode()` |
+| `fwcachepin` | the node's TLS pin, 43 base64 characters and one `=`, empty when no node is offered | `fwLoadCacheNode()` |
+
+`fwLoadCacheNode()` reads each name in its own subshell with both unset first
+(ADR-0025). A kernel argument or an inherited variable never sets them. FOS uses
+the node only when both values pass their checks. An older FOS ignores both
+names. A newer FOS on an older server gets neither and uses the FOG server.
+
 ## References
 
 - ADR-0011 (boot-time config channel), ADR-0020 (`fogpin=`), ADR-0003 (fail loud).

@@ -199,7 +199,15 @@ tests/checks/firmware-update.sh
                               # a long label. With -b, the overlay lvfs.conf
                               # and lvfs-testing.conf must equal the files
                               # fwupd built in fssource<arch>/, apart from
-                              # Enabled
+                              # Enabled. Storage node (fogproject#2874 slice
+                              # 5c): CABs come from the node named by
+                              # fwcacheurl/fwcachepin over fog.curl
+                              # --node-pin (10 s, no -L), never the metadata;
+                              # a curl error, a non-200, an empty reply or a
+                              # hash mismatch falls back once with one line;
+                              # both names come only from hinfo.continue, and
+                              # a bad URL, a bad pin, or one without the other
+                              # is no node
 tests/checks/firmware-first.sh
                               # the firmware-first deploy (fogproject#2457 phase
                               # 4): bin/fog.download with fwfirst=1 runs
@@ -232,7 +240,13 @@ tests/checks/firmware-dbx.sh
                               # posts and completes with no install. The
                               # X.509 check runs without the system CA store.
                               # No call passes --force, and every call has
-                              # FWUPD_UEFI_ESP_PATH
+                              # FWUPD_UEFI_ESP_PATH. Storage node (fogproject
+                              # #2874 slice 5c): the CAB comes from the node
+                              # named by fwcacheurl/fwcachepin, the metadata
+                              # from the FOG server, and a hash mismatch or a
+                              # 404 falls back once. Both names are read only
+                              # from hinfo.continue; the environment names no
+                              # node
 tests/checks/network-discovery.sh
                               # the Network Discovery task (fogproject#2477),
                               # all of bin/fog.netdiscovery with the real

@@ -72,16 +72,34 @@ fwCheckIn() {
 # Downloads $1 from the server's firmware cache into $lvfs. $2 is added to the
 # query. Returns 1 and sets fwGetWhy when curl fails or the reply is not HTTP
 # 200. curl writes the body of an error reply too, so the file is removed then.
+#
+# With $3 = node, the file comes from the storage node that fwLoadCacheNode
+# found, with the same query. That call is pinned to the node's key
+# (fog.curl --node-pin), waits 10 seconds to connect and has no -L: a redirect
+# would send the pinned request to a host that the pin does not name. Only
+# fwCabFetch passes node. The metadata always comes from the FOG server.
 fwCacheGet() {
-    local name="$1" query="$2" code rc
+    local name="$1" query="$2" src="${3:-}" code rc url dlfrom="" httpfrom=""
+    local -a opts
     fwGetWhy=""
     rm -f "$lvfs/$name"
-    code=$(fog.curl -Ls -o "$lvfs/$name" -w '%{http_code}' "${web}service/firmware-cache.php?mac=$(urlEncode "$mac")&file=$(urlEncode "$name")$query" 2>/dev/null)
+    # One request and one check; only the options, the URL and the wording of
+    # the reason differ by source.
+    if [[ $src == node ]]; then
+        opts=(--node-pin "$fwNodePin" -s --connect-timeout 10)
+        url=$fwNodeUrl
+    else
+        opts=(-Ls)
+        url="${web}service/firmware-cache.php"
+        dlfrom=" from the server"
+        httpfrom=" from service/firmware-cache.php"
+    fi
+    code=$(fog.curl "${opts[@]}" -o "$lvfs/$name" -w '%{http_code}' "$url?mac=$(urlEncode "$mac")&file=$(urlEncode "$name")$query" 2>/dev/null)
     rc=$?
     if [[ $rc -ne 0 ]]; then
-        fwGetWhy="could not download $name from the server (curl exit $rc)"
+        fwGetWhy="could not download $name$dlfrom (curl exit $rc)"
     elif [[ $code != 200 ]]; then
-        fwGetWhy="HTTP $code from service/firmware-cache.php for $name"
+        fwGetWhy="HTTP $code$httpfrom for $name"
     fi
     [[ -z $fwGetWhy ]] && return 0
     rm -f "$lvfs/$name"
@@ -136,12 +154,52 @@ lvfsSignatureOk() {
     return 1
 }
 
+# Reads the storage node that the server offers for the firmware CABs
+# (fogproject#2874, slice 5c). Sets fwNodeUrl and fwNodePin, both empty unless
+# both values are well formed.
+#
+# The values come only from /tmp/hinfo.continue, read in a subshell with both
+# names unset first, as fwLoadApproval() does: a kernel argument cannot set
+# them. Each name is read in its own subshell, so a newline in one value cannot
+# shift the other. The URL must be https, a host name, an IPv4 address or a
+# bracketed IPv6 address with an optional port, a path of plain segments, and
+# end in /service/firmware-cache.php. A query, a quote, a space, a ".", ".."
+# segment or another scheme fails it. The pin is 43 base64 characters and one
+# "=", the shape of the SHA-256 that fog.curl --node-pin takes. A value that
+# fails, or a missing one, means no node: the FOG server serves the CABs.
+fwLoadCacheNode() {
+    local hinfo=/tmp/hinfo.continue url="" pin=""
+    local urlre='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*/service/firmware-cache\.php$'
+    local pinre='^[A-Za-z0-9+/]{43}=$'
+    fwNodeUrl=""
+    fwNodePin=""
+    [[ -f $hinfo ]] || return 0
+    url=$(unset fwcacheurl fwcachepin; . "$hinfo" >/dev/null 2>&1; printf '%s' "$fwcacheurl")
+    pin=$(unset fwcacheurl fwcachepin; . "$hinfo" >/dev/null 2>&1; printf '%s' "$fwcachepin")
+    # Both empty is an older server or no node: say nothing. Anything else that
+    # fails is one console line, and it never prints the pin.
+    [[ -z $url && -z $pin ]] && return 0
+    if ! [[ $url =~ $urlre && $url != */./* && $url != */../* ]]; then
+        echo " * Storage node offer ignored: fwcacheurl is not valid; using the FOG server"
+        return 0
+    fi
+    if ! [[ $pin =~ $pinre ]]; then
+        echo " * Storage node offer ignored: fwcachepin is not valid; using the FOG server"
+        return 0
+    fi
+    fwNodeUrl=$url
+    fwNodePin=$pin
+}
+
 # Downloads the metadata and its signature from the server's cache, checks the
 # signature, and only then writes the local remote that makes fwupd read it.
 # Prints the two dots lines. Returns 1 with fwMetaWhy set when a step fails;
 # the metadata files are removed then, so nothing reaches fwupd.
 fwLoadMetadata() {
     fwMetaWhy=""
+    # The storage node is found here, once per task. It serves CABs only: both
+    # metadata files below come from the FOG server in every case.
+    fwLoadCacheNode
     # A local remote is written only after the signature check passes, so no
     # metadata reaches fwupd before then.
     rm -f "$fogremote"
@@ -279,27 +337,55 @@ fwPickApprovedRelease() {
 # dots line and, on a failure, one reason line. Returns 1 with fwCabWhy set; a
 # CAB that does not match is removed.
 fwCabFetch() {
-    local cab="$1" sha="$2" cabsha
+    local cab="$1" sha="$2" host
     fwCabWhy=""
-    dots "Downloading the update"
-    if ! fwCacheGet "$cab" "&sha256=$sha"; then
+    # With a storage node, try it first. Any failure, a CAB that does not hash
+    # to the signed SHA-256 included, prints one line and falls back to the FOG
+    # server once, through the same fwCabGet and so the same hash check.
+    if [[ -n ${fwNodeUrl:-} && -n ${fwNodePin:-} ]]; then
+        dots "Downloading the update"
+        if fwCabGet "$cab" "$sha" node; then
+            echo "Done"
+            debugPause
+            host=${fwNodeUrl#https://}
+            host=${host%%/*}
+            echo " * Firmware files from storage node $host"
+            return 0
+        fi
         echo "Failed"
         debugPause
-        fwCabWhy=$fwGetWhy
-        echo " * $fwCabWhy"
-        return 1
+        echo " * Storage node: $fwCabWhy; using the FOG server"
+        fwCabWhy=""
     fi
-    cabsha=$(sha256sum "$lvfs/$cab" | cut -d' ' -f1)
-    if [[ ${cabsha,,} != "${sha,,}" ]]; then
+    dots "Downloading the update"
+    if ! fwCabGet "$cab" "$sha"; then
         echo "Failed"
         debugPause
-        rm -f "$lvfs/$cab"
-        fwCabWhy="$cab does not match the SHA-256 in the signed metadata"
         echo " * $fwCabWhy"
         return 1
     fi
     echo "Done"
     debugPause
+    return 0
+}
+
+# Downloads CAB $1 from the source in $3 (node, else the FOG server) and checks
+# that it hashes to $2, the SHA-256 from the verified metadata. This is the one
+# place a CAB is checked against it, whatever its source. Returns 1 with
+# fwCabWhy set; a CAB that does not match is removed.
+fwCabGet() {
+    local cab="$1" sha="$2" src="${3:-}" cabsha
+    fwCabWhy=""
+    if ! fwCacheGet "$cab" "&sha256=$sha" "$src"; then
+        fwCabWhy=$fwGetWhy
+        return 1
+    fi
+    cabsha=$(sha256sum "$lvfs/$cab" | cut -d' ' -f1)
+    if [[ ${cabsha,,} != "${sha,,}" ]]; then
+        rm -f "$lvfs/$cab"
+        fwCabWhy="$cab does not match the SHA-256 in the signed metadata"
+        return 1
+    fi
     return 0
 }
 
