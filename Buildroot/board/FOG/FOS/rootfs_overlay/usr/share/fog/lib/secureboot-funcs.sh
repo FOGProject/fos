@@ -716,7 +716,13 @@ sbEnroll() {
     echo "     $sbFingerprint"
     echo
 
-    if sbCertTrusted "$cert"; then
+    # Not in Setup Mode. There the firmware enforces nothing, so a certificate
+    # already in db or MokList proves nothing, and stopping here would leave the
+    # machine without a PK and still in Setup Mode while the server records it
+    # as trusted. An example is a firmware "Reset to Setup Mode" that clears
+    # only the PK on a machine enrolled before (fogproject#1267). Setup Mode
+    # always takes the automatic path below, which writes the PK.
+    if [[ $state != setup ]] && sbCertTrusted "$cert"; then
         echo " * This certificate is already trusted by this machine. Nothing to do."
         echo
         # Reported even though nothing was enrolled here. "This machine already

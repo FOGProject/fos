@@ -915,6 +915,17 @@ new_case; make_firmware 0 0; FAKE_KEY_IN_DB=1
 check "52. already trusted -> outcome trusted" "$(outcome handleError)" "rc=0 outcome=trusted"
 check "52b. ... and no request was staged" "$(grep -c -- '--import' "$SANDBOX/calls")" "0"
 
+# 52c. Setup Mode with the certificate already in db or MokList: still enrolled.
+# In Setup Mode nothing is enforced, so "already trusted" must not stop the task
+# before it writes the PK. Before the fix it reported trusted and left the
+# machine in Setup Mode (fogproject#1267).
+for fake in FAKE_KEY_IN_DB FAKE_KEY_ENROLLED; do
+    new_case; make_firmware 1 0; export "$fake=1"
+    check "52c. Setup Mode, $fake -> outcome db" "$(outcome handleError)" "rc=0 outcome=db"
+    check "52c. ... and the PK was written ($fake)" \
+        "$([[ -s $SANDBOX/handed-PK ]] && echo yes)" "yes"
+done
+
 # 53. User Mode, Secure Boot off: a request is staged, and it says mok.
 new_case; make_firmware 0 0
 check "53. staged request -> outcome mok, never db" "$(outcome handleError)" "rc=0 outcome=mok"
