@@ -1,11 +1,20 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
 . /bin/fog.checkin
-. /bin/fog.mount
-. /bin/fog.checkmount
-. /bin/fog.checkmountdrivesize
+# Decided before the mount (fogproject#3028): when the server offered an upload
+# token, the capture goes to the storage node over HTTPS. Then there is no NFS
+# mount and no NFS free-space check, and the image path is a local staging folder.
+# Not offered: the script runs as it always did.
+if readContentUpVars; then
+    imagePath="$contentUpDir"
+    echo " * Capturing over HTTPS to the storage node (no NFS mount)"
+else
+    . /bin/fog.mount
+    . /bin/fog.checkmount
+    . /bin/fog.checkmountdrivesize
+    imagePath="/images/$macWinSafe"
+fi
 . /bin/fog.checkimgvar
-imagePath="/images/$macWinSafe"
 parts=""
 part=""
 disks=""
@@ -236,7 +245,9 @@ beginUpload() {
             wait $formatPID 2>/dev/null
             formatexit=$?
             [[ $exitcode -eq 0 && ! $formatexit -eq 0 ]] && exitcode=$formatexit
-            [[ ! $exitcode -eq 0 ]] && handleError "Failed to complete capture (beginUpload dd)\n   Exit code: $exitcode\n   Server Disk Space Available: $(getServerDiskSpaceAvailable)"
+            # An HTTPS upload that failed leaves its own message (fogproject#3028).
+            [[ ! $exitcode -eq 0 ]] && contentUpReportError
+            [[ ! $exitcode -eq 0 ]] && handleError "Failed to complete capture (beginUpload dd)\n   Exit code: $exitcode$(captureSpaceLine)"
             rm /tmp/pigz1 >/dev/null 2>&1
             clearScreen
             ;;
@@ -252,4 +263,9 @@ fi
 echo " * Now FOG will attempt to capture the image using Partclone"
 debugPause
 beginUpload
+# Send the small files the capture staged locally (d1.mbr, d1.partitions, ...).
+if contentUpOn; then
+    echo " * Sending the image information files to the storage node"
+    contentPutStaged
+fi
 completeTasking

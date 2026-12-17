@@ -354,6 +354,15 @@ tests/checks/https-deploy.sh
                               # content values, manifest digest, staged files,
                               # one hostinfo.php call per boot. The script trees
                               # are in fos-scripts.sh, not here
+tests/checks/content-put.sh
+                              # The capture upload over HTTPS (fogproject#3028):
+                              # contentPut() pieces, offsets, commit size and
+                              # SHA-256, the failures that name the file and the
+                              # status, the bare first file name, the routing of
+                              # the fogcontentup* lines, readContentUpVars(), and
+                              # contentup=1 sent only by the one taskinfo call;
+                              # a failed asking call or unusable values stop
+                              # the task
 tests/checks/fos-scripts.sh
                               # The scripts FOS runs as root. With fosscripts=<group> both trees
                               # come from the FOG server through fog.curl
