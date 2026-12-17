@@ -1343,7 +1343,7 @@ contentCleanup() {
     rm -f /tmp/fogcontent.sum.*
     # The capture upload (fogproject#3028): its values file, its staging folder
     # and the header file that holds its token.
-    rm -rf /tmp/fogcontentup.vars "$contentUpDir"
+    rm -rf /tmp/fogcontentup.vars /tmp/fogcontentup.asked "$contentUpDir"
     contentUnsetVars
     contentUnsetUpVars
     if [[ $imagePath == /tmp/fogcontent.img || $imagePath == /tmp/fogcontent.img/* ]]; then
@@ -1430,6 +1430,10 @@ readContentUpVars() {
     local q="'"
     local url="" pin="" token=""
     local nurl=0 npin=0 ntoken=0 nempty=0 bad=0 present=0 offered=0
+    if [[ $boottype != usb && -e /tmp/fogcontentup.asked ]]; then
+        clearContentUpVars
+        handleError "Could not read the capture upload settings from the server. The server may hold an upload token for this task, so the capture does not fall back to NFS. Start the task again."
+    fi
     [[ $boottype != usb && -e $file ]] && present=1
     if ! contentShellSafe; then
         [[ $present -eq 1 ]] && handleError "The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
@@ -4399,7 +4403,7 @@ reportTokenField() {
 loadTaskInfo() {
     [[ $taskinfo == 1 && $boottype != usb && -n $web ]] || return 0
     local up=""
-    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars /tmp/fogcontentup.vars
+    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars /tmp/fogcontentup.vars /tmp/fogcontentup.asked
     # taskinfo=1 tells hostinfo.php that this boot came through the boot menu.
     # It then answers with the storage node that boot recorded, and does not
     # ask the plugins again. A same-boot registration does not send it.
@@ -4410,16 +4414,18 @@ loadTaskInfo() {
     # the only call that sends it: each send mints a new token and ends the one
     # in use, and when the server minted one, it moves the capture only from
     # the HTTPS staging folder. So this is the one call of the boot, with no
-    # repeat, and a failed one stops the task: the server may have minted a
-    # token, and an NFS capture would then never be moved into place.
+    # repeat. A call that failed after the post leaves /tmp/fogcontentup.asked,
+    # and fog.upload then stops the task: the server may have minted a token,
+    # and an NFS capture would never be moved into place. The stop is not
+    # here, because handleError() at this level ends S99fog before its reboot.
     contentUpWanted && up="&contentup=1"
     if fetchHostInfo strict "&taskinfo=1&content=1$up" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
         writeHostInfoOverride
+        rm -f /tmp/fogcontentup.asked
         echo " * Task settings read from the server"
     else
         # A reply that failed halfway never leaves an upload token behind.
         rm -f /tmp/fogcontentup.vars /tmp/hinfo.txt
-        [[ -n $up ]] && handleError "Could not read the capture upload settings from the server. The server may hold an upload token for this task, so the capture does not fall back to NFS. Start the task again."
         echo " * Could not read the task settings from the server; using the boot settings"
     fi
     rm -f /tmp/hinfo.txt
@@ -4617,6 +4623,10 @@ fetchHostInfo() {
     if [[ $2 == *"&contentup=1"* ]]; then
         up="up"
         rm -f /tmp/fogcontentup.vars
+        # Set before the post: from here on the server may mint a token.
+        # loadTaskInfo() removes it once the reply is read; fog.upload stops
+        # the task while it is left (readContentUpVars()).
+        : > /tmp/fogcontentup.asked
     fi
     (
         umask 077

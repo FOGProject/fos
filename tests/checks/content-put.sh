@@ -662,6 +662,10 @@ loadcase() { # loadcase <kernel line>   -> the fetchHostInfo arguments, one call
     case_run "$1" <<'EOF'
 fetchHostInfo() {
     echo "$*" >> "$SANDBOX/calls.log"
+    # As the real one: a key failure returns before the post; the post of a
+    # contentup=1 call first leaves the marker.
+    [[ -n $FAIL_KEY ]] && return 1
+    [[ $2 == *contentup=1* ]] && : > "$SANDBOX/tmp/fogcontentup.asked"
     [[ -n $FAIL_UP && $2 == *contentup=1* ]] && return 1
     [[ -n $FAIL_ALL ]] && return 1
     cp "$SANDBOX/$REPLY_FILE" "$SANDBOX/tmp/hinfo.txt"
@@ -671,6 +675,8 @@ fetchHostInfo() {
 eval "$LOAD_PRE"
 loadTaskInfo
 echo "after_loadTaskInfo"
+readContentUpVars
+echo "after_readContentUpVars"
 EOF
     LC=""
     [[ -f $SANDBOX/calls.log ]] && LC=$(cat "$SANDBOX/calls.log")
@@ -682,6 +688,7 @@ has "$(cat "$SANDBOX/tmp/fogcontentup.vars" 2>/dev/null)" "fogcontentupurl" 'a g
 hasnt "$(cat "$SANDBOX/tmp/hinfo.continue" 2>/dev/null)" "fogcontent" 'a good asking keeps every fogcontent name out of hinfo.continue'
 has "$OUT" "after_loadTaskInfo" 'pinned and offered: the task goes on to upload'
 hasnt "$OUT" "HANDLEERROR" 'pinned and offered: no error'
+check "$([[ -e $SANDBOX/tmp/fogcontentup.asked ]] && echo yes || echo no)" no 'a read reply removes the marker'
 loadcase "${UPCMD/type=up/type=down}"
 check "$LC" 'strict &taskinfo=1&content=1' 'a deploy does not'
 loadcase "${UPCMD/type=up/}"
@@ -698,9 +705,17 @@ unset FAIL_UP
 check "$LC" 'strict &taskinfo=1&content=1&contentup=1' 'a failed asking is the one call of the boot: no repeat'
 # The server may have minted a token before the reply was lost: an NFS capture
 # would then never be moved into place, so the task stops.
-check "$RC" 99 'a failed asking stops the task'
+# loadTaskInfo() runs in S99fog, where handleError() would skip the reboot, so
+# it only returns; fog.upload's readContentUpVars() stops the task.
+has "$OUT" "after_loadTaskInfo" 'a failed asking returns from loadTaskInfo (no stop at S99fog level)'
+check "$RC" 99 'a failed asking stops the task in fog.upload'
 has "$OUT" "HANDLEERROR: Could not read the capture upload settings" 'the error says the upload settings were not read'
-hasnt "$OUT" "after_loadTaskInfo" 'a failed asking does not go on to capture over NFS'
+hasnt "$OUT" "after_readContentUpVars" 'a failed asking does not go on to capture over NFS'
+# A key failure returns before hostinfo.php is posted: nothing was minted, so
+# the capture uses NFS with the boot settings, as before.
+FAIL_KEY=1 loadcase "$UPCMD"
+has "$OUT" "after_readContentUpVars" 'a key failure before the post captures over NFS as before'
+hasnt "$OUT" "HANDLEERROR" 'a key failure before the post is no error'
 check "$([[ -e $SANDBOX/tmp/fogcontentup.vars ]] && echo yes || echo no)" no 'after a failed asking there is no upload file'
 # A failed call that did not ask keeps today's behavior: the boot settings stand.
 FAIL_ALL=1 loadcase "${UPCMD/type=up/type=down}"
@@ -723,6 +738,9 @@ strict &content=1' 'contentRefetch() and continueIntoTask() never send contentup
 # The code lines that name it: the one in loadTaskInfo and the check in fetchHostInfo.
 codelines=$(grep -n 'contentup=1' "$REPO_LIB/funcs.sh" "$OVERLAY"/bin/* | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' | wc -l)
 check "$codelines" 2 'contentup=1 appears in two lines of code: loadTaskInfo() and the check in fetchHostInfo()'
+# The real fetchHostInfo() sets the marker after its key check and only in the
+# contentup=1 branch: a key failure must never stop a capture.
+check "$(awk '/^fetchHostInfo\(\) \{/ {f=1} f && /return 1/ && !k {k=NR} f && /fogcontentup.asked/ && !/^[[:space:]]*#/ {print (k && NR > k) ? "after" : "before"; exit}' "$REPO_LIB/funcs.sh")" after 'fetchHostInfo() sets the marker after the key check'
 # loadTaskInfo makes exactly one fetchHostInfo call: no loop around it.
 check "$(awk '/^loadTaskInfo\(\) \{/ {f=1} f && /fetchHostInfo/ && !/^[[:space:]]*#/ {n++} f && /^}/ {print n; exit}' "$REPO_LIB/funcs.sh")" 1 'loadTaskInfo() calls fetchHostInfo in one place'
 
