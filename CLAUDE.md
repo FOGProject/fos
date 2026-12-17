@@ -224,6 +224,7 @@ tests/checks/perftest.sh                 # Performance Test task: rates, sampled
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
 tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download, kernel-line fogcontent* names unset (13), staged 401 re-fetch (14), 503 fail-closed (15), one hostinfo.php call per boot (16) (fos#126; ADR-0020, ADR-0023)
+tests/checks/content-put.sh               # capture upload over HTTPS: contentPut() pieces, offsets, commit size and SHA-256, failures name the file and status (one handleError from the capture path), bare first file name, fogcontentup* lines only in /tmp/fogcontentup.vars (never hinfo.txt), readContentUpVars(), contentup=1 only on the one loadTaskInfo() call, a failed asking call or unusable values stop the task, the 0600 header file (fogproject#3028; ADR-0023)
 tests/checks/fos-scripts.sh              # the scripts FOS runs as root come from the FOG server: fosscripts= post-init mounts nothing and a share copy never runs, an empty list runs nothing, every failure reaches handleError, fosscripts is a plain 1-10 digit global, an http web= fetches from the server too with the same checks, no fosscripts reads the share, post-download is fetched before any disk write on NFS and multicast deploys, a USB boot takes fosscripts from the hostinfo reply, fog.curl --strict refuses without a pin and never uses -k (ADR-0023)
 tests/checks/fos-secrets.sh              # the secrets of the post-init and post-download scripts (fogproject#2607): fetched once by POST body, set as plain FOGSECRET_<NAME> variables around each source and unset after it, never exported; the 0600 file goes at handleError and task end; a refusal or 404 sets nothing; an http:// web= sends no request
 tests/checks/kernel-line.sh              # the kernel-line loop in funcs.sh and S40network: a failing word (a=x;b=1, i915.modeset=0) never ends a set -e shell, and the next word still sets (fos#254)
@@ -552,9 +553,19 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `handleError()` removes it too. `contentCleanup()` must not remove it.
   It runs on every NFS deploy, before the inventory and disk health posts.
   The post-init scripts can read the token. They run before every report post.
-  They are admin code with the kernel line's trust. Guarded by
+  They are admin code with the kernel line's trust. The capture upload
+  (fogproject#3028) adds three more names: `fogcontentupurl`,
+  `fogcontentuppin` and `fogcontentuptoken`. They go to
+  `/tmp/fogcontentup.vars`, never to `hinfo.continue`, `hinfo.txt` or
+  `fogcontent.vars`. `moveReportToken up` takes them out of the reply. Only the
+  `loadTaskInfo()` call sends `contentup=1`, because each send mints a new
+  token. It is the one call of the boot: no repeat. A failed asking call, or
+  upload values that are present but not usable, stop the task: the server
+  may hold a token, and then it moves the capture only from the HTTPS staging
+  folder. Guarded by
   `tests/checks/register-continue.sh`, `tests/checks/https-deploy.sh` and
-  `tests/checks/report-token.sh`.
+  `tests/checks/report-token.sh`. The upload is guarded by
+  `tests/checks/content-put.sh`.
 - **0024 — Intel RST remapped NVMe.** On chipsets before 11th gen, BIOS "RAID
   On" hides each NVMe inside the SATA controller, and mainline cannot see it
   (fogproject#2269, Precision 3640). `linux.patch` carries the downstream

@@ -651,12 +651,33 @@ getServerDiskSpaceAvailable() {
     [[ $space == "0" ]] && local space="0M"
     echo $space
 }
+# The "Server Disk Space Available" line of a failed capture, with its leading
+# \n for handleError. It prints nothing for an HTTPS upload: no share is mounted.
+captureSpaceLine() {
+    contentUpOn && return 0
+    printf '\\n    Server Disk Space Available: %s' "$(getServerDiskSpaceAvailable)"
+}
 # Prepares location info for uploads
 #
 # $1 is the image path
 prepareUploadLocation() {
     local imagePath="$1"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    if contentUpOn; then
+        # The capture goes to the node over HTTPS (fogproject#3028). The image
+        # path is a local staging folder in /tmp, for the small files. reset
+        # empties the node's staging folder. No NFS fallback after it.
+        dots "Preparing backup location"
+        rm -rf "$imagePath"
+        mkdir -p "$imagePath" >/dev/null 2>&1
+        checkStatus $? "silent" "Failed to create the staging folder (${FUNCNAME[0]})\n   Args Passed: $*"
+        contentUpWriteHeader
+        contentUpSend POST "$cuUrl?op=reset" --data ''
+        contentUpCheck "the staging folder" $?
+        echo "Done"
+        debugPause
+        return 0
+    fi
     dots "Preparing backup location"
     if [[ ! -d $imagePath ]]; then
         mkdir -p $imagePath >/dev/null 2>&1
@@ -1320,7 +1341,11 @@ readContentVars() {
 contentCleanup() {
     rm -rf /tmp/fogcontent.vars /tmp/fogcontent.hdr /tmp/fogcontent.manifest /tmp/fogcontent.img
     rm -f /tmp/fogcontent.sum.*
+    # The capture upload (fogproject#3028): its values file, its staging folder
+    # and the header file that holds its token.
+    rm -rf /tmp/fogcontentup.vars /tmp/fogcontentup.asked "$contentUpDir"
     contentUnsetVars
+    contentUnsetUpVars
     if [[ $imagePath == /tmp/fogcontent.img || $imagePath == /tmp/fogcontent.img/* ]]; then
         imagePath="/images/$img"
     fi
@@ -1343,6 +1368,333 @@ contentUnsetVars() {
     ( \unset -n ctManifest ) 2>/dev/null && \unset -n ctManifest
     [[ -R ctManifest ]] || { ( \unset -v ctManifest ) 2>/dev/null && \unset -v ctManifest; }
     return 0
+}
+# ---- Capture upload over HTTPS (fogproject#3028, ADR 0046 amended) -------------
+#
+# When the hostinfo reply to the one contentup=1 request names an upload URL, a
+# pin and a token, a capture writes to the storage node over pinned HTTPS and
+# never mounts NFS. Any value empty means NFS, as before.
+#
+# The three values follow the pattern of the deploy values above, in their own
+# file. hostInfoStatements() puts them in /tmp/fogcontentup.vars, which no
+# script sources, and never in /tmp/hinfo.continue or /tmp/fogcontent.vars.
+# readContentUpVars() parses that file as text into cuUrl, cuPin and cuToken,
+# which are never exported.
+
+# The local staging folder of a capture upload: the small files wait here, and
+# the request header file (the token), the piece and the error file live here.
+# fog.upload and every function below read this one value.
+contentUpDir="/tmp/fogup"
+export -n contentUpDir
+
+# True when this boot may ask for an upload token: a capture, not a USB boot, an
+# https:// web= and a fogpin=. Only the loadTaskInfo() request asks. Every
+# hostinfo.php call that carries contentup=1 replaces the task's token and ends
+# the one in use, so no other call sends it.
+contentUpWanted() {
+    [[ $type == up && $boottype != usb && ${web,,} == https://* && -n $fogpin ]]
+}
+# Sets the three cu* variables empty and not exported (see clearContentVars()).
+clearContentUpVars() {
+    local n=""
+    for n in cuUrl cuPin cuToken; do
+        contentNamePlain "$n" allowx || continue
+        declare -g "$n=" 2>/dev/null
+        export -n "$n" 2>/dev/null
+    done
+}
+# True when the capture goes over HTTPS: the builtin guard holds, all three
+# values are set, and each name is a plain global.
+contentUpOn() {
+    local n=""
+    contentShellSafe || return 1
+    for n in cuUrl cuPin cuToken; do
+        contentNamePlain "$n" || return 1
+    done
+    [[ -n $cuUrl && -n $cuPin && -n $cuToken ]]
+}
+# Reads /tmp/fogcontentup.vars as text and sets cuUrl, cuPin and cuToken, with
+# the rules of readContentVars(). All three empty (the server offers nothing),
+# no file, or a USB boot is "not offered" and says nothing: the capture uses
+# NFS. Any one invalid, a stray or duplicate line, only some values set, or a
+# shell that cannot hold the values stops the task: the server may hold a
+# token, and then it moves the capture only from the HTTPS staging folder.
+readContentUpVars() {
+    local LC_ALL=C
+    local file="/tmp/fogcontentup.vars"
+    local reLine="^export (fogcontentup[a-z]+)='([^']*)'\$"
+    local reUrl='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/([A-Za-z0-9._~-]+/)*service/content\.php$'
+    local rePin='^[A-Za-z0-9+/]{43}=$'
+    local reHex='^[0-9a-f]{64}$'
+    local line="" name="" val="" n=""
+    local q="'"
+    local url="" pin="" token=""
+    local nurl=0 npin=0 ntoken=0 nempty=0 bad=0 present=0 offered=0
+    if [[ $boottype != usb && -e /tmp/fogcontentup.asked ]]; then
+        clearContentUpVars
+        handleError "Could not read the capture upload settings from the server. The server may hold an upload token for this task, so the capture does not fall back to NFS. Start the task again."
+    fi
+    [[ $boottype != usb && -e $file ]] && present=1
+    if ! contentShellSafe; then
+        [[ $present -eq 1 ]] && handleError "The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
+        return 1
+    fi
+    for n in cuUrl cuPin cuToken; do
+        if ! contentNamePlain "$n" allowx; then
+            clearContentUpVars
+            [[ $present -eq 1 ]] && handleError "The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
+            return 1
+        fi
+    done
+    [[ -L $file ]] && bad=1
+    if [[ $present -eq 1 && ! -L $file ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            # The name and the value come from parameter expansion, never from
+            # BASH_REMATCH, which a kernel argument can make readonly.
+            if [[ $line =~ $reLine ]]; then
+                name="${line#export }"
+                name="${name%%=*}"
+                val="${line#*=$q}"
+                val="${val%$q}"
+            else
+                bad=1
+                continue
+            fi
+            case $name in
+                fogcontentupurl)
+                    nurl=$((nurl + 1))
+                    if [[ -z $val ]]; then
+                        nempty=$((nempty + 1))
+                    elif [[ $val =~ $reUrl && $val != */./* && $val != */../* ]]; then
+                        url="$val"
+                    else
+                        bad=1
+                    fi
+                    ;;
+                fogcontentuppin)
+                    npin=$((npin + 1))
+                    if [[ -z $val ]]; then
+                        nempty=$((nempty + 1))
+                    elif [[ $val =~ $rePin ]]; then
+                        pin="$val"
+                    else
+                        bad=1
+                    fi
+                    ;;
+                fogcontentuptoken)
+                    ntoken=$((ntoken + 1))
+                    if [[ -z $val ]]; then
+                        nempty=$((nempty + 1))
+                    elif [[ $val =~ $reHex ]]; then
+                        token="$val"
+                    else
+                        bad=1
+                    fi
+                    ;;
+                *)
+                    bad=1
+                    ;;
+            esac
+        done < "$file"
+    fi
+    if [[ $present -eq 1 ]]; then
+        if [[ $bad -eq 0 && $nurl -eq 1 && $npin -eq 1 && $ntoken -eq 1 && $nempty -eq 0 ]]; then
+            offered=1
+        elif [[ $bad -ne 0 || $nurl -ne 1 || $npin -ne 1 || $ntoken -ne 1 || $nempty -ne 3 ]]; then
+            clearContentUpVars
+            handleError "The server's HTTPS upload values are not usable, and the server may hold an upload token. The capture stops."
+        fi
+    fi
+    [[ $offered -eq 1 ]] || { url="" pin="" token=""; }
+    # An assignment that fails must not leave the other values set.
+    if ! declare -g cuUrl="$url" 2>/dev/null ||
+        ! declare -g cuPin="$pin" 2>/dev/null ||
+        ! declare -g cuToken="$token" 2>/dev/null; then
+        clearContentUpVars
+        return 1
+    fi
+    # export -n, as in readContentVars(): no child process inherits these.
+    export -n cuUrl cuPin cuToken 2>/dev/null
+    contentUpOn
+}
+# Empties and unsets the three cu* variables. contentCleanup() runs it. The
+# unrolled form is the one of contentUnsetVars().
+contentUnsetUpVars() {
+    clearContentUpVars
+    ( \unset -n cuUrl ) 2>/dev/null && \unset -n cuUrl
+    [[ -R cuUrl ]] || { ( \unset -v cuUrl ) 2>/dev/null && \unset -v cuUrl; }
+    ( \unset -n cuPin ) 2>/dev/null && \unset -n cuPin
+    [[ -R cuPin ]] || { ( \unset -v cuPin ) 2>/dev/null && \unset -v cuPin; }
+    ( \unset -n cuToken ) 2>/dev/null && \unset -n cuToken
+    [[ -R cuToken ]] || { ( \unset -v cuToken ) 2>/dev/null && \unset -v cuToken; }
+    return 0
+}
+# The request header file. The token never goes on a command line: curl reads
+# the header from this file (-H @file), and nothing prints it.
+contentUpWriteHeader() {
+    rm -f "$contentUpDir/.hdr"
+    (
+        umask 077
+        printf 'Authorization: Bearer %s\n' "$cuToken" > "$contentUpDir/.hdr"
+    )
+}
+# One request to the storage node. Sets $contentUpCode to the HTTP code and
+# returns curl's exit status. No -f, so the code is visible.
+#
+# $1 is the method
+# $2 is the URL
+# $3... are more curl arguments
+contentUpSend() {
+    local method="$1"
+    local url="$2"
+    local rc=0
+    shift 2
+    contentUpCode=$(fog.curl --node-pin "$cuPin" -s -X "$method" -H @"$contentUpDir/.hdr" "$@" -o /dev/null -w '%{http_code}' "$url")
+    rc=$?
+    return $rc
+}
+# Fails the task unless the last contentUpSend answered 200. There is no NFS
+# fallback after this: reset already emptied the node's staging folder.
+#
+# $1 is the file name (or "the staging folder")
+# $2 is curl's exit status
+contentUpCheck() {
+    [[ $2 -eq 0 && $contentUpCode == 200 ]] && return 0
+    contentUpFail "Capture upload of $1 to storage node ${cuUrl#https://} failed: HTTP ${contentUpCode:-000} (curl exit $2)"
+}
+# Fails the upload with one message. In the background pipeline of
+# uploadFormatContent() (contentUpInPipe is 1) it must not call handleError: the
+# capture path calls it once when the pipeline ends. There it writes the message
+# to the error file in the staging folder and ends the pipeline step with 1.
+# Anywhere else it calls handleError.
+#
+# $1 is the message
+contentUpFail() {
+    if [[ $contentUpInPipe == 1 ]]; then
+        # The first error stays: a later one is only a result of it.
+        [[ -e $contentUpDir/.error ]] || printf '%s\n' "$1" > "$contentUpDir/.error"
+        exit 1
+    fi
+    handleError "$1"
+}
+# Calls handleError with the message the pipeline wrote, when it wrote one.
+# The capture paths run it first when a capture fails. Returns 1 when there is
+# no message (every NFS capture).
+contentUpReportError() {
+    local msg=""
+    [[ -s $contentUpDir/.error ]] || return 1
+    msg=$(cat "$contentUpDir/.error")
+    handleError "$msg"
+}
+# URL-encodes one value of the query string, as contentFileUrl() does.
+#
+# $1 is the value
+contentUpEncode() {
+    jq -rn --arg p "$1" '$p | @uri'
+}
+# Sends one stream on stdin to the node as <name>. It reads pieces of at most
+# 32 MiB into the staging folder (.piece) and sends each with PUT, with a
+# Content-Length and the byte count so far as offset=, and hashes the whole
+# stream through tee into sha256sum. Then it sends commit (POST) with the total
+# size and hash. A stream of no bytes is one PUT of zero bytes at offset 0, then
+# commit. A name the node would refuse (^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$) fails
+# before any request. Every failure goes through contentUpFail().
+#
+# Sets $contentPutEof to 1 when stdin ended, and 0 when it stopped at $2 bytes.
+#
+# $1 is the file name
+# $2 is the most bytes to send (0 or empty: no limit)
+# $3 is "skipempty" to send nothing at all for a stream of no bytes
+contentPut() {
+    local LC_ALL=C
+    local name="$1"
+    local limit="${2:-0}"
+    local skip="$3"
+    local piece="$contentUpDir/.piece"
+    local fifo="$contentUpDir/.sumfifo"
+    local sums="$contentUpDir/.sum"
+    local max=33554432
+    local want=0 got=0 size=0 puts=0 rc=0
+    local sumfd="" sumpid="" hash="" enc=""
+    local reName='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+    contentPutEof=0
+    contentUpOn || contentUpFail "The HTTPS upload is not on (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ $name =~ $reName ]] || contentUpFail "Capture upload of '$name' refused: the storage node does not accept that file name"
+    enc=$(contentUpEncode "$name")
+    rm -f "$fifo" "$sums"
+    mkfifo "$fifo" || contentUpFail "Could not create a pipe for the hash of $name (${FUNCNAME[0]})\n   Args Passed: $*"
+    sha256sum < "$fifo" > "$sums" &
+    sumpid=$!
+    exec {sumfd}> "$fifo"
+    while :; do
+        want=$max
+        if [[ $limit -gt 0 ]]; then
+            [[ $size -ge $limit ]] && break
+            [[ $((limit - size)) -lt $want ]] && want=$((limit - size))
+        fi
+        head -c "$want" | tee "$piece" >&$sumfd
+        got=$(wc -c < "$piece")
+        [[ $got -lt $want ]] && contentPutEof=1
+        # The end of the stream after at least one piece, or a skipped empty one.
+        [[ $got -eq 0 && ( $size -gt 0 || $skip == skipempty ) ]] && break
+        contentUpSend PUT "$cuUrl?op=put&path=$enc&offset=$size" --data-binary @"$piece"
+        rc=$?
+        contentUpCheck "$name" $rc
+        puts=$((puts + 1))
+        size=$((size + got))
+        [[ $contentPutEof -eq 1 ]] && break
+    done
+    exec {sumfd}>&-
+    wait "$sumpid"
+    if [[ $puts -gt 0 ]]; then
+        read -r hash _ < "$sums"
+        contentUpSend POST "$cuUrl?op=commit&path=$enc&size=$size&sha256=$hash" --data ''
+        rc=$?
+        contentUpCheck "$name" $rc
+    fi
+    rm -f "$piece" "$fifo" "$sums"
+    return 0
+}
+# Sends one capture stream on stdin as a series of files, the way split -b did
+# on NFS: <name>.000, <name>.001 and so on, or just the one <name>.000 with no
+# limit. With "bare" the first file is <name> itself, because savePartition()
+# and savePartclone() renamed <name>.000 to <name> on NFS and the node has no
+# rename. A trailing file of no bytes is never sent.
+#
+# $1 is the base name
+# $2 is "bare" or empty
+# $3 is the most bytes in one file (0 or empty: no limit)
+contentPutStream() {
+    local base="$1"
+    local bare="$2"
+    local limit="${3:-0}"
+    local n=0
+    local nm=""
+    while :; do
+        if [[ $n -eq 0 && $bare == bare ]]; then
+            nm="$base"
+        else
+            nm=$(printf '%s.%03d' "$base" "$n")
+        fi
+        if [[ $n -eq 0 ]]; then
+            contentPut "$nm" "$limit"
+        else
+            contentPut "$nm" "$limit" skipempty
+        fi
+        [[ $contentPutEof -eq 1 ]] && break
+        n=$((n + 1))
+    done
+}
+# Sends every small file the capture staged in the staging folder (d1.mbr,
+# d1.partitions, ...), each with contentPut, and removes it. It runs outside the
+# pipeline, so a failure calls handleError.
+contentPutStaged() {
+    local f=""
+    for f in "$contentUpDir"/*; do
+        [[ -f $f && ! -L $f ]] || continue
+        contentPut "${f##*/}" < "$f"
+        rm -f "$f"
+    done
 }
 # One line, then NFS for the whole deploy.
 #
@@ -3563,9 +3915,13 @@ findHDDInfo() {
 completeTasking() {
     case $type in
         up)
-            chmod -R 775 "$imagePath" >/dev/null 2>&1
+            # Not for the staging folder of an HTTPS upload: chmod -R would make
+            # the 0600 header file (the upload token) readable by everyone.
+            contentUpOn || chmod -R 775 "$imagePath" >/dev/null 2>&1
             killStatusReporter
             removeFosSecrets
+            # The capture upload token ends with the upload (fogproject#3028).
+            contentCleanup
             . /bin/fog.imgcomplete
             ;;
         down)
@@ -3869,6 +4225,14 @@ continueIntoTask() {
 # process. fogcontent.vars is sourced by nothing: readContentVars() parses it as
 # text. A line inside another statement's quoted value is part of that statement,
 # so it never reaches fogcontent.vars.
+#
+# The three fogcontentup* statements (the capture upload, fogproject#3028) never
+# reach this split. moveReportToken() takes them out of the reply, in
+# fetchHostInfo(), and writes them to /tmp/fogcontentup.vars only for the call
+# that carried contentup=1. The server sends the three names with every reply,
+# empty unless asked, and a call that does not ask leaves its token alone. So a
+# reply to any other call must not replace the file. This split drops any that
+# are left.
 writeHostInfoOverride() {
     splitHostInfoReply /tmp/hinfo.txt /tmp/hinfo.continue
 }
@@ -3877,7 +4241,7 @@ writeHostInfoOverride() {
 # /tmp/fogcontent.vars and never touches /tmp/hinfo.continue.
 #
 # $1 is the reply file
-# $2 is the file for every statement except the four fogcontent* ones
+# $2 is the file for every statement except the fogcontent* and fogcontentup* ones
 splitHostInfoReply() {
     rm -f /tmp/fogcontent.vars
     (
@@ -3896,11 +4260,17 @@ splitHostInfoReply() {
 # token: prints every statement as it came, writes the fogreporttoken
 # statement (prefix stripped) to $2, and drops an unfinished token statement.
 #
+# The three fogcontentup* statements (the capture upload, fogproject#3028) go to
+# $4, which is /dev/null unless a caller passes a file. They never go to stdout
+# (so never back into hinfo.txt or hinfo.txt.new) and never to $2. In token
+# mode, the call that asked for them passes /tmp/fogcontentup.vars.
+#
 # $1 is "split" or "token"
 # $2 is the file for the statements taken out
 # $3 is the reply file
+# $4 is the file for the three fogcontentup* statements (optional)
 hostInfoStatements() {
-    awk -v mode="$1" -v varsfile="$2" '
+    awk -v mode="$1" -v varsfile="$2" -v upfile="${4:-/dev/null}" '
         # True when v is one escapeshellarg() token: single-quoted segments joined
         # only by \047, and nothing else (no ; and no unquoted text).
         function oneToken(v,    i, j, n) {
@@ -3929,10 +4299,17 @@ hostInfoStatements() {
                 print substr(s, index(s, "&& ") + 3) > varsfile
                 return
             }
+            if (n1 == "fogcontentupurl" || n1 == "fogcontentuppin" || n1 == "fogcontentuptoken") {
+                print substr(s, index(s, "&& ") + 3) > upfile
+                return
+            }
             print substr(s, index(s, "&& ") + 3)
         }
         function isToken(s) {
             return s ~ /^\[\[ -z \$fogreporttoken \]\] && export fogreporttoken=/
+        }
+        function isUp(s) {
+            return s ~ /^\[\[ -z \$fogcontentup(url|pin|token) \]\] && export fogcontentup(url|pin|token)=/
         }
         BEGIN { q = "\047" }
         {
@@ -3954,11 +4331,13 @@ hostInfoStatements() {
                 emit(stmt)
             else if (isToken(stmt))
                 print substr(stmt, index(stmt, "&& ") + 3) > varsfile
+            else if (isUp(stmt))
+                print substr(stmt, index(stmt, "&& ") + 3) > upfile
             else
                 print stmt
             stmt = ""
         }
-        END { if (mode == "token" && stmt != "" && !isToken(stmt)) printf "%s", stmt }
+        END { if (mode == "token" && stmt != "" && !isToken(stmt) && !isUp(stmt)) printf "%s", stmt }
     ' "$3"
 }
 # Moves the fogreporttoken statement out of /tmp/hinfo.txt into
@@ -3970,13 +4349,23 @@ hostInfoStatements() {
 #
 # Fail closed: when the rewrite fails, the reply and the token file are both
 # removed, so the token cannot stay in hinfo.txt. The caller then has no reply.
+#
+# The three fogcontentup* statements (the capture upload token, fogproject#3028)
+# leave the reply the same way: with "up" they go to /tmp/fogcontentup.vars,
+# without it they are dropped. Either way they never reach hinfo.txt or
+# hinfo.txt.new.
+#
+# $1 is "up" when the call carried contentup=1 (optional)
 moveReportToken() {
+    local upfile="/dev/null"
     [[ -f /tmp/hinfo.txt ]] || return 0
-    if hostInfoStatements token /tmp/fogreport.vars /tmp/hinfo.txt > /tmp/hinfo.txt.new \
+    [[ $1 == up ]] && upfile="/tmp/fogcontentup.vars"
+    # The files hold tokens, so the subshell makes them 0600 whatever the caller's umask.
+    if (umask 077; hostInfoStatements token /tmp/fogreport.vars /tmp/hinfo.txt "$upfile" > /tmp/hinfo.txt.new) \
         && mv -f /tmp/hinfo.txt.new /tmp/hinfo.txt; then
         return 0
     fi
-    rm -f /tmp/hinfo.txt /tmp/hinfo.txt.new /tmp/fogreport.vars
+    rm -f /tmp/hinfo.txt /tmp/hinfo.txt.new /tmp/fogreport.vars /tmp/fogcontentup.vars
     return 1
 }
 # Prints "&fogreporttoken=<token>" for a report post, or nothing
@@ -4013,17 +4402,30 @@ reportTokenField() {
 # variable. A USB boot already reads hostinfo.php in bin/fog.
 loadTaskInfo() {
     [[ $taskinfo == 1 && $boottype != usb && -n $web ]] || return 0
-    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars
+    local up=""
+    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars /tmp/fogcontentup.vars /tmp/fogcontentup.asked
     # taskinfo=1 tells hostinfo.php that this boot came through the boot menu.
     # It then answers with the storage node that boot recorded, and does not
     # ask the plugins again. A same-boot registration does not send it.
     # content=1 asks for the HTTPS content values (ADR-0023 amendment). The
     # server sends them empty without it. This reply goes through
     # writeHostInfoOverride(), which keeps them out of hinfo.continue.
-    if fetchHostInfo strict "&taskinfo=1&content=1" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+    # contentup=1 asks for the capture upload token (fogproject#3028). This is
+    # the only call that sends it: each send mints a new token and ends the one
+    # in use, and when the server minted one, it moves the capture only from
+    # the HTTPS staging folder. So this is the one call of the boot, with no
+    # repeat. A call that failed after the post leaves /tmp/fogcontentup.asked,
+    # and fog.upload then stops the task: the server may have minted a token,
+    # and an NFS capture would never be moved into place. The stop is not
+    # here, because handleError() at this level ends S99fog before its reboot.
+    contentUpWanted && up="&contentup=1"
+    if fetchHostInfo strict "&taskinfo=1&content=1$up" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
         writeHostInfoOverride
+        rm -f /tmp/fogcontentup.asked
         echo " * Task settings read from the server"
     else
+        # A reply that failed halfway never leaves an upload token behind.
+        rm -f /tmp/fogcontentup.vars /tmp/hinfo.txt
         echo " * Could not read the task settings from the server; using the boot settings"
     fi
     rm -f /tmp/hinfo.txt
@@ -4215,11 +4617,22 @@ fetchHostInfo() {
     # report=1 asks for the report token (fogproject#2549). Every call sends
     # it: each hostinfo.php call replaces the task's token on the server.
     # moveReportToken() takes it out of the reply before any caller reads it.
+    # The call that asks for an upload token (contentup=1) has its token taken
+    # out of the reply by moveReportToken(), into /tmp/fogcontentup.vars.
+    local up=""
+    if [[ $2 == *"&contentup=1"* ]]; then
+        up="up"
+        rm -f /tmp/fogcontentup.vars
+        # Set before the post: from here on the server may mint a token.
+        # loadTaskInfo() removes it once the reply is read; fog.upload stops
+        # the task while it is left (readContentUpVars()).
+        : > /tmp/fogcontentup.asked
+    fi
     (
         umask 077
         fog.curl -Ls -o /tmp/hinfo.txt --data "sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1" "${web}service/hostinfo.php" -A ''
         rc=$?
-        moveReportToken
+        moveReportToken $up
         exit $rc
     )
     # With "strict", a transfer that curl reports as failed is a failure even
@@ -4424,12 +4837,19 @@ escapeItem() {
 #
 # $1 The fifo name (file in file out)
 # $2 The file to upload into on the server
+# $3 "bare" when the caller renames <file>.000 to <file> later. Only the
+#    HTTPS upload reads it: the node has no rename, so the first piece goes to
+#    the node as <file> (fogproject#3028).
 uploadFormat() {
     local fifo="$1"
     local file="$2"
     [[ -z $fifo ]] && handleError "Missing file in file out (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "Missing file name to store (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ ! -e $fifo ]] && mkfifo $fifo >/dev/null 2>&1
+    if contentUpOn; then
+        uploadFormatContent "$fifo" "${file##*/}" "$3"
+        return 0
+    fi
     local cores=$(nproc)
     cores=$((cores - 1))
     [[ $cores -lt 1 ]] && cores=1
@@ -4460,6 +4880,36 @@ uploadFormat() {
             pigz $PIGZ_COMP < $fifo > ${file}.000 &
         ;;
     esac
+    formatPID=$!
+}
+# uploadFormat() for the HTTPS upload (fogproject#3028). The compressor and the
+# split choice of each format are the same, but every output file goes to the
+# node through contentPutStream() and never to disk. The 200 MiB split (209715200
+# bytes, as split -b 200m) is a read loop in contentPut(), because each part is
+# uploaded as it is cut. This subshell runs in the background, so a failure
+# there writes the error file (contentUpFail()) and the capture path reports it
+# once. Sets $formatPID, as uploadFormat() does.
+#
+# $1 is the fifo
+# $2 is the file name, without a folder
+# $3 is "bare" or empty (see uploadFormat())
+uploadFormatContent() {
+    local fifo="$1"
+    local name="$2"
+    local bare="$3"
+    rm -f "$contentUpDir/.error"
+    (
+        set -o pipefail
+        contentUpInPipe=1
+        case $imgFormat in
+            6) fogzchunk --ultra $PIGZ_COMP < $fifo | contentPutStream "$name" "$bare" 209715200 ;;
+            5) fogzchunk --ultra $PIGZ_COMP < $fifo | contentPutStream "$name" "$bare" ;;
+            4) cat $fifo | contentPutStream "$name" "$bare" 209715200 ;;
+            3) cat $fifo | contentPutStream "$name" "$bare" ;;
+            2) pigz $PIGZ_COMP < $fifo | contentPutStream "$name" "$bare" 209715200 ;;
+            *) pigz $PIGZ_COMP < $fifo | contentPutStream "$name" "$bare" ;;
+        esac
+    ) &
     formatPID=$!
 }
 # Thank you, fractal13 Code Base
@@ -5386,7 +5836,7 @@ savePartition() {
             echo " * Using partclone.$fstype"
             debugPause
             imgpart="$imagePath/d${disk_number}p${part_number}.img"
-            uploadFormat "$fifoname" "$imgpart"
+            uploadFormat "$fifoname" "$imgpart" bare
             partclone.$fstype -n "Storage Location $storage, Image name $img" -cs $part -O $fifoname -Nf 1
             exitcode=$?
             wait $formatPID 2>/dev/null
@@ -5394,13 +5844,15 @@ savePartition() {
             [[ $exitcode -eq 0 && ! $formatexit -eq 0 ]] && exitcode=$formatexit
             case $exitcode in
                 0)
-                    mv ${imgpart}.000 $imgpart >/dev/null 2>&1
+                    # The HTTPS upload sent the first piece as $imgpart already.
+                    contentUpOn || mv ${imgpart}.000 $imgpart >/dev/null 2>&1
                     echo " * Image Captured"
                     debugPause
                     ;;
                 *)
-                    local spaceAvailable=$(getServerDiskSpaceAvailable)
-                    handleError "Failed to complete capture (${FUNCNAME[0]})\n    Args Passed: $*\n    CMD: partclone.$fstype -n \"Storage Location $storage, Image name $img\" -s -O $fifoname -Nf 1\n    Exit code: $exitcode\n    Server Disk Space Available: $spaceAvailable"
+                    # An HTTPS upload that failed leaves its own message (fogproject#3028).
+                    contentUpReportError
+                    handleError "Failed to complete capture (${FUNCNAME[0]})\n    Args Passed: $*\n    CMD: partclone.$fstype -n \"Storage Location $storage, Image name $img\" -s -O $fifoname -Nf 1\n    Exit code: $exitcode$(captureSpaceLine)"
                     ;;
             esac
             ;;
@@ -5408,7 +5860,7 @@ savePartition() {
             echo " * Using partclone.$fstype"
             debugPause
             imgpart="$imagePath/d${disk_number}p${part_number}.img"
-            uploadFormat "$fifoname" "$imgpart"
+            uploadFormat "$fifoname" "$imgpart" bare
             partclone.$fstype -n "Storage Location $storage, Image name $img" -cs $part -O $fifoname -Nf 1 -a0
             exitcode=$?
             wait $formatPID 2>/dev/null
@@ -5416,13 +5868,15 @@ savePartition() {
             [[ $exitcode -eq 0 && ! $formatexit -eq 0 ]] && exitcode=$formatexit
             case $exitcode in
                 0)
-                    mv ${imgpart}.000 $imgpart >/dev/null 2>&1
+                    # The HTTPS upload sent the first piece as $imgpart already.
+                    contentUpOn || mv ${imgpart}.000 $imgpart >/dev/null 2>&1
                     echo " * Image Captured"
                     debugPause
                     ;;
                 *)
-                    local spaceAvailable=$(getServerDiskSpaceAvailable)
-                    handleError "Failed to complete capture (${FUNCNAME[0]})\n    Args Passed: $*\n    CMD: partclone.$fstype -n \"Storage Location $storage, Image name $img\" -cs -O $fifoname -Nf 1 -a0\n    Exit code: $exitcode\n    Server Disk Space Available: $spaceAvailable"
+                    # An HTTPS upload that failed leaves its own message (fogproject#3028).
+                    contentUpReportError
+                    handleError "Failed to complete capture (${FUNCNAME[0]})\n    Args Passed: $*\n    CMD: partclone.$fstype -n \"Storage Location $storage, Image name $img\" -cs -O $fifoname -Nf 1 -a0\n    Exit code: $exitcode$(captureSpaceLine)"
                     ;;
             esac
             ;;
@@ -5741,7 +6195,7 @@ savePartclone() {
     [[ $pctype == imager ]] && checksum=""
     echo " * Using partclone.$pctype"
     debugPause
-    uploadFormat "$fifoname" "$imgfile"
+    uploadFormat "$fifoname" "$imgfile" bare
     partclone.$pctype -n "Storage Location $storage, Image name $img" -cs $src -O $fifoname -Nf 1 $checksum
     exitcode=$?
     wait $formatPID 2>/dev/null
@@ -5749,13 +6203,15 @@ savePartclone() {
     [[ $exitcode -eq 0 && ! $formatexit -eq 0 ]] && exitcode=$formatexit
     case $exitcode in
         0)
-            mv ${imgfile}.000 $imgfile >/dev/null 2>&1
+            # The HTTPS upload sent the first piece as $imgfile already.
+            contentUpOn || mv ${imgfile}.000 $imgfile >/dev/null 2>&1
             echo " * Image Captured"
             debugPause
             ;;
         *)
-            local spaceAvailable=$(getServerDiskSpaceAvailable)
-            handleError "Failed to complete capture (${FUNCNAME[0]})\n    Args Passed: $*\n    CMD: partclone.$pctype -n \"Storage Location $storage, Image name $img\" -cs $src -O $fifoname -Nf 1 $checksum\n    Exit code: $exitcode\n    Server Disk Space Available: $spaceAvailable"
+            # An HTTPS upload that failed leaves its own message (fogproject#3028).
+            contentUpReportError
+            handleError "Failed to complete capture (${FUNCNAME[0]})\n    Args Passed: $*\n    CMD: partclone.$pctype -n \"Storage Location $storage, Image name $img\" -cs $src -O $fifoname -Nf 1 $checksum\n    Exit code: $exitcode$(captureSpaceLine)"
             ;;
     esac
     rm -rf $fifoname >/dev/null 2>&1

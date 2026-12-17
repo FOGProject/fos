@@ -338,6 +338,17 @@ the pin is a public-key hash and the URL names a node.
 the node only when both values pass their checks. An older FOS ignores both
 names. A newer FOS on an older server gets neither and uses the FOG server.
 
+## Amendment: the capture upload (fogproject#3028)
+
+Three more statements, `fogcontentupurl`, `fogcontentuppin` and `fogcontentuptoken`, go to
+`/tmp/fogcontentup.vars`. They never reach `hinfo.continue`, `hinfo.txt` or
+`fogcontent.vars`. Only the `loadTaskInfo()` call sends `contentup=1`, because each send
+mints a new token. It is the one call of the boot, with no repeat. The server may
+hold a token after that call, and then it moves the capture only from the HTTPS
+staging folder. So a failed asking call stops the task, and so do upload values
+that are present but not usable. FOS captures over NFS only when the server sent
+all three values empty, or sent none.
+
 ## References
 
 - ADR-0011 (boot-time config channel), ADR-0020 (`fogpin=`), ADR-0003 (fail loud).
