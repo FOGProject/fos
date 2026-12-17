@@ -42,7 +42,10 @@ echo " * Certificate SHA-256:"
 echo "     $(sbCertFingerprint "$cert")"
 echo
 
-if sbCertTrusted "$cert"; then
+# Skipped in Setup Mode, as in sbEnroll(): there a certificate already in db
+# or MokList proves nothing, and the write is what leaves Setup Mode
+# (fogproject#1267).
+if [[ $state != setup ]] && sbCertTrusted "$cert"; then
     echo " * This certificate is already trusted by this machine. Nothing to do."
     echo
     . /bin/fog.nonimgcomplete
