@@ -716,7 +716,7 @@ sbEnroll() {
     echo "     $sbFingerprint"
     echo
 
-    # Not in Setup Mode. There the firmware enforces nothing, so a certificate
+    # Skipped in Setup Mode. There the firmware enforces nothing, so a certificate
     # already in db or MokList proves nothing, and stopping here would leave the
     # machine without a PK and still in Setup Mode while the server records it
     # as trusted. An example is a firmware "Reset to Setup Mode" that clears
