@@ -358,7 +358,7 @@ AUTO="$REPO_BIN/fog.auto.reg"
 err=""
 grep -Fxq '[[ $realdoimage == "$(echo -n 1 | base64)" ]] && continueIntoTask' "$MAN" \
     || err="fog.man.reg does not continue on exactly the deploy-now answer"
-sbline=$(grep -n '^sbEnrollAtRegistration$' "$MAN" | cut -d: -f1)
+sbline=$(grep -n '^sbEnrollAtRegistration ' "$MAN" | cut -d: -f1)
 ctline=$(grep -n 'continueIntoTask$' "$MAN" | cut -d: -f1)
 [[ -n $sbline && -n $ctline && $ctline -gt $sbline ]] \
     || err="$err; the continue is not after sbEnrollAtRegistration (sb=$sbline ct=$ctline)"
@@ -373,7 +373,7 @@ note "11b. fog.man.reg no longer promises a reboot" "$err"
 
 err=""
 grep -Fxq 'continueIntoTask' "$AUTO" || err="fog.auto.reg does not call continueIntoTask"
-sbline=$(grep -n '^sbEnrollAtRegistration$' "$AUTO" | cut -d: -f1)
+sbline=$(grep -n '^sbEnrollAtRegistration ' "$AUTO" | cut -d: -f1)
 ctline=$(grep -n '^continueIntoTask$' "$AUTO" | cut -d: -f1)
 [[ -n $sbline && -n $ctline && $ctline -gt $sbline ]] \
     || err="$err; the continue is not after sbEnrollAtRegistration (sb=$sbline ct=$ctline)"

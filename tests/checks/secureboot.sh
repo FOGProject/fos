@@ -772,13 +772,13 @@ check "39e. a PK that is not FOG's after the write -> rc 2" \
 new_case; make_firmware 1 0; FAKE_PK_FOREIGN=1
 GOT="$(lib 'sbEnroll handleError')"
 check "39f. ... and the task reports it as unconfirmed" \
-    "$(grep -c '^HANDLEERROR: Automatic Secure Boot enrollment could not be confirmed' <<<"$GOT")" "1"
+    "$(grep -c '^HANDLEERROR: Automatic Secure Boot enrollment failed: Platform Key does not match' <<<"$GOT")" "1"
 check "39f2. ... without claiming Setup Mode" \
     "$(grep -c 'still in Setup Mode' <<<"$GOT")" "0"
 
 new_case; make_firmware 1 0; FAKE_PK_DECLINED=1
-check "39g. no PK stored -> the task says it is still in Setup Mode" \
-    "$(lib 'sbEnroll handleError' | grep -c 'still in Setup Mode')" "1"
+check "39g. no PK stored -> the task reports missing readback" \
+    "$(lib 'sbEnroll handleError' | grep -c 'Platform Key is absent or unreadable')" "1"
 
 # 40. Happy path: all three written, firmware left Setup Mode.
 new_case; make_firmware 1 0
@@ -1059,6 +1059,107 @@ check "63. random password: the banner waits for Enter" \
 new_case; make_firmware 0 0
 check "63b. \$sbmokpw set: no wait" \
     "$(lib 'sbmokpw=fleetpw; sbEnroll handleError' | grep -c 'Press Enter to reboot')" "0"
+
+# Use the same served fixture bytes to construct a registration response.
+new_case
+make_firmware 1 0
+hashes=$(lib '
+    sbFetchCert "$SANDBOX/cert"
+    sha256sum "$SANDBOX/cert" | cut -d" " -f1
+    for v in db KEK PK; do
+        sbFetchAuthVar "$v" "$SANDBOX/$v.fixture"
+        sha256sum "$SANDBOX/$v.fixture" | cut -d" " -f1
+    done' | paste -sd' ' -)
+export hashes
+
+registration() {
+    lib "
+        sbenroll='$1'; serverStatus='${2-200}'
+        serverBody=\"${3-#!register-ok-v1 42 setup $hashes}\"
+        sbRegistrationReply
+        serverBody='inventory response'
+        callServer() {
+            echo \"registration report \$2\" >> \"\$SANDBOX/calls\"
+            serverBody='##ok'
+            return '${4-0}'
+        }
+        sbEnrollAtRegistration mac=00:11:22:33:44:55
+        echo \"outcome=\$sbOutcome wrote=\$sbEnrollWrote\"
+    "
+}
+
+for trust in none FAKE_KEY_IN_DB FAKE_KEY_ENROLLED; do
+    new_case; make_firmware 1 0; FAKE_PK_KEEPS_SETUP=1
+    [[ $trust == none ]] || export "$trust=1"
+    got=$(registration "")
+    check "registration Setup Mode with trust=$trust writes db/KEK/PK and reports once" \
+        "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c '^mokutil ' "$SANDBOX/calls")|$(grep -c '^registration report .*result=db' "$SANDBOX/calls")|${got##*$'\n'}" \
+        '3|0|1|outcome=db wrote=1'
+done
+for reply in 'Done, without imaging!' 'Conflicting hardware' '#!register-ok-v1 42' '#!register-ok-v1 42 unknown'; do
+    new_case; make_firmware 1 0
+    registration "" 200 "$reply" >/dev/null
+    check "no enrollment without a recognized opt-in ($reply)" "$(wc -l < "$SANDBOX/calls")" "0"
+done
+for scenario in user-enabled user-disabled bios unreadable ia32; do
+    new_case
+    case $scenario in
+        user-enabled) make_firmware 0 1 ;;
+        user-disabled) make_firmware 0 0 ;;
+        bios) make_firmware noefi ;;
+        unreadable) make_firmware 1 0; rm -f "$EFIVARS/SetupMode-$GLOBAL_GUID" ;;
+        ia32) make_firmware 1 0 32 ;;
+    esac
+    registration "" >/dev/null
+    check "$scenario skips writes and MOK" "$(grep -Ec '^(dd |mokutil |registration report)' "$SANDBOX/calls")" "0"
+done
+new_case; make_firmware 0 0
+got=$(registration true)
+check "legacy wins and stages MOK only once" \
+    "$(grep -c 'mokutil --import' "$SANDBOX/calls")|$(grep -c '^registration report ' "$SANDBOX/calls")|${got##*$'\n'}" \
+    '1|0|outcome=mok wrote=1'
+
+for failure in FAKE_AUTH_FAIL=PK FAKE_DD_FAIL=KEK FAKE_PK_DECLINED=1 FAKE_PK_FOREIGN=1; do
+    new_case; make_firmware 1 0; export "$failure"
+    wrote=1
+    [[ $failure != FAKE_AUTH_FAIL=* ]] || wrote=0
+    got=$(registration "")
+    check "$failure warns, reports no enrollment and tracks a possible write" \
+        "$(grep -c '^HANDLEWARNING:' <<< "$got")|$(grep -c '^registration report ' "$SANDBOX/calls")|${got##*$'\n'}" \
+        "1|0|outcome= wrote=$wrote"
+done
+
+new_case; make_firmware 1 0
+got=$(registration "" 200 "#!register-ok-v1 42 setup $hashes" 1)
+check "a lost report response does not trigger a second firmware write" \
+    "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'did not confirm the report' <<< "$got")|${got##*$'\n'}" \
+    '3|1|outcome=db wrote=1'
+
+new_case; make_firmware 1 0
+badHashes="${hashes% *} $(printf '%064d' 0)"
+got=$(registration "" 200 "#!register-ok-v1 42 setup $badHashes")
+check "changed AuthVar after registration fails before any write" \
+    "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'PK.auth does not match' <<< "$got")" '0|1'
+
+new_case; make_firmware 1 0
+got=$(lib '
+    eval "$(declare -f sbState | sed "1s/sbState/sbStateFromFixture/")"
+    sbState() {
+        local n
+        n=$(cat "$SANDBOX/state-reads" 2>/dev/null || echo 0)
+        echo "$((n + 1))" > "$SANDBOX/state-reads"
+        if [[ $n -ge 2 ]]; then
+            echo disabled
+        else
+            sbStateFromFixture "$@"
+        fi
+    }
+    serverStatus=200
+    serverBody="#!register-ok-v1 42 setup $hashes"
+    sbRegistrationReply
+    sbEnrollAtRegistration mac=00:11:22:33:44:55')
+check "losing Setup Mode after the downloads cannot write or stage MOK" \
+    "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c 'no longer reports Setup Mode' <<< "$got")" '0|1'
 
 echo "----"
 echo "$PASS passed, $FAIL failed"
