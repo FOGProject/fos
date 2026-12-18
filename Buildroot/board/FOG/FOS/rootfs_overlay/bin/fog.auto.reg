@@ -87,8 +87,9 @@ fi
 # regprofile comes from the kernel command line (funcs.sh exports name=value
 # tokens). Empty means the server's global quick registration settings.
 registrationIdentity="sysserial=${sysserial}&sysuuid=${sysuuid}&mbserial=${mbserial}&caseasset=${caseasset}&memserials=${memserials}&mac=$mac"
+registrationSB=$(sbRegistrationRequest)
 while [[ -z $res ]]; do
-    callServer "${web}service/auto.register.php" "$registrationIdentity&regsb=1&productKey=${productKey}&regprofile=${regprofile}"
+    callServer "${web}service/auto.register.php" "$registrationIdentity$registrationSB&productKey=${productKey}&regprofile=${regprofile}"
     res="$serverBody"
     case $count in
         [0-8])

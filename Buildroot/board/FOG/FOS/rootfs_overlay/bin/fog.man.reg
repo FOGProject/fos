@@ -414,8 +414,9 @@ res=""
 # two seconds when the server was unreachable, so the operator watched a blank
 # console with no idea anything was wrong.
 registrationIdentity="sysuuid=${sysuuid}&sysserial=${sysserial}&mbserial=${mbserial}&caseasset=${caseasset}&memserials=${memserials}&mac=$mac"
+registrationSB=$(sbRegistrationRequest)
 while [[ -z $res ]]; do
-    callServer "${web}service/auto.register.php" "$registrationIdentity&regsb=1&advanced=$(echo -n 1 | base64)&host=$host&imageid=$imageid&primaryuser=$primaryuser&other1=$other1&other2=$other2&doimage=$realdoimage&doad=$blDoAD&location=$location64&ou=$ou64&username=$user64&password=$pass64&groupid=$group64&snapinid=$snapin64&productKey=$productKey"
+    callServer "${web}service/auto.register.php" "$registrationIdentity$registrationSB&advanced=$(echo -n 1 | base64)&host=$host&imageid=$imageid&primaryuser=$primaryuser&other1=$other1&other2=$other2&doimage=$realdoimage&doad=$blDoAD&location=$location64&ou=$ou64&username=$user64&password=$pass64&groupid=$group64&snapinid=$snapin64&productKey=$productKey"
     res="$serverBody"
     sbRegistrationReply
     echo "${serverReason:-$sbRegistrationMessage}"

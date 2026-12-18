@@ -1080,8 +1080,13 @@ registration() {
         serverBody='inventory response'
         callServer() {
             echo \"registration report \$2\" >> \"\$SANDBOX/calls\"
+            echo \"registration timeout \$3\" >> \"\$SANDBOX/calls\"
             serverBody='##ok'
-            return '${4-0}'
+            case '${4-0}' in
+                1) serverBody=''; return 1 ;;
+                once) [[ \$(grep -c '^registration report ' \"\$SANDBOX/calls\") -gt 1 ]] || { serverBody=''; return 1; } ;;
+            esac
+            return 0
         }
         sbEnrollAtRegistration mac=00:11:22:33:44:55
         echo \"outcome=\$sbOutcome wrote=\$sbEnrollWrote\"
@@ -1111,22 +1116,24 @@ for scenario in user-enabled user-disabled bios unreadable ia32; do
         ia32) make_firmware 1 0 32 ;;
     esac
     registration "" >/dev/null
-    check "$scenario skips writes and MOK" "$(grep -Ec '^(dd |mokutil |registration report)' "$SANDBOX/calls")" "0"
+    check "$scenario does not request a completion window" "$(lib 'sbRegistrationRequest')" '&regsb=0'
+    check "$scenario skips writes and MOK and closes a previously opened window" \
+        "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c 'result=none$' "$SANDBOX/calls")" '0|1'
 done
 new_case; make_firmware 0 0
 got=$(registration true)
 check "legacy wins and stages MOK only once" \
-    "$(grep -c 'mokutil --import' "$SANDBOX/calls")|$(grep -c '^registration report ' "$SANDBOX/calls")|${got##*$'\n'}" \
-    '1|0|outcome=mok wrote=1'
+    "$(grep -c 'mokutil --import' "$SANDBOX/calls")|$(grep -c 'result=none$' "$SANDBOX/calls")|${got##*$'\n'}" \
+    '1|1|outcome=mok wrote=1'
 
 for failure in FAKE_AUTH_FAIL=PK FAKE_DD_FAIL=KEK FAKE_PK_DECLINED=1 FAKE_PK_FOREIGN=1; do
     new_case; make_firmware 1 0; export "$failure"
     wrote=1
     [[ $failure != FAKE_AUTH_FAIL=* ]] || wrote=0
     got=$(registration "")
-    check "$failure warns, reports no enrollment and tracks a possible write" \
-        "$(grep -c '^HANDLEWARNING:' <<< "$got")|$(grep -c '^registration report ' "$SANDBOX/calls")|${got##*$'\n'}" \
-        "1|0|outcome= wrote=$wrote"
+    check "$failure warns, closes the window and tracks a possible write" \
+        "$(grep -c '^HANDLEWARNING:' <<< "$got")|$(grep -c 'result=none$' "$SANDBOX/calls")|${got##*$'\n'}" \
+        "1|1|outcome= wrote=$wrote"
 done
 
 new_case; make_firmware 1 0
@@ -1135,11 +1142,35 @@ check "a lost report response does not trigger a second firmware write" \
     "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'did not confirm the report' <<< "$got")|${got##*$'\n'}" \
     '3|1|outcome=db wrote=1'
 
+new_case; make_firmware 0 0
+got=$(registration true 200 '#!register-ok-v1 42 setup-unavailable')
+check "combined User Mode retains legacy MOK and opens no window" \
+    "$(grep -c 'mokutil --import' "$SANDBOX/calls")|$(grep -c '^registration report ' "$SANDBOX/calls")" '1|0'
+
+new_case; make_firmware 1 0
+registration true 200 '#!register-refused-v1' >/dev/null
+check "explicit refusal does not fall back to legacy enrollment" "$(wc -l < "$SANDBOX/calls")" "0"
+
+new_case; make_firmware 1 0
+check "Setup Mode requests a completion window" "$(lib 'sbRegistrationRequest')" '&regsb=1'
+got=$(registration true 200 "#!register-ok-v1 42 setup $hashes" once)
+check "both options write once and retry only the same report after a lost response" \
+    "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'result=db' "$SANDBOX/calls")|$(grep '^registration report ' "$SANDBOX/calls" | sort -u | wc -l)|$(grep -c '^registration timeout 5$' "$SANDBOX/calls")|$(grep -c 'recorded by FOG' <<< "$got")" '3|2|1|2|1'
+
+new_case; make_firmware 1 0
+rm -f "$EFIVARS/SecureBoot-$GLOBAL_GUID"
+got=$(registration true 200 '#!register-ok-v1 42 setup-unavailable')
+check "server-side manifest failure cannot downgrade combined Route C to unverified writes" \
+    "$(grep -Ec '^(dd |mokutil |registration report)' "$SANDBOX/calls")|$(grep -c '^HANDLEWARNING:' <<< "$got")" '0|1'
+
 new_case; make_firmware 1 0
 badHashes="${hashes% *} $(printf '%064d' 0)"
-got=$(registration "" 200 "#!register-ok-v1 42 setup $badHashes")
-check "changed AuthVar after registration fails before any write" \
-    "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'PK.auth does not match' <<< "$got")" '0|1'
+for legacy in "" true; do
+    new_case; make_firmware 1 0
+    got=$(registration "$legacy" 200 "#!register-ok-v1 42 setup $badHashes")
+    check "changed AuthVar fails before writing with sbenroll='$legacy'" \
+        "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c 'PK.auth does not match' <<< "$got")|$(grep -c 'result=none$' "$SANDBOX/calls")" '0|1|1'
+done
 
 new_case; make_firmware 1 0
 got=$(lib '
@@ -1157,6 +1188,7 @@ got=$(lib '
     serverStatus=200
     serverBody="#!register-ok-v1 42 setup $hashes"
     sbRegistrationReply
+    callServer() { serverBody="##ok"; }
     sbEnrollAtRegistration mac=00:11:22:33:44:55')
 check "losing Setup Mode after the downloads cannot write or stage MOK" \
     "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c 'no longer reports Setup Mode' <<< "$got")" '0|1'

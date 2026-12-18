@@ -4083,9 +4083,12 @@ reportToServer() {
 #
 # $1 is the URL
 # $2 is the already-encoded post data, or empty for a GET
+# $3 optionally bounds the curl transfer in seconds
 callServer() {
     local url="$1"
     local data="${2-}"
+    local -a limits=()
+    [[ -z ${3-} ]] || limits=(--max-time "$3")
     local raw=""
     local rc=0
     [[ -z $url ]] && handleError "No url passed (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -4100,9 +4103,9 @@ callServer() {
     # status. %header{} prints nothing when the header is absent, so the line is
     # still there, empty, and the status stays the last field.
     if [[ -n $data ]]; then
-        raw=$(fog.curl -Ls -w $'\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     else
-        raw=$(fog.curl -Ls -w $'\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     if [[ $rc -eq 90 ]]; then

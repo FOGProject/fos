@@ -636,7 +636,7 @@ sbEnroll() {
     local fail="$1"
     local cert="/tmp/MOK.der"
     local state added ca password msrc msWrote hash
-    local setupOnly="${2-}"
+    local registrationMode="${2-}" checkRegistrationFiles=0
     [[ -z $fail ]] && handleError "No failure handler passed (${FUNCNAME[0]})\n   Args Passed: $*"
     sbOutcome=""
     sbFingerprint=""
@@ -646,7 +646,7 @@ sbEnroll() {
     sbEnrollWrote=0
 
     dots "Checking firmware state"
-    if [[ $setupOnly == setup ]]; then
+    if [[ $registrationMode == setup ]]; then
         state=$(sbState strict)
     else
         state=$(sbState)
@@ -654,9 +654,17 @@ sbEnroll() {
     echo "$state"
     debugPause
 
-    if [[ $setupOnly == setup && $state != setup ]]; then
+    if [[ $registrationMode == setup && $state != setup ]]; then
         echo " * Skipped: firmware does not report Setup Mode."
         return 0
+    fi
+
+    if [[ $state == setup && -n $registrationMode ]]; then
+        if [[ $registrationMode == setup-unavailable || ( $registrationMode == registration && $(sbState strict) != setup ) ]]; then
+            "$fail" "Registration could not verify the enrollment files or Setup Mode."
+            return 1
+        fi
+        checkRegistrationFiles=1
     fi
 
     case $state in
@@ -744,15 +752,9 @@ sbEnroll() {
     echo "Done"
     debugPause
 
-    # Shown and reported for the record, not as a security gate: FOS is already
-    # running a kernel this same server signed and served, so a server that
-    # could hand us the wrong certificate could equally have handed us the
-    # wrong kernel. The value of it is that it matches what the Secure Boot page
-    # displays and what sbReport stores against the host, so an enrollment can
-    # be audited after the fact -- "enrolled in March" says nothing about
-    # whether this machine trusts what the server is serving today, and a
-    # fingerprint does.
-    if [[ $setupOnly == setup ]]; then
+    # Only the Route C path using a registration manifest checks this digest.
+    # User Mode under the legacy argument keeps its existing behavior.
+    if [[ $checkRegistrationFiles -eq 1 ]]; then
         hash=$(sha256sum "$cert") || hash=""
         if [[ ${hash%% *} != "$3" ]]; then
             "$fail" "MOK.der does not match the registration response."
@@ -793,7 +795,7 @@ sbEnroll() {
         echo
         dots "Enrolling Secure Boot keys"
         local dbResult
-        if [[ $setupOnly == setup ]]; then
+        if [[ $checkRegistrationFiles -eq 1 ]]; then
             sbEnrollDb "$4" "$5" "$6"
             dbResult=$?
         else
@@ -803,7 +805,7 @@ sbEnroll() {
         # A failed write may have changed firmware. Fetch or validation
         # failures before the first write can keep the normal boot flow.
         sbEnrollWrote=$sbEnrollDbWriteStarted
-        if [[ $setupOnly != setup ]]; then
+        if [[ $checkRegistrationFiles -eq 0 ]]; then
             sbEnrollWrote=1
         fi
         if [[ $dbResult -ne 0 ]]; then
@@ -896,72 +898,106 @@ sbEnroll() {
     sbOutcome="mok"
     return 0
 }
+# Only clients ready to use Route C open a server-side completion window.
+sbRegistrationRequest() {
+    if [[ $(sbState strict) == setup && $(sbPlatformBits) != 32 ]]; then
+        echo '&regsb=1'
+    else
+        echo '&regsb=0'
+    fi
+}
+
 # Save the versioned success line before fog.inventory replaces serverBody.
 sbRegistrationReply() {
     sbRegistrationID=""
+    sbRegistrationMode=""
     sbRegistrationMessage="$serverBody"
     sbRegistrationHashes=()
-    local line ack="" id="" count=0
-    local pattern='^#!register-ok-v1 ([1-9][0-9]*)( setup ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}))?$'
+    local line ack="" id="" mode="" count=0
+    local pattern='^#!register-ok-v1 ([1-9][0-9]*)( (setup-unavailable|setup ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})))?$'
     [[ $serverStatus == 200 ]] || return 0
     while IFS= read -r line; do
+        if [[ $line == '#!register-refused-v1' ]]; then
+            sbRegistrationMode=refused
+            sbRegistrationHashes=()
+            sbRegistrationMessage="${serverBody%$'\n'$line}"
+            return 0
+        fi
         [[ $line == '#!register-ok-v1 '* ]] || continue
         if [[ ! $line =~ $pattern ]]; then
             sbRegistrationHashes=()
+            sbRegistrationMode=setup-unavailable
             return 0
         fi
         (( ++count ))
         ack="$line"
         id="${BASH_REMATCH[1]}"
-        if [[ -n ${BASH_REMATCH[2]} ]]; then
-            sbRegistrationHashes=("${BASH_REMATCH[@]:3}")
+        if [[ -n ${BASH_REMATCH[4]} ]]; then
+            mode=setup
+            sbRegistrationHashes=("${BASH_REMATCH[@]:4}")
+        elif [[ ${BASH_REMATCH[3]} == setup-unavailable ]]; then
+            mode=setup-unavailable
         fi
     done <<< "$serverBody"
     if [[ $count == 1 ]]; then
         sbRegistrationID="$id"
+        sbRegistrationMode="$mode"
         if [[ $serverBody == *$'\n'"$ack" ]]; then
             sbRegistrationMessage="${serverBody%$'\n'"$ack"}"
         fi
-    else
+    elif [[ $count -gt 1 ]]; then
         sbRegistrationHashes=()
+        sbRegistrationMode=setup-unavailable
     fi
 }
 
-# The explicit kernel argument retains its User Mode behavior and wins if
-# both modes are selected. Only a PK-confirmed db enrollment is reported.
-sbEnrollAtRegistration() {
-    local registrationIdentity="${1-}"
-    local state
+# Run enrollment at most once. The explicit kernel argument still permits
+# User Mode enrollment. In Setup Mode a web opt-in always uses its manifest.
+sbRunRegistrationEnrollment() {
+    [[ $sbRegistrationMode != refused ]] || return 0
     if [[ $sbenroll == true ]]; then
         echo " * Secure Boot enrollment requested (sbenroll=true)"
-        state=$(sbState)
-        if [[ $state == nonefi ]]; then
-            echo " * Skipped: this machine booted in BIOS/CSM mode."
+        if [[ $(sbState) == nonefi ]]; then
+            echo "   Skipped: this machine booted in BIOS/CSM mode."
             return 0
         fi
     else
-        [[ -n $sbRegistrationID && ${#sbRegistrationHashes[@]} == 4 ]] || return 0
-        [[ $(sbState strict) == setup ]] || return 0
+        [[ $sbRegistrationMode == setup && $(sbState strict) == setup ]] || return 0
     fi
     if [[ $(sbPlatformBits) == 32 ]]; then
         echo " * Skipped: 32-bit UEFI firmware cannot boot FOG under Secure Boot."
         return 0
     fi
-    if [[ $sbenroll == true ]]; then
-        sbEnroll handleWarning || return 1
-    else
-        sbEnroll handleWarning setup "${sbRegistrationHashes[@]}" || return 1
+    local enrollmentMode="$sbRegistrationMode"
+    if [[ $sbenroll == true && $enrollmentMode == setup ]]; then
+        enrollmentMode=registration
     fi
-    [[ $sbOutcome == db ]] || return 0
-    echo " * Secure Boot keys enrolled"
-    if [[ -n $registrationIdentity && -n $sbRegistrationID && ${#sbRegistrationHashes[@]} == 4 ]]; then
-        if callServer "${web}service/auto.register.php" \
-            "${registrationIdentity}&regcomplete=sb-v1&registeredid=$sbRegistrationID&result=db&cert=$sbFingerprint" \
-            && [[ $serverBody == '##ok' ]]; then
-            echo " * Secure Boot enrollment recorded by FOG."
-        else
-            echo " * Secure Boot keys were installed locally, but FOG did not confirm the report: ${serverReason:-unrecognized reply}."
-        fi
+    sbEnroll handleWarning "$enrollmentMode" "${sbRegistrationHashes[@]}"
+}
+
+sbEnrollAtRegistration() {
+    local registrationIdentity="${1-}"
+    local outcome=none report rc
+    sbOutcome=""
+    sbRunRegistrationEnrollment
+    rc=$?
+    if [[ $sbOutcome == db ]]; then
+        echo " * Secure Boot keys enrolled"
+        outcome=db
     fi
-    return 0
+    if [[ -z $registrationIdentity || $sbRegistrationMode != setup ]]; then
+        return "$rc"
+    fi
+
+    report="${registrationIdentity}&regcomplete=sb-v1&registeredid=$sbRegistrationID&result=$outcome"
+    [[ $outcome == db ]] && report+="&cert=$sbFingerprint"
+    # Retry only the POST after a failed request. The server may already have
+    # committed; completing twice is harmless and never repeats firmware I/O.
+    if { callServer "${web}service/auto.register.php" "$report" 5 ||
+        callServer "${web}service/auto.register.php" "$report" 5; } && [[ $serverBody == '##ok' ]]; then
+        [[ $outcome != db ]] || echo " * Secure Boot enrollment recorded by FOG."
+    elif [[ $outcome == db ]]; then
+        echo " * Secure Boot keys were installed locally, but FOG did not confirm the report: ${serverReason:-unrecognized reply}."
+    fi
+    return "$rc"
 }
