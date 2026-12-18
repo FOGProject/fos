@@ -6,7 +6,7 @@ dots "Mounting File System"
 if [[ ! -d /images ]]; then
     mkdir -p /images >/dev/null 2>&1
     if [[ ! $? -eq 0 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Failed to create location to mount nfs share ($0)\n   Args Passed: $*"
     fi
@@ -48,11 +48,11 @@ for try in 1 2; do
 done
 case $rc in
     0)
-        echo "Done"
+        dotsEnd "Done"
         debugPause
         ;;
     *)
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not mount images folder ($0)\n   Args Passed: $*\n    Reason: $(cat /tmp/mount-output | tr -d \\0)\n$(storageNetworkReport "${storage%%:*}")"
         ;;

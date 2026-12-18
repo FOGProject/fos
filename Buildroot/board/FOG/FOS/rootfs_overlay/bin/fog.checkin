@@ -71,7 +71,7 @@ checkin() {
             continue
         fi
         if [[ $res != "##@GO" ]]; then
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             echo -n " * ${serverReason:-$res} (In line for "
             sec2string "$waittime"
@@ -81,7 +81,7 @@ checkin() {
             dots "Attempting to check in"
         fi
     done
-    echo "Done"
+    dotsEnd "Done"
     debugPause
 }
 case $mc in

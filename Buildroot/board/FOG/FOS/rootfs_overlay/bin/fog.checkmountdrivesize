@@ -1,7 +1,7 @@
 #!/bin/bash
 dots "Checking Server Disk Space"
 getServerDiskSpaceUsage=$(df -h | grep "/images" | sed -n '/dev/{s/  */ /gp}')
-echo "Done"
+dotsEnd "Done"
 
 dots "Server Disk Size Total"
 serverDiskSizeTotal=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f2)

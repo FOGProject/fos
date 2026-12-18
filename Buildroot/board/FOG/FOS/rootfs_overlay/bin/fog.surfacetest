@@ -8,11 +8,11 @@ disk=""
 hd=""
 getAllHardDisks
 if [[ -z $disks ]]; then
-    echo "Failed"
+    dotsEnd "Failed"
     debugPause
     handleError "No hard disks found! ($0)\n   Args Passed: $*"
 fi
-echo "Done"
+dotsEnd "Done"
 debugPause
 dots "Attempting to checkin"
 res=""
@@ -23,14 +23,14 @@ while [[ $res != "##@GO" ]]; do
     callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
     fi
     let count+=1
     usleep 5000000
 done
-echo "Done"
+dotsEnd "Done"
 debugPause
 for disk in $disks; do
     dots " * Disk Surface test for $disk"

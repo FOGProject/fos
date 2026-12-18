@@ -11,11 +11,11 @@ getAllHardDisks logical
 dots "Creating File System Mount point"
 [[ ! -d /images ]] && mkdir -p /images >/dev/null 2>&1
 if [[ ! -d /images ]]; then
-    echo "Failed"
+    dotsEnd "Failed"
     debugPause
     handleError "Count not create image directory ($0)\n   Args Passed: $*"
 fi
-echo "Done"
+dotsEnd "Done"
 debugPause
 dots "Mounting File System"
 ensureStorageFamily
@@ -23,11 +23,11 @@ ensureStorageFamily
 mount -t nfs -o nolock $storage /images >/tmp/mount-output 2>&1
 case $? in
     0)
-        echo "Done"
+        dotsEnd "Done"
         debugPause
         ;;
     *)
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError " * Could not mount $storage ($0)\n    Args Passed: $*\n     Reason: $(cat /tmp/mount-output | tr -d \\0)"
         ;;

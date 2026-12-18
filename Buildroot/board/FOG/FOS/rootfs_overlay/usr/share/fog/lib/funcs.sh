@@ -199,11 +199,11 @@ verifyNetworkConnection() {
     dots "Verifying network interface configuration"
     local count=$(/sbin/ip addr | awk -F'[ /]+' '/global/{print $3}' | wc -l)
     if [[ -z $count || $count -lt 1 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "No network interfaces found (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
-    echo "Done"
+    dotsEnd "Done"
     debugPause
 }
 # Verifies that the OS is valid for resizing
@@ -335,6 +335,16 @@ dots() {
     local n=$((50-${#str}))
     [[ $n -lt 1 ]] && n=1
     printf " * %s%*.*s" "$str" 0 $n "$pad"
+    dotsOpen=1
+}
+# Ends the line that dots() left open, with the status word passed.
+# Use it in place of echo for every closer of a dots() line, so handleError
+# knows whether a line is still open and can close it with "Failed" first.
+#
+# $1 Status text (Done, Failed, Skipped, ...)
+dotsEnd() {
+    echo "$*"
+    dotsOpen=0
 }
 # Enables write caching on the disk passed
 # If the disk does not support write caching this does nothing
@@ -353,10 +363,10 @@ enableWriteCache()  {
     hdparm -W1 $disk >/dev/null 2>&1
     case $? in
         0)
-            echo "Enabled"
+            dotsEnd "Enabled"
             ;;
         *)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             handleWarning "Could not set caching status (${FUNCNAME[0]})"
             return
@@ -401,7 +411,7 @@ expandPartition() {
                 *)
                     e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
                     if [[ $? -gt 0 ]]; then
-                        echo "Failed"
+                        dotsEnd "Failed"
                         debugPause
                         handleError "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
                     fi
@@ -412,16 +422,16 @@ expandPartition() {
             e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
             case $? in
                 0)
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
                 *)
                     e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
                     if [[ $? -gt 0 ]]; then
-                        echo "Failed"
+                        dotsEnd "Failed"
                         debugPause
                         handleError "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
                     fi
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
             esac
             ;;
@@ -431,41 +441,41 @@ expandPartition() {
             if [[ ! -d /tmp/btrfs ]]; then
                 mkdir /tmp/btrfs >>/tmp/btrfslog.txt 2>&1
                 if [[ $? -gt 0 ]]; then
-                    echo "Failed"
+                    dotsEnd "Failed"
                     debugPause
                     handleError "Could not create /tmp/btrfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/btrfslog.txt)\n   Args Passed: $*"
                 fi
             fi
             mount -t btrfs $part /tmp/btrfs >>/tmp/btrfslog.txt 2>&1
             if [[ $? -gt 0 ]]; then
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 handleError "Could not mount $part to /tmp/btrfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/btrfslog.txt)\n   Args Passed: $*"
             fi
             btrfs filesystem resize max /tmp/btrfs >>/tmp/btrfslog.txt 2>&1
             if [[ $? -gt 0 ]]; then
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 handleError "Could not resize btrfs partition (${FUNCNAME[0]})\n   Info: $(cat /tmp/btrfslog.txt)\n   Args Passed: $*"
             fi
             umount /tmp/btrfs >>/tmp/btrfslog.txt 2>&1
             if [[ $? -gt 0 ]]; then
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 handleError "Could not unmount $part from /tmp/btrfs (${FUNCNAME[0]}\n   Info: $(cat /tmp/btrfslog.txt)\n   Args Passed: $*)"
             fi
-            echo "Done"
+            dotsEnd "Done"
             ;;
         f2fs)
             if [[ $type == "down" ]]; then
                 dots "Resizing $fstype volume ($part)"
                 resize.f2fs $part >>/tmp/resize.f2fs.txt 2>&1
                 if [[ $? -gt 0 ]]; then
-                    echo "Failed"
+                    dotsEnd "Failed"
                     debugPause
                     handleError "Could not expand f2fs partition (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize.f2fs.txt)\n  Args Passed: $*"
                 fi
-                echo "Done"
+                dotsEnd "Done"
             fi
             ;;
         xfs)
@@ -479,39 +489,39 @@ expandPartition() {
                 if [[ "$xfsPartitionNumberThatCanBeExpanded" == "$currentPartitionNumber"a ]]; then
                     parted -s -a opt $disk "resizepart $xfsPartitionNumberThatCanBeExpanded 100%" >>/tmp/xfslog.txt 2>&1
                     if [[ $? -gt 0 ]]; then
-                        echo "Failed"
+                        dotsEnd "Failed"
                         debugPause
                         handleError "Could not resize partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
                     fi
                     if [[ ! -d /tmp/xfs ]]; then
                         mkdir /tmp/xfs >>/tmp/xfslog.txt 2>&1
                         if [[ $? -gt 0 ]]; then
-                            echo "Failed"
+                            dotsEnd "Failed"
                             debugPause
                             handleError "Could not create /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
                         fi
                     fi
                     mount -t xfs $part /tmp/xfs >>/tmp/xfslog.txt 2>&1
                     if [[ $? -gt 0 ]]; then
-                        echo "Failed"
+                        dotsEnd "Failed"
                         debugPause
                         handleError "Could not mount $part to /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
                     fi
                     xfs_growfs $part >>/tmp/xfslog.txt 2>&1
                     if [[ $? -gt 0 ]]; then
-                        echo "Failed"
+                        dotsEnd "Failed"
                         debugPause
                         handleError "Could not grow XFS partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
                     fi
                     umount /tmp/xfs >>/tmp/xfslog.txt 2>&1
                     if [[ $? -gt 0 ]]; then
-                        echo Failed
+                        dotsEnd Failed
                         debugPause
                         handleError "Could not unmount $part from /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
                     fi
-                    echo "Done"
+                    dotsEnd "Done"
                 else
-                    echo "Failed, XFS partition cannot be expanded"
+                    dotsEnd "Failed, XFS partition cannot be expanded"
                 fi
             fi
             ;;
@@ -674,7 +684,7 @@ prepareUploadLocation() {
         contentUpWriteHeader
         contentUpSend POST "$cuUrl?op=reset" --data ''
         contentUpCheck "the staging folder" $?
-        echo "Done"
+        dotsEnd "Done"
         debugPause
         return 0
     fi
@@ -685,14 +695,14 @@ prepareUploadLocation() {
             0)
                 ;;
             *)
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 local spaceAvailable=$(getServerDiskSpaceAvailable)
                 handleError "Failed to create image capture path (${FUNCNAME[0]})\nServer Disk Space Available: $spaceAvailable\n   Args Passed: $*"
                 ;;
         esac
     fi
-    echo "Done"
+    dotsEnd "Done"
     debugPause
     dots "Setting permission on $imagePath"
     chmod -R 775 $imagePath >/dev/null 2>&1
@@ -860,7 +870,7 @@ shrinkPartition() {
                 echo " * ntfsresize ran out of room relocating data at ${grown_from}k, retrying at ${sizentfsresize}k"
                 debugPause
             done
-            echo "Done"
+            dotsEnd "Done"
             debugPause
             rm /tmp/tmpoutput.txt >/dev/null 2>&1
             case $test_string in
@@ -905,7 +915,7 @@ shrinkPartition() {
                     win7|winmodern)
                         [[ $part_number -eq $win7partcnt ]] && part_start=$(blkid -po udev $part 2>/dev/null | awk -F= '/PART_ENTRY_OFFSET=/{printf("%.0f\n",$2*'$part_block_size'/1000)}') || part_start=1048576
                         if [[ -z $part_start || $part_start -lt 1 ]]; then
-                            echo "Failed"
+                            dotsEnd "Failed"
                             debugPause
                             handleError "Unable to determine disk start location (${FUNCNAME[0]})\n   Args Passed: $*"
                         fi
@@ -913,7 +923,7 @@ shrinkPartition() {
                         resizePartition "$part" "$adjustedfdsize" "$imagePath"
                         ;;
                 esac
-                echo "Done"
+                dotsEnd "Done"
             fi
             resetFlag "$part"
             ;;
@@ -934,22 +944,22 @@ shrinkPartition() {
             debugPause
             dots "Shrinking $part partition"
             resizePartition "$part" "$sizeextresize" "$imagePath"
-            echo "Done"
+            dotsEnd "Done"
             debugPause
             dots "Checking $fstype volume ($part)"
             e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
             case $? in
                 0)
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
                 *)
                     e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
                     if [[ $? -gt 0 ]]; then
-                        echo "Failed"
+                        dotsEnd "Failed"
                         debugPause
                         handleError "Could not check expanded volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
                     fi
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
             esac
             ;;
@@ -960,14 +970,14 @@ shrinkPartition() {
             if [[ ! -d /tmp/btrfs ]]; then
                 mkdir /tmp/btrfs >>/tmp/btrfslog.txt 2>&1
                 if [[ $? -gt 0 ]]; then
-                    echo "Failed"
+                    dotsEnd "Failed"
                     debugPause
                     handleError "Could not create /tmp/btrfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/btrfslog.txt)\n   Args Passed: $*"
                 fi
             fi
             mount -t btrfs $part /tmp/btrfs >>/tmp/btrfslog.txt 2>&1
             if [[ $? -gt 0 ]]; then
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 handleError "Could not mount $part to /tmp/btrfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/btrfslog.txt)\n   Args Passed: $*"
             fi
@@ -981,11 +991,11 @@ shrinkPartition() {
             done
             umount /tmp/btrfs >>/tmp/btrfslog.txt 2>&1
             if [[ $? -gt 0 ]]; then
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 handleError "Could not unmount $part from /tmp/btrfs (${FUNCNAME[0]}\n   Info: $(cat /tmp/btrfslog.txt)\n   Args Passed: $*)"
             fi
-            echo "Done"
+            dotsEnd "Done"
             ;;
         f2fs)
             echo " * Cannot shrink F2FS partitions"
@@ -1016,10 +1026,10 @@ resetFlag() {
             ntfsfix -b -d $part >/dev/null 2>&1
             case $? in
                 0)
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
                 *)
-                    echo "Failed"
+                    dotsEnd "Failed"
                     ;;
             esac
             ;;
@@ -2099,14 +2109,14 @@ finishPostInitScripts() {
             top="${fosScriptsDir#/imagesinit/}"
             top="${top%%/*}"
             [[ $fosScriptsDir == /imagesinit/?* && -n $top ]] && rm -rf "/imagesinit/$top"
-            echo "Done"
+            dotsEnd "Done"
             ;;
         nfs)
             umount /imagesinit >/dev/null 2>&1
-            echo "Done"
+            dotsEnd "Done"
             ;;
         *)
-            echo "Skipped"
+            dotsEnd "Skipped"
             ;;
     esac
     debugPause
@@ -2394,7 +2404,7 @@ changeHostname() {
     if [[ ! -d /ntfs ]]; then
         mkdir -p /ntfs >/dev/null 2>&1
         if [[ ! $? -eq 0 ]]; then
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             handleError " * Could not create mount location (${FUNCNAME[0]})\n    Args Passed: $*"
         fi
@@ -2427,11 +2437,11 @@ changeHostname() {
         reged -e $regfile < /usr/share/fog/lib/EOFREG >/dev/null 2>&1
         case $? in
             [0-2])
-                echo "Done"
+                dotsEnd "Done"
                 debugPause
                 ;;
             *)
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 umount /ntfs >/dev/null 2>&1
                 echo " * Failed to change hostname"
@@ -2471,7 +2481,7 @@ fixWin7boot() {
         0)
             ;;
         *)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             umount /bcdstore >/dev/null 2>&1
             echo " * Could not create backup"
@@ -2481,12 +2491,12 @@ fixWin7boot() {
     cp /usr/share/fog/BCD /bcdstore/Boot/BCD >/dev/null 2>&1
     case $? in
         0)
-            echo "Done"
+            dotsEnd "Done"
             debugPause
             umount /bcdstore >/dev/null 2>&1
             ;;
         *)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             umount /bcdstore >/dev/null 2>&1
             echo " * Could not copy our bcd file"
@@ -2530,7 +2540,7 @@ clearMountedDevices() {
                     ntfs-3g -o remove_hiberfile,rw $part /ntfs >/tmp/ntfs-mount-output 2>&1
                     checkStatus $? "silent" " * Could not mount $part (${FUNCNAME[0]})\n    Args Passed: $*\n    Reason: $(cat /tmp/ntfs-mount-output | tr -d \\0)"
                     if [[ ! -f $REG_LOCAL_MACHINE_7 ]]; then
-                        echo "Reg file not found"
+                        dotsEnd "Reg file not found"
                         debugPause
                         umount /ntfs >/dev/null 2>&1
                         return
@@ -2538,12 +2548,12 @@ clearMountedDevices() {
                     reged -e $REG_LOCAL_MACHINE_7 </usr/share/fog/lib/EOFMOUNT >/dev/null 2>&1
                     case $? in
                         [0-2])
-                            echo "Done"
+                            dotsEnd "Done"
                             debugPause
                             umount /ntfs >/dev/null 2>&1
                             ;;
                         *)
-                            echo "Failed"
+                            dotsEnd "Failed"
                             debugPause
                             umount /ntfs >/dev/null 2>&1
                             echo " * Could not clear partition $part"
@@ -2581,11 +2591,11 @@ removePageFile() {
                         rm -rf /ntfs/pagefile.sys >/dev/null 2>&1
                         case $? in
                             0)
-                                echo "Done"
+                                dotsEnd "Done"
                                 debugPause
                                 ;;
                             *)
-                                echo "Failed"
+                                dotsEnd "Failed"
                                 debugPause
                                 echo " * Could not delete the page file"
                                 ;;
@@ -2596,11 +2606,11 @@ removePageFile() {
                         rm -rf /ntfs/hiberfil.sys >/dev/null 2>&1
                         case $? in
                             0)
-                                echo "Done"
+                                dotsEnd "Done"
                                 debugPause
                                 ;;
                             *)
-                                echo "Failed"
+                                dotsEnd "Failed"
                                 debugPause
                                 umount /ntfs >/dev/null 2>&1
                                 echo " * Could not delete the hibernate file"
@@ -2854,9 +2864,9 @@ assembleFirmwareRaid() {
     [[ -s $conf ]] || return 0
     dots "Assembling Intel RAID array"
     if mdadm --assemble --scan --no-degraded --config="$conf" >/dev/null 2>&1; then
-        echo "Done"
+        dotsEnd "Done"
     else
-        echo "Failed"
+        dotsEnd "Failed"
     fi
 }
 # Prints the member disks of an md array, one /dev name per line. A member can be
@@ -3443,12 +3453,12 @@ firmwareScanPost() {
     rm -f "$scanfile"
     dots "Collecting firmware inventory"
     if ! firmwareScan; then
-        echo "Skipped"
+        dotsEnd "Skipped"
         debugPause
         echo " * No firmware inventory: $fwScanWhy"
         return 1
     fi
-    echo "Done"
+    dotsEnd "Done"
     debugPause
     printf '%s' "$fwScan" > "$scanfile" && fwScanFile=$scanfile
     fw=$(printf '%s' "$fwScan" | jq -c 'del(.Devices[].Releases)')
@@ -3495,9 +3505,9 @@ firmwareSend() {
     # without service/firmware.php) and on a network error, and neither stops
     # the task.
     if callServer "${web}service/firmware.php" "@$fwpost" && [[ $serverBody == "##" ]]; then
-        echo "Done"
+        dotsEnd "Done"
     else
-        echo "Skipped"
+        dotsEnd "Skipped"
         echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
     fi
     debugPause
@@ -3776,11 +3786,11 @@ findHDDInfo() {
     dots "Looking for Hard Disk(s)"
     getHardDisk
     if [[ -z $hd || -z $disks ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not find hard disk ($0)\n   Args Passed: $*$(raidModeHint)"
     fi
-    echo "Done"
+    dotsEnd "Done"
     debugPause
     case $imgType in
         [Nn]|mps|dd)
@@ -3795,16 +3805,16 @@ findHDDInfo() {
                 up)
                     dots "Reading Partition Tables"
                     if [[ $imgType == "dd" ]]; then
-                        echo "Skipped"
+                        dotsEnd "Skipped"
                     else
                         runPartprobe "$hd"
                         getPartitions "$hd"
                         if [[ -z $parts ]]; then
-                            echo "Failed"
+                            dotsEnd "Failed"
                             debugPause
                             handleError "Could not find partitions ($0)\n    Args Passed: $*"
                         fi
-                        echo "Done"
+                        dotsEnd "Done"
                     fi
                     debugPause
                     ;;
@@ -3818,13 +3828,13 @@ findHDDInfo() {
                         dots "Reading Partition Tables on $disk"
                         getPartitions "$disk"
                         if [[ -z $parts ]]; then
-                            echo "Failed"
+                            dotsEnd "Failed"
                             debugPause
                             echo " * No partitions for disk $disk"
                             debugPause
                             continue
                         fi
-                        echo "Done"
+                        dotsEnd "Done"
                         debugPause
                     done
                     ;;
@@ -4656,6 +4666,8 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    # A dots() line is still open: close it so the banner starts on its own line.
+    [[ $dotsOpen -eq 1 ]] && dotsEnd "Failed"
     # fos#283: put back a hybrid MBR that a resizable capture made protective
     restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
@@ -4709,6 +4721,8 @@ handleError() {
 # $1 The string to inform the user what the problem is
 handleWarning() {
     local str="$1"
+    # A dots() line is still open: close it so the banner starts on its own line.
+    [[ $dotsOpen -eq 1 ]] && dotsEnd "Failed"
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                        A warning has been detected!                        #"
@@ -4947,10 +4961,10 @@ debugPause() {
 # Done/Failed idiom. Usage:
 #   checkStatus <status> <success-mode> <error-message> [extra handleError args...]
 # <success-mode> controls what is emitted when <status> is 0:
-#   done        -> echo "Done"
-#   done-pause  -> echo "Done"; debugPause
+#   done        -> dotsEnd "Done"
+#   done-pause  -> dotsEnd "Done"; debugPause
 #   silent      -> emit nothing
-# On any non-zero status: echo "Failed"; debugPause; handleError <message> <extra...>.
+# On any non-zero status: dotsEnd "Failed"; debugPause; handleError <message> <extra...>.
 # The caller expands ${FUNCNAME[0]} and $* into <error-message> itself, so the
 # function name and args shown match the original inline case block exactly.
 checkStatus() {
@@ -4960,10 +4974,10 @@ checkStatus() {
         0)
             case $mode in
                 done)
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
                 done-pause)
-                    echo "Done"
+                    dotsEnd "Done"
                     debugPause
                     ;;
                 silent)
@@ -4971,7 +4985,7 @@ checkStatus() {
             esac
             ;;
         *)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             handleError "$msg" "$@"
             ;;
@@ -5140,17 +5154,17 @@ savePartitionTablesAndBootLoaders() {
             dots "$strdots"
             saveGRUB "$disk" "$disk_number" "$imagePath"
             flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
-            echo "Done"
+            dotsEnd "Done"
             debugPause
             [[ $have_extended_partition -ge 1 ]] && saveAllEBRs "$disk" "$disk_number" "$imagePath"
-            echo "Done"
+            dotsEnd "Done"
             ;;
         1)
             dots "Saving Partition Tables (GPT)"
             saveGRUB "$disk" "$disk_number" "$imagePath" "true"
             sgdisk -b "$imagePath/d${disk_number}.mbr" $disk >/dev/null 2>&1
             if [[ ! $? -eq 0 ]]; then
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
             fi
@@ -5164,7 +5178,7 @@ savePartitionTablesAndBootLoaders() {
             [[ ! -f $hybridmbrfilename && $table_type == GPT-HYBRID ]] && saveHybridMBR "$disk" "$imagePath" "$disk_number"
             [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
             flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
-            echo "Done"
+            dotsEnd "Done"
             ;;
     esac
     runPartprobe "$disk"
@@ -5178,13 +5192,13 @@ clearPartitionTables() {
     sgdisk -Z $disk >/dev/null 2>&1
     case $? in
         0)
-            echo "Done"
+            dotsEnd "Done"
             ;;
         2)
-            echo "Done, but cleared corrupted partition."
+            dotsEnd "Done, but cleared corrupted partition."
             ;;
         *)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             handleError "Error trying to erase partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
@@ -5237,16 +5251,16 @@ nvmeReformatToSectorSize() {
     nvme format "$disk" --lbaf="$lbaf" --force >/dev/null 2>&1
     local fmtexit=$?
     if [[ $fmtexit -ne 0 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         return 1
     fi
     runPartprobe "$disk"
     local newsize=$(blockdev --getss "$disk" 2>/dev/null)
     if [[ $newsize -ne $wantsize ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         return 1
     fi
-    echo "Done"
+    dotsEnd "Done"
     return 0
 }
 # Reports (on stdout) the wipe-relevant class of the disk passed: "nvme" for an
@@ -5460,11 +5474,11 @@ nvmeSecureErase() {
     dots "Erasing $disk (nvme format --ses=$ses, $what)"
     local err=""
     if ! err=$(nvme format "$disk" --ses="$ses" --force 2>&1 >/dev/null); then
-        echo "Failed"
+        dotsEnd "Failed"
         echo " * nvme format failed: ${err:-no error reported}"
         return 1
     fi
-    echo "Done"
+    dotsEnd "Done"
     return 0
 }
 # Wipes the disk passed according to the wipe mode passed, choosing the primitive
@@ -5654,7 +5668,7 @@ restorePartitionTablesAndBootLoaders() {
         sgdisk -gl $tmpMBR $disk >/tmp/sgdisk-gl.err 2>&1
         sgdiskexit="$?"
         if [[ ! $sgdiskexit -eq 0 ]]; then
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             [[ -r /tmp/sgdisk-gl.err ]] && cat /tmp/sgdisk-gl.err
             echo "Find the detailed error message above this line. Use Shift-PageUp to scroll upwards."
@@ -5662,7 +5676,7 @@ restorePartitionTablesAndBootLoaders() {
         fi
         rm -f /tmp/sgdisk-gl.err
         global_gptcheck="yes"
-        echo "Done"
+        dotsEnd "Done"
     else
         case $osClass in
             linux)
@@ -5674,7 +5688,7 @@ restorePartitionTablesAndBootLoaders() {
         esac
         dots "$strdots"
         restoreGRUB "$disk" "$disk_number" "$imagePath"
-        echo "Done"
+        dotsEnd "Done"
         debugPause
         majorDebugShowCurrentPartitionTable "$disk" "$disk_number"
         majorDebugPause
@@ -5689,10 +5703,10 @@ restorePartitionTablesAndBootLoaders() {
             flock $disk sfdisk $disk < $sfdiskoriginalpartitionfilename >/dev/null 2>&1
             case $? in
                 0)
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
                 *)
-                    echo "Failed"
+                    dotsEnd "Failed"
                     ;;
             esac
         elif [[ -e $sfdisklegacyoriginalpartitionfilename ]]; then
@@ -5700,10 +5714,10 @@ restorePartitionTablesAndBootLoaders() {
             flock $disk sfdisk $disk < $sfdisklegacyoriginalpartitionfilename >/dev/null 2>&1
             case $? in
                 0)
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
                 *)
-                    echo "Failed"
+                    dotsEnd "Failed"
                     ;;
             esac
         else
@@ -5977,10 +5991,10 @@ killStatusReporter() {
     kill -9 $statusReporter >/dev/null 2>&1
     case $? in
         0)
-            echo "Done"
+            dotsEnd "Done"
             ;;
         *)
-            echo "Failed"
+            dotsEnd "Failed"
             ;;
     esac
     debugPause
@@ -6007,12 +6021,12 @@ prepareResizeDownloadPartitions() {
     majorDebugEcho "Filling disk = $do_fill"
     dots "Attempting to expand/fill partitions"
     if [[ $do_fill -eq 0 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Fatal Error: Could not resize partitions (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
     fillDiskWithPartitions "$disk" "$imagePath" "$disk_number"
-    echo "Done"
+    dotsEnd "Done"
     debugPause
     runPartprobe "$disk"
 }
@@ -6265,16 +6279,16 @@ shrinkLVMPartition() {
             e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
             case $? in
                 0)
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
                 *)
                     e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
                     if [[ $? -gt 0 ]]; then
-                        echo "Failed"
+                        dotsEnd "Failed"
                         debugPause
                         handleError "Could not check shrunken volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
                     fi
-                    echo "Done"
+                    dotsEnd "Done"
                     ;;
             esac
             debugPause
@@ -6330,7 +6344,7 @@ expandLVMPartition() {
             *)
                 e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
                 if [[ $? -gt 0 ]]; then
-                    echo "Failed"
+                    dotsEnd "Failed"
                     debugPause
                     handleError "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
                 fi
@@ -6341,16 +6355,16 @@ expandLVMPartition() {
         e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
         case $? in
             0)
-                echo "Done"
+                dotsEnd "Done"
                 ;;
             *)
                 e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
                 if [[ $? -gt 0 ]]; then
-                    echo "Failed"
+                    dotsEnd "Failed"
                     debugPause
                     handleError "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
                 fi
-                echo "Done"
+                dotsEnd "Done"
                 ;;
         esac
         debugPause

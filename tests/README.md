@@ -84,6 +84,25 @@ tests/checks/resize-engine.sh # the capture-time shrink (processSfdisk +
                               # so a partition is never smaller than the
                               # filesystem already shrunk into it, and a valid 4Kn
                               # shrink reaches the sfdisk write (ADR-0016)
+tests/checks/sfdisk-quoted-commas.sh
+                              # a GPT sfdisk -d line with a comma inside a
+                              # quoted value (ChromeOS attrs="GUID:49,56", a
+                              # name with a comma): resize and filldisk keep it
+                              # intact, the table is accepted by sfdisk
+                              # --no-act, and the corrupted-name case still
+                              # yields its attrs. A failed table write grows
+                              # the shrunk filesystem back before the error
+                              # (applySfdiskPartitions third argument)
+tests/checks/dots-line-closed-on-error.sh
+                              # a dots() line still open when handleError or
+                              # handleWarning prints its banner: the line is
+                              # closed with Failed and the banner starts on
+                              # the next line; a line a caller already closed
+                              # with dotsEnd gets no second Failed
+tests/checks/dots-closers.sh  # lint: every closer of a dots() line is
+                              # dotsEnd "<status>", never a bare echo of Done,
+                              # Failed, Skipped or Refused, so dotsOpen never
+                              # goes stale
 tests/checks/move-partition.sh
                               # movePartition(), which closes the gap a capture-
                               # time shrink leaves on a GPT disk: each partition

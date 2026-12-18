@@ -95,7 +95,7 @@ while [[ -z $res ]]; do
             usleep 5000000
             ;;
         9)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             # Was "Cannot register host." and nothing else, for every cause:
             # server down, server refusing, server answering with nothing.

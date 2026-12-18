@@ -19,15 +19,15 @@ if [[ ! -f /images/.mntcheck ]]; then
                 usleep 5000000
                 ;;
             9)
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 handleError "Error during failure notification: ${serverReason:-$blame} ($0)\n   Args Passed: $*"
                 ;;
         esac
     done
-    echo "Failed"
+    dotsEnd "Failed"
     debugPause
     handleError "Could not verify mount point, check if .mntcheck exists ($0)\n   Args Passed: $*"
 fi
-echo "Done"
+dotsEnd "Done"
 debugPause

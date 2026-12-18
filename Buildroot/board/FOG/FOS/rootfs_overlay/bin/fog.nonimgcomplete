@@ -15,7 +15,7 @@ while [[ $res != "##" ]]; do
     callServer "${web}service/Post_Wipe.php" "sysuuid=${sysuuid}&mac=$mactosend"
     res="$serverBody"
     [[ $res == "##" ]] && break
-    echo "Failed"
+    dotsEnd "Failed"
     debugPause
     printf " * Error returned: %s" "${serverReason:-$res}"
     echo
@@ -27,5 +27,5 @@ while [[ $res != "##" ]]; do
     usleep 5000000
     dots "Reattempting to update database"
 done
-echo "Done"
+dotsEnd "Done"
 debugPause

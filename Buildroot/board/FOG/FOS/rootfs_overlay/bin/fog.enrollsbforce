@@ -31,11 +31,11 @@ fi
 
 dots "Fetching certificate"
 if ! sbFetchCert "$cert"; then
-    echo "Failed"
+    dotsEnd "Failed"
     debugPause
     handleError "Could not download a usable certificate from ${web}service/secureboot/MOK.der ($0)\n   Secure Boot signing may not be configured on this FOG server;\n   check the Secure Boot page under FOG Configuration."
 fi
-echo "Done"
+dotsEnd "Done"
 debugPause
 
 echo " * Certificate SHA-256:"
@@ -68,11 +68,11 @@ echo "   write anyway (Setup Mode check disabled for this test task)."
 echo
 dots "Enrolling Secure Boot keys (forced)"
 if ! sbEnrollDb; then
-    echo "Failed"
+    dotsEnd "Failed"
     debugPause
     handleError "[TEST] Forced Secure Boot enrollment failed. ($0)\n   Firmware state was: $state\n   Expected on a machine whose currently-enrolled PK/KEK do not match\n   FOG's -- the write is rejected rather than applied partially.\n   Check that ${web}service/secureboot/ serves PK.auth, KEK.auth and db.auth."
 fi
-echo "Done"
+dotsEnd "Done"
 debugPause
 
 echo

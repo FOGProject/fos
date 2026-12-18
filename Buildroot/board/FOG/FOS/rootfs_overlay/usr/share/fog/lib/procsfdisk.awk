@@ -833,33 +833,50 @@ BEGIN {
         # Set the uuid in the object
         partitions[part_name, "uuid"] = fields[4];
 
-        testfield1 = fields[5];
-        testfield2 = fields[5];
-        namefield = gsub(/.*name= */, "", testfield1);
-        attrsfield = gsub(/.*attrs= */, "", testfield2);
-        if (namefield > 0) {
+        # name and attrs are taken from the whole line by matching the quoted
+        # value, because a quoted value can hold a comma (attrs="GUID:49,56",
+        # name="a,b") and a split on "," would cut it. Each match is anchored on
+        # the leading comma, so a name that contains the text attrs= is not
+        # taken as attrs. The name text is removed before attrs is matched, for
+        # the same reason.
+        gptname = "";
+        gptattrs = "";
+        gptrest = $0;
+        if (match(gptrest, /, *name= *"[^"]*"/)) {
+            gptname = substr(gptrest, RSTART, RLENGTH);
+            gptrest = substr(gptrest, 1, RSTART - 1) substr(gptrest, RSTART + RLENGTH);
+        } else if (match(gptrest, /, *name= *[^,]*/)) {
+            # Unquoted name: same as the old split on ",".
+            gptname = substr(gptrest, RSTART, RLENGTH);
+            gptrest = substr(gptrest, 1, RSTART - 1) substr(gptrest, RSTART + RLENGTH);
+        }
+        if (match(gptrest, /, *attrs= *"[^"]*"/)) {
+            gptattrs = substr(gptrest, RSTART, RLENGTH);
+        } else if (match(gptrest, /, *attrs= *[^,]*/)) {
+            # Unquoted attrs: same as the old split on ",".
+            gptattrs = substr(gptrest, RSTART, RLENGTH);
+        }
+        sub(/^, */, "", gptname);
+        sub(/^, */, "", gptattrs);
+        if (gptname != "") {
             # Checking for corrupted name field, e.g. name="attrs=\x22RequiredPartition GUID:63"
-            testnameattrs = fields[5];
+            testnameattrs = gptname;
             nameattrsfield = gsub(/.*attrs= */, "", testnameattrs);
-            gsub(/.*name= */, "", fields[5]);
+            gsub(/.*name= */, "", gptname);
             if (nameattrsfield > 0) {
                 attrs_special_char = gsub(/.*\\x22 */, "\"", testnameattrs);
                 partitions[part_name, "attrs"] = testnameattrs;
             }
             else {
-                partitions[part_name, "name"] = fields[5];
+                partitions[part_name, "name"] = gptname;
             }
-        } else if (attrsfield > 0) {
-            gsub(/.*attrs= */, "", fields[5]);
-            partitions[part_name, "attrs"] = fields[5];
         }
-        # Get attrs value
-        if (fields[6]) {
-            gsub(/.*attrs= */, "", fields[6]);
-            # Only set attrs when it's not being set by fields[5] before or if it's different to that
-            if (partitions[part_name, "attrs"] == "" || partitions[part_name, "attrs"] != fields[6]) {
+        if (gptattrs != "") {
+            gsub(/.*attrs= */, "", gptattrs);
+            # Only set attrs when it's not being set by the corrupted name before or if it's different to that
+            if (partitions[part_name, "attrs"] == "" || partitions[part_name, "attrs"] != gptattrs) {
                 # Sets the attrs in the object.
-                partitions[part_name, "attrs"] = fields[6];
+                partitions[part_name, "attrs"] = gptattrs;
             }
         }
     } else {

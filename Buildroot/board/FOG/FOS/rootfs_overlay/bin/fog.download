@@ -82,31 +82,31 @@ preparePartitions() {
                         dots "Removing partition"
                         parted -s $hd rm 1 >/dev/null 2>&1
                         if [[ ! $? -eq 0 ]]; then
-                            echo "Failed"
+                            dotsEnd "Failed"
                             debugPause
                             handleError "Fatal Error: Could not remove old partition ($0)\n   Args Passed: $*"
                         fi
-                        echo "Done"
+                        dotsEnd "Done"
                         debugPause
                         echo " * Attempting to expand/fill partitions"
                         dots "Recreating partition"
                         parted -s $hd mkpart primary ntfs 63s -- $layPartSize >/dev/null 2>&1
                         if [[ ! $? -eq 0 ]]; then
-                            echo "Failed"
+                            dotsEnd "Failed"
                             debugPause
                             handleError "Could not create partition to fill disk ($0)\n   Args Passed: $*"
                         fi
-                        echo "Done"
+                        dotsEnd "Done"
                         debugPause
                         dots "Setting boot partition"
                         parted -s $hd set 1 boot on >/dev/null 2>&1
                         if [[ ! $? -eq 0 ]]; then
-                            echo "Failed"
+                            dotsEnd "Failed"
                             debugPause
                             handleError "Fatal Error: Could not make partition bootable ($0)\n   Args Passed: $*"
                         fi
                         runPartprobe "$hd"
-                        echo "Done"
+                        dotsEnd "Done"
                         debugPause
                         getPartitions "$hd"
                         for part in $parts; do
@@ -127,9 +127,9 @@ preparePartitions() {
                         win7partcnt=1
                         dots "Windows Boot Partition Exists"
                         if [[ ! -f $imagePath/gpt.bak && ! -f $imagePath/rec1.img.000 && ! -f $imagePath/rec.img.000 ]]; then
-                            echo "No"
+                            dotsEnd "No"
                         else
-                            echo "Yes"
+                            dotsEnd "Yes"
                             [[ -f $imagePath/rec.img.000 ]] && win7partcnt=2
                             [[ -f $imagePath/rec.img.001 || -f $imagePath/gpt.bak ]] && win7partcnt=3
                         fi
@@ -149,86 +149,86 @@ preparePartitions() {
                                         dots "Removing partition"
                                         parted -s $hd rm 1 >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not remove old partition ($0)\n   Args Passed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         debugPause
                                         dots "Creating main partition"
                                         parted -s $hd mkpart primary ntfs $startsector -- $layPartSize >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not recreate first partition ($0)\n   Args Passed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         debugPause
                                         dots "Setting boot partition"
                                         parted -s $hd set 1 boot on >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not make partition bootable ($0)\n   Args Passed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         ;;
                                     2)
                                         dots "Removing main partition"
                                         parted -s $hd rm 1 >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not remove old main partition ($0)\n    Args Passed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         debugPause
                                         dots "Recreating recovery partition"
                                         parted -s $hd mkpart primary ntfs $startsector 206847s >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not create recovery partition ($0)\n    Args Passed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         debugPause
                                         dots "Recreating main partition"
                                         parted -s $hd mkpart primary ntfs $defaultpart2start -- $layPartSize >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not recreate main partition ($0)\n   Args Passed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         debugPause
                                         dots "Setting boot partition"
                                         parted -s $hd set 1 boot on >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not make partition bootable ($0)\nArgsPassed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         ;;
                                     3)
                                         dots "Removing partition data"
                                         sgdisk -Z $hd >/dev/null 2>&1
                                         sgdisk -gl $imagePath/gpt.bak $hd >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not recreate partitions ($0)\n   Args Passed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         debugPause
                                         dots "Recreating sized out partitions"
                                         sgdisk -x 3:$(sgdisk -E $hd) $hd >/dev/null 2>&1
                                         if [[ ! $? -eq 0 ]]; then
-                                            echo "Failed"
+                                            dotsEnd "Failed"
                                             debugPause
                                             handleError "Fatal Error: Could not resize partitions ($0)\n   Args Passed: $*"
                                         fi
-                                        echo "Done"
+                                        dotsEnd "Done"
                                         ;;
                                 esac
                                 ;;
@@ -243,7 +243,7 @@ preparePartitions() {
                             getPartitionNumber "$part"
                             [[ $part_number -le $win7partcnt ]] && restoreparts="$restoreparts $part"
                         done
-                        echo "Done"
+                        dotsEnd "Done"
                         debugPause
                     fi
                     ;;

@@ -17,10 +17,10 @@ for disk in $disks; do
         testdisk "$part" >/dev/null 2>&1
         case $? in
             0)
-                echo "Done"
+                dotsEnd "Done"
                 ;;
             *)
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 continue
                 ;;

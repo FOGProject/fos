@@ -23,11 +23,11 @@ disk=""
 hd=""
 getHardDisk
 if [[ -z $hd ]]; then
-    echo "Failed"
+    dotsEnd "Failed"
     debugPause
     handleError "No hard disks found! ($0)\n   Args Passed: $*"
 fi
-echo "Done"
+dotsEnd "Done"
 debugPause
 
 dots "Attempting to checkin"
@@ -39,14 +39,14 @@ while [[ $res != "##@GO" ]]; do
     callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
     fi
     let count+=1
     usleep 5000000
 done
-echo "Done"
+dotsEnd "Done"
 debugPause
 
 # Disk: a direct (uncached) sequential read of the target disk.
@@ -54,9 +54,9 @@ dots "Testing disk read ($hd)"
 diskmbps=0
 if perfReadTest "$hd" "$DISK_MIB" 1; then
     diskmbps=$(perfRate "$PERF_BYTES" "$PERF_NS")
-    echo "Done"
+    dotsEnd "Done"
 else
-    echo "Failed"
+    dotsEnd "Failed"
 fi
 debugPause
 
@@ -76,10 +76,10 @@ dots "Mounting storage read-only"
 ensureStorageFamily
 # -t nfs is load-bearing, and proto= must stay out. See the comments in fog.mount.
 if mount -t nfs -o ro,nolock,rsize=32768,noatime "$imgroot" /images >/tmp/mount-output 2>&1; then
-    echo "Done"
+    dotsEnd "Done"
     sample=$(perfPickSample /images)
 else
-    echo "Failed"
+    dotsEnd "Failed"
     echo "   $(tr -d \\0 </tmp/mount-output)"
 fi
 debugPause
@@ -89,10 +89,10 @@ if [[ -n $sample ]]; then
     dots "Testing network read (${sample#/images/})"
     if perfReadTest "$sample" "$NET_MIB" 0; then
         netcompressed=$(perfRate "$PERF_BYTES" "$PERF_NS")
-        echo "Done"
+        dotsEnd "Done"
     else
         netcompressed=0
-        echo "Failed"
+        dotsEnd "Failed"
     fi
     debugPause
     if [[ $fmt != unknown ]]; then
@@ -103,9 +103,9 @@ if [[ -n $sample ]]; then
         if perfDecompressTest /tmp/perf.sample "$fmt"; then
             cpumbps=$(perfRate "$PERF_OUT" "$PERF_NS")
             ratio100=$(perfRatio100 "$PERF_IN" "$PERF_OUT")
-            echo "Done"
+            dotsEnd "Done"
         else
-            echo "Failed"
+            dotsEnd "Failed"
         fi
         rm -f /tmp/perf.sample
         debugPause
@@ -151,9 +151,9 @@ kernel=$(uname -r)
 initver=$(awk -F= '/^export initversion=/{print $2}' /usr/share/fog/lib/funcs.sh)
 callServer "${web}service/perftest.php" "mac=${mac}&disk=${hd}&diskmbps=${diskmbps}&netmbps=${netmbps}&cpumbps=${cpumbps}&ratio=${ratio100}&format=${fmt}&sample=${sample64}&bottleneck=${bottleneck}&kernel=${kernel}&initversion=${initver}$(reportTokenField)"
 if [[ $serverBody == "##" ]]; then
-    echo "Done"
+    dotsEnd "Done"
 else
-    echo "Failed"
+    dotsEnd "Failed"
     echo "   ${serverReason:-$serverBody}"
 fi
 debugPause

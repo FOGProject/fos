@@ -27,7 +27,7 @@ while [[ -z $imgret ]]; do
     imgret="$serverBody"
     [[ -n $imgret ]] && continue
     if [[ $count -ge 10 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         # "Count not" was a typo for "Cannot", and the message blamed a
         # missing image definition for what is just as often a server that
@@ -37,7 +37,7 @@ while [[ -z $imgret ]]; do
     let count+=1
     usleep 5000000
 done
-echo "Done"
+dotsEnd "Done"
 debugPause
 cnt=0
 linedecode=""

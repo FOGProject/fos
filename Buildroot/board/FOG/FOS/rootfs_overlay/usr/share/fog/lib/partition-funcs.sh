@@ -75,14 +75,24 @@ restoreUUIDInformation() {
 }
 # $1 is the name of the disk drive
 # $2 is name of file to load from.
+# $3 is optional: a partition whose filesystem the caller already shrank. When
+#    sfdisk fails, nothing was written, so the table is unchanged and the
+#    filesystem is grown back to fill its partition before the error is raised.
 applySfdiskPartitions() {
     local disk="$1"
     local file="$2"
+    local regrow="$3"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to receive from passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local sfdiskout
+    local sfdiskrc
     sfdiskout=$(flock $disk sfdisk $disk < $file 2>&1)
-    [[ ! $? -eq 0 ]] && handleError "sfdisk failed to apply the partition table to $disk (${FUNCNAME[0]})\n$sfdiskout"
+    sfdiskrc=$?
+    if [[ ! $sfdiskrc -eq 0 && -n $regrow ]]; then
+        echo " * Restoring the filesystem on $regrow to its original size"
+        expandPartition "$regrow"
+    fi
+    [[ ! $sfdiskrc -eq 0 ]] && handleError "sfdisk failed to apply the partition table to $disk (${FUNCNAME[0]})\n$sfdiskout"
 }
 # $1 is the name of the disk drive
 # $2 is name of file to load from.
@@ -350,7 +360,8 @@ resizeSfdiskPartition() {
         cat $tmp_file2
         majorDebugPause
     fi
-    applySfdiskPartitions "$disk" "$tmp_file2"
+    # The filesystem is already shrunk: if the write fails, grow it back.
+    applySfdiskPartitions "$disk" "$tmp_file2" "$part"
 }
 # $1 is the disk device (e.g. /dev/sda)
 # $2 is the name of the original sfdisk -d output file used as a template
@@ -816,11 +827,11 @@ restoreSourceHybridMBR() {
         mbrstate=$(mbrState "$disk")
     fi
     if [[ $mbrstate != hybrid ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         handleWarning "The hybrid MBR on $disk could not be restored after the capture. The image is complete."
         return 1
     fi
-    echo "Done"
+    dotsEnd "Done"
     debugPause
 }
 #
@@ -894,7 +905,7 @@ restoreHybridMBR() {
     local hout=""
     hout=$(sgdisk --hybrid=$hlist $disk 2>&1)
     if [[ ! $? -eq 0 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not rebuild the hybrid MBR on $disk (sgdisk --hybrid=$hlist): $hout (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -903,7 +914,7 @@ restoreHybridMBR() {
     dd if=$disk of=$hlba0 bs=512 count=1 >/dev/null 2>&1
     if [[ ! $? -eq 0 || $(wc -c < "$hlba0" 2>/dev/null) -ne 512 ]]; then
         rm -f "$hlba0"
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not read the MBR of $disk to set the hybrid entries (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -923,14 +934,14 @@ restoreHybridMBR() {
     # a missed boot flag is not visible to mbrState, so check every byte write
     if [[ $hbytefail -eq 1 ]]; then
         rm -f "$hlba0"
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not set the boot flags and types of the hybrid MBR of $disk. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
     dd if=$hlba0 of=$disk bs=512 count=1 conv=notrunc,fsync >/dev/null 2>&1
     if [[ ! $? -eq 0 ]]; then
         rm -f "$hlba0"
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not write the hybrid MBR to $disk (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -938,11 +949,11 @@ restoreHybridMBR() {
     runPartprobe "$disk"
     local mbrstate=$(mbrState "$disk")
     if [[ $mbrstate != hybrid ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "The hybrid MBR on $disk was not written (gdisk reports MBR: $mbrstate) (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
-    echo "Done"
+    dotsEnd "Done"
     debugPause
 }
 #
@@ -1019,7 +1030,7 @@ saveOriginalPartitions() {
                 # no conversion without a record to put back from
                 if ! hybridSourceRecordValid "$hybridsrcfile"; then
                     rm -f "$hybridsrcfile"
-                    echo "Failed"
+                    dotsEnd "Failed"
                     debugPause
                     handleError "Could not save the hybrid MBR of $disk to $hybridsrcfile. The source disk is unchanged. (${FUNCNAME[0]})\n   Args Passed: $*"
                 fi
@@ -1027,11 +1038,11 @@ saveOriginalPartitions() {
                 dots "Converting hybrid MBR to protective for the capture"
                 writeMBRTable "$disk" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
                 runPartprobe "$disk"
-                echo "Done"
+                dotsEnd "Done"
             fi
             ;;
         GPT-MBR)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             # fos#283 follow-up: repair once (default), re-read the type once.
             # $4 = repaired, so a table that stays GPT-MBR ends in handleError
@@ -1044,7 +1055,7 @@ saveOriginalPartitions() {
             handleError "Disk $disk has an MBR partition table and leftover GPT data (GPT-MBR). FOS does not change the source disk during a capture. Remove the stale GPT with fixparts (keeps the MBR) or the stale MBR with gdisk (keeps the GPT), or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
         *)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             handleError "Unexpected partition table type: $table_type (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
@@ -1123,7 +1134,7 @@ fillDiskWithPartitions() {
             $cmdtorun "$disk" "$origname" "$filename" "$fixed_size_partitions" "$origname"
             ;;
         *)
-            echo "Failed"
+            dotsEnd "Failed"
             debugPause
             handleError "Unexpected partition table type: $table_type (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;

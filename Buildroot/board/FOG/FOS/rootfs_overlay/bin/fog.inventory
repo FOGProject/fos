@@ -103,7 +103,7 @@ while [[ -z $res ]]; do
     callServer "${web}service/inventory.php" "$poststring$(reportTokenField)"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         # Says why it gave up. It used to break in silence, and the
         # unconditional "Done" below then reported the inventory as sent when
@@ -123,7 +123,7 @@ done
 # how a missing inventory goes unnoticed until someone looks for the host.
 [[ -n $res ]] && sent=1
 if [[ $sent -eq 1 ]]; then
-    echo "Done"
+    dotsEnd "Done"
 else
     echo " * Continuing without inventory"
 fi

@@ -63,7 +63,7 @@ beginUpload() {
                         ;;
                 esac
             done
-            echo "Done"
+            dotsEnd "Done"
             debugPause
             dots "Getting Windows/Linux Partition Count"
             countPartTypes "$hd" "ntfs" "ntfscnt"
@@ -74,11 +74,11 @@ beginUpload() {
             countPartTypes "$hd" "lvm" "lvmcnt"
             countPartTypes "$hd" "*" "partscnt"
             if [[ $ntfscnt -eq 0 && $extfscnt -eq 0 && $btrfscnt -eq 0 && $f2fscnt -eq 0 && $xfscnt -eq 0 && $lvmcnt -eq 0 ]]; then
-                echo "Failed"
+                dotsEnd "Failed"
                 debugPause
                 handleError "No resizable partitions found ($0)\n   Args Passed: $*"
             fi
-            echo "Done"
+            dotsEnd "Done"
             debugPause
             echo " * NTFS Partition count of: $ntfscnt"
             debugPause
@@ -109,7 +109,7 @@ beginUpload() {
                                 0)
                                     ;;
                                 *)
-                                    echo "Failed"
+                                    dotsEnd "Failed"
                                     debugPause
                                     handleError " * Could not create mount location ($0->${FUNCNAME[0]})\n    Args Passed: $*"
                                     ;;
@@ -118,11 +118,11 @@ beginUpload() {
                         ntfs-3g -o remove_hiberfile,rw $part /bcdstore >/tmp/ntfs-mount-output 2>&1
                         case $? in
                             0)
-                                echo "Done"
+                                dotsEnd "Done"
                                 debugPause
                                 ;;
                             *)
-                                echo "Failed"
+                                dotsEnd "Failed"
                                 debugPause
                                 handleError " * Could not mount $part ($0->${FUNCNAME[0]})\n    Args Passed: $*\n    Reason: $(cat /tmp/ntfs-mount-output | tr -d \\0)"
                                 ;;
@@ -151,7 +151,7 @@ beginUpload() {
             swapUUIDFileName "$imagePath" 1
             echo -n "" > "$imagePath/d1.original.fstypes"
             echo -n "" > $swapuuidfilename
-            echo "Done"
+            dotsEnd "Done"
             debugPause
             echo " * Shrinking Partitions on disk"
             debugPause
@@ -190,7 +190,7 @@ beginUpload() {
             dots "Restoring Original Partition Layout"
             restoreOriginalPartitions "$hd" "$imagePath" 1
             runPartprobe "$hd"
-            echo "Done"
+            dotsEnd "Done"
             debugPause
             [[ $osClass == vista ]] && correctVistaMBR "$hd"
             getPartitions "$hd"

@@ -22,14 +22,14 @@ while [[ $res != "##@GO" ]]; do
     callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
-        echo "Failed"
+        dotsEnd "Failed"
         debugPause
         handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
     fi
     let count+=1
     usleep 5000000
 done
-echo "Done"
+dotsEnd "Done"
 debugPause
 
 ndpost=/tmp/fog.netdiscovery.post
@@ -87,7 +87,7 @@ else
     ndpid=$!
     sleep 2
     if ! kill -0 "$ndpid" 2>/dev/null; then
-        echo "Failed"
+        dotsEnd "Failed"
         echo " * lldpd did not start: $(tail -n 1 "$ndlog" 2>/dev/null)"
         ndpid=""
     else
@@ -108,7 +108,7 @@ else
             done
             [[ $ndcarrier -gt 0 && $ndall -eq 1 ]] && break
         done
-        echo "Done"
+        dotsEnd "Done"
         kill "$ndpid" 2>/dev/null
         wait "$ndpid" 2>/dev/null
     fi
@@ -175,9 +175,9 @@ dots "Sending network discovery"
     reportTokenField
 } > "$ndpost"
 if callServer "${web}service/netdiscovery.php" "@$ndpost" && [[ $serverBody == "##" ]]; then
-    echo "Done"
+    dotsEnd "Done"
 else
-    echo "Skipped"
+    dotsEnd "Skipped"
     echo " * The server did not record the network discovery: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
 fi
 debugPause
