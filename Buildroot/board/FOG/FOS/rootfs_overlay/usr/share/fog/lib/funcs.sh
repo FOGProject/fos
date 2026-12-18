@@ -345,7 +345,7 @@ dots() {
 #
 # $@ are the arguments of the builtin echo
 echo() {
-    [[ $1 =~ ^-[eE]*n[neE]*$ ]] || dotsOpen=0
+    [[ ${1-} =~ ^-[eE]*n[neE]*$ ]] || dotsOpen=0
     builtin echo "$@"
 }
 # Enables write caching on the disk passed
@@ -4669,7 +4669,7 @@ handleError() {
     local parts=""
     local part=""
     # A dots() line is still open: close it so the banner starts on its own line.
-    [[ $dotsOpen -eq 1 ]] && echo "Failed"
+    [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
     # fos#283: put back a hybrid MBR that a resizable capture made protective
     restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
@@ -4725,7 +4725,7 @@ handleWarning() {
     local str="$1"
     # A dots() line is still open: close it so the banner starts on its own line.
     # The task goes on after a warning, so the line reads Warning, not Failed.
-    [[ $dotsOpen -eq 1 ]] && echo "Warning"
+    [[ ${dotsOpen:-0} -eq 1 ]] && echo "Warning"
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                        A warning has been detected!                        #"

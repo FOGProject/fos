@@ -97,10 +97,10 @@ tests/checks/dots-line-closed-on-error.sh
                               # a dots() line still open when handleError or
                               # handleWarning prints its banner: the line is
                               # closed with Failed (Warning for handleWarning)
-                              # and the banner starts on
-                              # the next line; a line a caller already closed
-                              # with echo (a word or a value, in any branch)
-                              # gets no second Failed; echo -n keeps it open
+                              # and the banner starts on the next line; a line
+                              # a caller already closed with echo (a word or a
+                              # value, in any branch) gets no second Failed;
+                              # echo -n keeps it open
 tests/checks/move-partition.sh
                               # movePartition(), which closes the gap a capture-
                               # time shrink leaves on a GPT disk: each partition

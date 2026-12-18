@@ -44,11 +44,9 @@ FIX="$HERE/fixtures/sfdisk-quoted-commas"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 
-AWKFILE="$REPO_LIB/procsfdisk.awk"
-# A test can point AWKFILE at another copy of the awk (a baseline run).
-[[ -n $FOS_TEST_AWK ]] && AWKFILE="$FOS_TEST_AWK"
-PARTFUNCS="$REPO_LIB/partition-funcs.sh"
-[[ -n $FOS_TEST_PARTFUNCS ]] && PARTFUNCS="$FOS_TEST_PARTFUNCS"
+# A red-proof run points these at an older copy of the awk or partition-funcs.sh.
+AWKFILE="${FOS_TEST_AWK:-$REPO_LIB/procsfdisk.awk}"
+PARTFUNCS="${FOS_TEST_PARTFUNCS:-$REPO_LIB/partition-funcs.sh}"
 
 PASS=0
 FAIL=0
@@ -71,7 +69,7 @@ sector-size: 512
 /dev/vda3 : start=     2254848, size=    18000000, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=2CE42831-1D9A-4B65-B9DB-87C87A7E3104, name="data,more"
 DUMP
 
-# awk_run <file> <action> <target> <sizePos> <diskSize> <minstart> -- emitted table on stdout
+# awk_run <file> <action> <target> <sizePos> <diskSize> <minstart> [<second file>] -- emitted table on stdout
 awk_run() {
     gawk -f "$AWKFILE" -v SECTOR_SIZE=512 -v CHUNK_SIZE=512 -v MIN_START="$6" \
         -v action="$2" -v target="$3" -v sizePos="$4" -v diskSize="$5" \

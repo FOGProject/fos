@@ -93,7 +93,7 @@ applySfdiskPartitions() {
     sfdiskrc=$?
     if [[ ! $sfdiskrc -eq 0 && -n $regrow ]]; then
         # The caller's dots() line is still open: close it before the next line.
-        [[ $dotsOpen -eq 1 ]] && echo "Failed"
+        [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
         if [[ $sfdiskout == *"The partition table has been altered"* ]]; then
             echo " * sfdisk wrote the partition table before it failed, so the filesystem on $regrow stays at its shrunk size"
         else

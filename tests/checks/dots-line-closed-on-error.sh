@@ -20,6 +20,7 @@
 # PATH-shadowed usleep. No $web is set, so nothing is reported to a server.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A red-proof run points FOS_TEST_ROOT at an older overlay.
 ROOT="${FOS_TEST_ROOT:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
 REPO_LIB="$ROOT/usr/share/fog/lib"
 
