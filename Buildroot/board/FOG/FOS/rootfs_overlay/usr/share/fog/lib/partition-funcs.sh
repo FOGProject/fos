@@ -647,9 +647,7 @@ saveOriginalPartitions() {
         GPT-MBR)
             echo "Failed"
             debugPause
-            runFixparts "$disk"
-            dots "Retrying to save partition table"
-            saveOriginalPartitions "$disk" "$imagePath" "$disk_number"
+            handleError "Disk $disk has an MBR partition table and leftover GPT data (GPT-MBR). FOS does not change the source disk during a capture. Remove the stale GPT with fixparts (keeps the MBR) or the stale MBR with gdisk (keeps the GPT), or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
         *)
             echo "Failed"

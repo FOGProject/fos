@@ -6008,6 +6008,11 @@ restorePartition() {
 runFixparts() {
     local disk="$1"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # fos#283: a capture never writes to the source disk to repair it.
+    if [[ $type == up ]]; then
+        handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
+        return 1
+    fi
     echo
     dots "Attempting fixparts"
     fixparts $disk </usr/share/fog/lib/EOFFIXPARTS >/dev/null 2>&1

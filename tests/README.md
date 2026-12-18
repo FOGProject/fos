@@ -90,6 +90,13 @@ tests/checks/move-partition.sh
                               # is looked up by its exact device name, so sda1
                               # never also matches sda14/sda15 (Debian/Ubuntu
                               # cloud images, fos#189)
+tests/checks/capture-fixparts-guard.sh
+                              # runFixparts() on a capture (type=up): the
+                              # source disk is never repaired, so a failed
+                              # sgdisk -v and a GPT-MBR disk raise an error
+                              # naming the disk, and fixparts never runs. A
+                              # deploy and a mode task still run fixparts
+                              # (fos#283)
 tests/checks/ntfs-shrink-retry.sh
                               # the NTFS branch of shrinkPartition() when the
                               # ntfsresize dry run fails with ENOSPC (ntfs-3g
