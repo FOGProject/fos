@@ -651,31 +651,46 @@ writeMBRTable() {
 # $3 : the byte as 2 hex characters
 writeMBRByte() {
     printf '%b' "\\x$3" | dd of="$1" bs=1 seek="$2" count=1 conv=notrunc >/dev/null 2>&1
+    # the status of dd, not of printf, so a failed write is seen
+    return ${PIPESTATUS[1]}
 }
 #
 # The RAM file that holds the original table of a hybrid source disk while a
 # resizable capture keeps it protective. It lives in /tmp, never in the image.
+# With no disk number it prints the prefix every record shares.
 #
 # $1 : disk number
 hybridSourceRecordFile() {
     echo "/tmp/hybrid-src.$1"
 }
 #
+# Checks that a record file holds a disk and the 64 table bytes as hex.
+#
+# $1 : the record file
+hybridSourceRecordValid() {
+    local rec="$1"
+    local disk=$(awk -F= '$1 == "disk" {print $2; exit}' "$rec" 2>/dev/null)
+    local table=$(awk -F= '$1 == "table" {print $2; exit}' "$rec" 2>/dev/null)
+    [[ -n $disk && $table =~ ^[0-9a-f]{128}$ ]]
+}
+#
 # Writes the table bytes of a record file back on its disk and removes the
-# record. Never calls handleError: it also runs from handleError.
+# record. It also runs from handleError, so it must not reach handleError: the
+# hybridSourceRecordValid check keeps writeMBRTable from calling it.
 #
 # $1 : the record file
 putBackHybridSource() {
     local rec="$1"
-    local disk=$(awk -F= '$1 == "disk" {print $2; exit}' "$rec")
-    local table=$(awk -F= '$1 == "table" {print $2; exit}' "$rec")
-    if [[ -z $disk || ! $table =~ ^[0-9a-f]{128}$ ]]; then
+    if ! hybridSourceRecordValid "$rec"; then
         echo "The saved hybrid MBR file $rec is unreadable. Put the original table back by hand."
         return 1
     fi
+    local disk=$(awk -F= '$1 == "disk" {print $2; exit}' "$rec")
+    local table=$(awk -F= '$1 == "table" {print $2; exit}' "$rec")
     writeMBRTable "$disk" "$table"
     if [[ ! $? -eq 0 ]]; then
-        echo "The hybrid MBR on $disk could not be put back. The original table is saved in $rec."
+        # /tmp is RAM and FOS reboots after an error, so print the bytes
+        echo "The hybrid MBR on $disk could not be put back. Write these 64 bytes at offset 446 of $disk to restore it: $table"
         return 1
     fi
     rm -f "$rec"
@@ -686,7 +701,7 @@ putBackHybridSource() {
 #
 restoreHybridSourceOnError() {
     local rec=""
-    for rec in /tmp/hybrid-src.*; do
+    for rec in "$(hybridSourceRecordFile)"*; do
         [[ -f $rec ]] || continue
         putBackHybridSource "$rec"
     done
@@ -765,7 +780,7 @@ saveHybridMBR() {
         hlines+="slot=$hslot part=$hpart type=$htype boot=$hboot"$'\n'
     done
     # a deploy puts EE first, or last when it follows the first recorded partition
-    if [[ $heeindex -gt 1 && $heeindex -lt $hnonempty ]]; then
+    if [[ $hmatched -gt 0 && $heeindex -gt 1 && $heeindex -lt $hnonempty ]]; then
         local hwhere=first
         [[ $hmatched -gt 0 && $heeslot -gt $hfirstpart ]] && hwhere=last
         handleWarning "The EE entry of the MBR of $disk is in slot $heeslot, between other entries. A deploy recreates it $hwhere, not in that slot."
@@ -786,25 +801,20 @@ saveHybridMBR() {
 #
 # $1 : device name of drive
 # $2 : disk number
-# $3 : imagePath
 restoreSourceHybridMBR() {
     local disk="$1"
     local disk_number="$2"
-    local imagePath="$3"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     # the conversion in saveOriginalPartitions saved the original bytes here
     local hybridsrcfile=$(hybridSourceRecordFile "$disk_number")
     [[ -f $hybridsrcfile ]] || return 0
     dots "Restoring the hybrid MBR on $disk"
-    if ! putBackHybridSource "$hybridsrcfile"; then
-        echo "Failed"
-        handleWarning "The hybrid MBR on $disk could not be restored after the capture. The image is complete."
-        return 1
+    local mbrstate=""
+    if putBackHybridSource "$hybridsrcfile"; then
+        runPartprobe "$disk"
+        mbrstate=$(mbrState "$disk")
     fi
-    runPartprobe "$disk"
-    local mbrstate=$(mbrState "$disk")
     if [[ $mbrstate != hybrid ]]; then
         echo "Failed"
         handleWarning "The hybrid MBR on $disk could not be restored after the capture. The image is complete."
@@ -841,6 +851,7 @@ restoreHybridMBR() {
     local hasee=0
     local eeslot=0
     local eeboot=00
+    local hbytefail=0
     local hslotno=0
     local hcount=0
     local hlist=""
@@ -901,13 +912,20 @@ restoreHybridMBR() {
     for ((hidx = 0; hidx < hcount; hidx++)); do
         hnewslot=$((hidx + 1))
         [[ $eelast -eq 0 ]] && hnewslot=$((hidx + 2))
-        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1))) "${hpartBoots[hidx]}"
-        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1) + 4)) "${hpartTypes[hidx]}"
+        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1))) "${hpartBoots[hidx]}" || hbytefail=1
+        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1) + 4)) "${hpartTypes[hidx]}" || hbytefail=1
     done
     if [[ $hasee -eq 1 ]]; then
         hnewslot=1
         [[ $eelast -eq 1 ]] && hnewslot=$((hcount + 1))
-        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1))) "$eeboot"
+        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1))) "$eeboot" || hbytefail=1
+    fi
+    # a missed boot flag is not visible to mbrState, so check every byte write
+    if [[ $hbytefail -eq 1 ]]; then
+        rm -f "$hlba0"
+        echo "Failed"
+        debugPause
+        handleError "Could not set the boot flags and types of the hybrid MBR of $disk. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
     dd if=$hlba0 of=$disk bs=512 count=1 conv=notrunc,fsync >/dev/null 2>&1
     if [[ ! $? -eq 0 ]]; then
@@ -997,6 +1015,13 @@ saveOriginalPartitions() {
                     echo "disk=$disk"
                     awk -F= '$1 == "table" {print; exit}' "$hybridmbrfilename"
                 } > "$hybridsrcfile"
+                # no conversion without a record to put back from
+                if ! hybridSourceRecordValid "$hybridsrcfile"; then
+                    rm -f "$hybridsrcfile"
+                    echo "Failed"
+                    debugPause
+                    handleError "Could not save the hybrid MBR of $disk to $hybridsrcfile. The source disk is unchanged. (${FUNCNAME[0]})\n   Args Passed: $*"
+                fi
                 echo "The source MBR of $disk is protective for the capture. The original is put back at the end or on an error."
                 dots "Converting hybrid MBR to protective for the capture"
                 writeMBRTable "$disk" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"

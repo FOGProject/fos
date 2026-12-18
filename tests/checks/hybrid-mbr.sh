@@ -312,14 +312,14 @@ cp "$DISK" "$SANDBOX/lba0.orig"
 ( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
 assert "resizable: d1.hybrid recorded" "$(grep -c '^slot' "$img/d1.hybrid" 2>/dev/null)" "3"
 assert "resizable: the source table is protective during the capture" "$(tablehex "$DISK")" "$PROT"
-assert "resizable: the source reads protective" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "protective"
+assert "resizable: the source reads protective" "$(mbrState /dev/sda)" "protective"
 ( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
 assert "resizable: the hook does not record it again" "$(nlines "$SANDBOX/save.calls")" "1"
 assert "resizable: d1.mbr table is protective" "$(tablehex "$img/d1.mbr")" "$PROT"
 assert "resizable: the RAM record exists before the put-back" "$(ls "$SANDBOX"/hybrid-src.* 2>/dev/null | wc -l)" "1"
 ( type=up; restoreSourceHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
 assert "resizable: the source LBA0 is byte-identical after the put-back" "$(cmp "$DISK" "$SANDBOX/lba0.orig" && echo same)" "same"
-assert "resizable: the source reads hybrid again" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "hybrid"
+assert "resizable: the source reads hybrid again" "$(mbrState /dev/sda)" "hybrid"
 assert "resizable: the put-back removes the RAM record" "$(ls "$SANDBOX"/hybrid-src.* 2>/dev/null | wc -l)" "0"
 
 # a failed capture: the conversion happened, then the real handleError runs
@@ -357,6 +357,17 @@ mklba0 "$EE" "$(entry 00 83 999 5)" "$EMPTY" "$EMPTY"
 cp "$DISK" "$SANDBOX/lba0.orig"
 ( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
 assert "resizable, nothing matches: the source is not written" "$(nlines "$SANDBOX/dd.writes")" "0"
+
+# the RAM record cannot be written: no conversion, and the capture stops
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+cp "$DISK" "$SANDBOX/lba0.orig"
+mkdir "$SANDBOX/hybrid-src.1"
+( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "record write fails: the capture stops with the save error" \
+    "$(grep -c 'Could not save the hybrid MBR of /dev/sda' "$SANDBOX/errors" 2>/dev/null)" "1"
+assert "record write fails: the source LBA0 is unchanged" "$(cmp "$DISK" "$SANDBOX/lba0.orig" && echo same)" "same"
+rmdir "$SANDBOX/hybrid-src.1"
 
 newcase
 mklba0 "$EE" "$EMPTY" "$EMPTY" "$EMPTY"
@@ -407,7 +418,7 @@ assert "Boot Camp: slot 1 is EE, boot 00" "$(slotinfo 1)" "00 ee"
 assert "Boot Camp: slot 2 keeps type af, boot 00" "$(slotinfo 2)" "00 af"
 assert "Boot Camp: slot 3 keeps type 07 and the boot flag" "$(slotinfo 3)" "80 07"
 assert "Boot Camp: slot 4 stays empty" "$(slotinfo 4)" "00 00"
-assert "Boot Camp: the disk reads hybrid" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "hybrid"
+assert "Boot Camp: the disk reads hybrid" "$(mbrState /dev/sda)" "hybrid"
 assert "Boot Camp: no handleError" "$(cat "$SANDBOX/errors" 2>/dev/null)" ""
 assert "Boot Camp: the LBA0 scratch copy is removed" "$(ls "$SANDBOX"/hybrid-lba0.* 2>/dev/null | wc -l)" "0"
 
@@ -420,7 +431,7 @@ assert "EE last: sgdisk --hybrid=1:2:EE" "$(hybridcalls)" "--hybrid=1:2:EE"
 assert "EE last: slot 1 is part 1 with type ef and the boot flag" "$(slotinfo 1)" "80 ef"
 assert "EE last: slot 2 keeps type 83" "$(slotinfo 2)" "00 83"
 assert "EE last: slot 3 is EE" "$(slotinfo 3)" "00 ee"
-assert "EE last: the disk reads hybrid" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "hybrid"
+assert "EE last: the disk reads hybrid" "$(mbrState /dev/sda)" "hybrid"
 
 newcase
 { echo "$HDR"; echo "table=$PROT"
