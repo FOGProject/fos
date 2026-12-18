@@ -200,8 +200,12 @@ function check_overlap(partition_names, partitions, new_part_name, new_start, ne
                     return 1;
                 }
             }
-        } else if (new_start >= p_start) {
-            if (new_start < p_start + p_size) {
+        } else if (!((partitions[new_part_name, "type"] == 5 || partitions[new_part_name, "type"] == "f") && p_number > 4)) {
+            # Two extents overlap when each starts before the other ends. The
+            # old test only caught a partition starting at or before new_start,
+            # and missed one that starts INSIDE the new extent. The MBR extended
+            # container (new) is exempt against its own logicals (p_number > 4).
+            if (new_start < p_start + p_size && p_start < new_start + new_size) {
                 printf("ERROR: new_start < p_start + p_size at (%s).\n", pName);
                 return 1;
             }
@@ -516,6 +520,13 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
         }
         # Add 0 sized parts to fixed size.
         if (p_size == 0) {
+            if (!match(fixedList, regex)) {
+                fixedList = fixedList":"p_number;
+            }
+        }
+        # A partition smaller than one alignment quantum cannot be scaled: the
+        # alignment below would round it to 0. Keep it at its captured size.
+        if (p_size > 0 && p_size < int(SECTOR_SIZE)) {
             if (!match(fixedList, regex)) {
                 fixedList = fixedList":"p_number;
             }
