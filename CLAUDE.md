@@ -190,6 +190,7 @@ tests/checks/fill-engine.sh   # sfdisk fill engine: 4Kn rescaling, GPT clamp, ab
 tests/checks/resize-engine.sh # capture-time shrink: 4Kn units, last-lba passthrough, round-up (ADR-0016)
 tests/checks/move-partition.sh # capture-time gap close: exact device-name lookup, sda1 vs sda14 (fos#189)
 tests/checks/mbr-extended.sh  # MBR extended/logical layouts: emission order, EBR gaps, container sizing
+tests/checks/hybrid-mbr.sh    # GPT hybrid MBR: capture records d<N>.hybrid, d<N>.mbr stays protective, a resizable capture puts the source table back; deploy rebuild (fos#283)
 tests/checks/capture-fixparts-guard.sh # a capture (type=up) never runs fixparts on the source; GPT-MBR refuses; deploy and mode tasks still repair (fos#283)
 tests/checks/wipe.sh          # wipeDisk() erase-primitive-per-device-class correctness
 tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths

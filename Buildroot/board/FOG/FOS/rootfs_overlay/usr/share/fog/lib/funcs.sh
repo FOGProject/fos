@@ -5087,6 +5087,7 @@ sfdiskPartitionFileName() { partitionFileName "$1" "$2" "partitions" sfdiskorigi
 sfdiskLegacyOriginalPartitionFileName() { partitionFileName "$1" "$2" "original.partitions" sfdisklegacyoriginalpartitionfilename; }
 sfdiskMinimumPartitionFileName() { partitionFileName "$1" "$2" "minimum.partitions" sfdiskminimumpartitionfilename; }
 fixedSizePartitionsFileName() { partitionFileName "$1" "$2" "fixed_size_partitions" fixed_size_file; }
+hybridMBRFileName() { partitionFileName "$1" "$2" "hybrid" hybridmbrfilename; }
 sfdiskOriginalPartitionFileName() {
     local imagePath="$1"  # e.g. /net/dev/foo
     local disk_number="$2"    # e.g. 1
@@ -5228,6 +5229,15 @@ savePartitionTablesAndBootLoaders() {
                 debugPause
                 handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
             fi
+            # fos#283: a hybrid MBR is recorded in d<N>.hybrid, and d<N>.mbr
+            # keeps a protective one so a deploy never writes the source's
+            # hybrid LBAs. A resizable capture recorded it already.
+            local table_type=""
+            local hybridmbrfilename=""
+            getPartitionTableType "$disk"
+            hybridMBRFileName "$imagePath" "$disk_number"
+            [[ ! -f $hybridmbrfilename && $table_type == GPT-HYBRID ]] && saveHybridMBR "$disk" "$imagePath" "$disk_number"
+            [[ -f $hybridmbrfilename ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
             flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
             echo "Done"
             ;;

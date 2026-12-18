@@ -1,0 +1,289 @@
+#!/bin/bash
+#
+# Assertion harness for the hybrid MBR support in partition-funcs.sh and
+# funcs.sh: saveHybridMBR, protectiveTableHex, writeMBRTable,
+# restoreSourceHybridMBR, and the capture wiring around them.
+#
+#   tests/checks/hybrid-mbr.sh   # run all cases, exit non-zero on any failure
+#
+# fos#283: a GPT disk that also carries a hybrid MBR (a Boot Camp Mac, an
+# ISO-style boot disk) was captured with its hybrid LBAs in d1.mbr, so a
+# deploy to a resized target wrote partition entries that pointed at the
+# wrong sectors. A capture now records the hybrid entries in d<N>.hybrid, keeps
+# a protective MBR in d<N>.mbr, and a resizable capture puts the source's own
+# table bytes back at the end.
+#
+# What this harness locks (capture side):
+#
+#   1. A Boot Camp layout (EE, AF, 07 with the boot flag) records an exact
+#      d1.hybrid. EE last, an unmatched entry (warned and omitted) and a disk
+#      where nothing matches (no file, warned) are covered too.
+#   2. savePartitionTablesAndBootLoaders on a hybrid source (mps/mpa) records
+#      the file, never writes the source, and leaves a protective table in
+#      d1.mbr. An existing d1.hybrid is not rewritten.
+#   3. The resizable path writes a protective table to the source, and
+#      restoreSourceHybridMBR puts the original LBA0 back byte for byte.
+#   4. resizePartition and restoreOriginalPartitions accept a hybrid disk.
+#
+# Mechanism: a sandbox copy of the libraries, PATH-shadowed dd, od-free disk
+# doubles over $SANDBOX/devs/sda.img (LBA0 only), and sgdisk, gdisk, blockdev,
+# sfdisk and flock doubles. The gdisk double reads the MBR state from the
+# image bytes, so a write to the "disk" changes what the next check sees.
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_LIB="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib"
+
+[[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
+
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+export SANDBOX
+REAL_DD="$(command -v dd)"
+export REAL_DD
+
+cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
+sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
+
+mkdir -p "$SANDBOX/devs"
+DISK="$SANDBOX/devs/sda.img"
+SECTORS=16777216
+export SECTORS
+
+STUBBIN="$SANDBOX/bin"
+mkdir -p "$STUBBIN"
+cat > "$STUBBIN/flock" <<'STUB'
+#!/bin/bash
+shift
+exec "$@"
+STUB
+# dd double: /dev/sda reads and writes go to the LBA0 image.
+cat > "$STUBBIN/dd" <<'STUB'
+#!/bin/bash
+args=()
+for a in "$@"; do
+    case $a in
+        if=/dev/sda) echo "read" >> "$SANDBOX/dd.reads"; a="if=$SANDBOX/devs/sda.img" ;;
+        of=/dev/sda) echo "write" >> "$SANDBOX/dd.writes"; a="of=$SANDBOX/devs/sda.img" ;;
+    esac
+    args+=("$a")
+done
+exec "$REAL_DD" "${args[@]}"
+STUB
+cat > "$STUBBIN/blockdev" <<'STUB'
+#!/bin/bash
+case $1 in
+    --getsize64) echo $((SECTORS * 512)) ;;
+    --getss) echo 512 ;;
+esac
+exit 0
+STUB
+# sgdisk double: -p prints the case's table, -b writes LBA0 plus a GPT header
+# in the backup layout, -v passes.
+cat > "$STUBBIN/sgdisk" <<'STUB'
+#!/bin/bash
+case $1 in
+    -p) cat "$SANDBOX/sgdisk.p" ;;
+    -b)
+        { head -c 512 "$SANDBOX/devs/sda.img"; printf 'EFI PART'; head -c 504 /dev/zero; } > "$2"
+        ;;
+esac
+exit 0
+STUB
+# gdisk double: the MBR state comes from the image bytes.
+cat > "$STUBBIN/gdisk" <<'STUB'
+#!/bin/bash
+ee=0 other=0
+for off in 450 466 482 498; do
+    t=$(od -An -v -tx1 -j$off -N1 "$SANDBOX/devs/sda.img" | tr -d ' ')
+    [[ $t == 00 ]] && continue
+    [[ $t == ee ]] && ee=1 || other=1
+done
+if [[ $ee -eq 1 && $other -eq 1 ]]; then st="hybrid"
+elif [[ $ee -eq 1 ]]; then st="protective"
+else st="MBR only"; fi
+echo "  MBR: $st"
+echo "  GPT: present"
+STUB
+cat > "$STUBBIN/sfdisk" <<'STUB'
+#!/bin/bash
+echo "label: gpt"
+STUB
+chmod +x "$STUBBIN"/*
+export PATH="$STUBBIN:$PATH"
+
+# shellcheck disable=SC1090
+. "$SANDBOX/funcs.sh" >/dev/null 2>&1
+runPartprobe() { :; }
+saveGRUB() { :; }
+debugPause() { :; }
+dots() { :; }
+handleWarning() { echo "$1" >> "$SANDBOX/warnings"; }
+handleError() { echo "handleError: $*" >> "$SANDBOX/errors"; exit 1; }
+# Count calls to saveHybridMBR without changing what it does.
+eval "$(declare -f saveHybridMBR | sed '1s/.*/origSaveHybridMBR ()/')"
+saveHybridMBR() { echo x >> "$SANDBOX/save.calls"; origSaveHybridMBR "$@"; }
+
+# --- fixtures ---------------------------------------------------------------
+le32() { printf '\\x%02x\\x%02x\\x%02x\\x%02x' $(($1 & 255)) $((($1 >> 8) & 255)) $((($1 >> 16) & 255)) $((($1 >> 24) & 255)); }
+# entry <boot hex> <type hex> <start> <size>: the escape string for one slot
+entry() { printf '\\x%02x\\xfe\\xff\\xff\\x%s\\xfe\\xff\\xff%s%s' $((16#$1)) "$2" "$(le32 "$3")" "$(le32 "$4")"; }
+EMPTY="$(printf '\\x00%.0s' {1..16})"
+mklba0() { { head -c 446 /dev/zero; printf '%b' "$1$2$3$4"; printf '\x55\xaa'; } > "$DISK"; }
+tablehex() { od -An -v -tx1 -j446 -N64 "$1" | tr -d ' \n'; }
+
+# GPT table of the Boot Camp style disk (start end size): 2048-206847,
+# 206848-821247, 821248-2097118.
+cat > "$SANDBOX/sgdisk.p" <<'TXT'
+Disk /dev/sda: 16777216 sectors, 8.0 GiB
+Sector size (logical): 512 bytes
+Partition table holds up to 128 entries
+Main partition table begins at sector 2 and ends at sector 33
+First usable sector is 34, last usable sector is 16777182
+
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1            2048          206847   100.0 MiB   EF00  EFI
+   2          206848          821247   300.0 MiB   AF00  Mac
+   3          821248         2097118   623.0 MiB   0700  Win
+TXT
+
+PROT="00000200eeffffff01000000ffffff00$(printf '%096d' 0)"
+
+fail=0
+img=""
+newcase() {
+    rm -rf "$SANDBOX/img" "$SANDBOX"/warnings "$SANDBOX"/errors "$SANDBOX"/save.calls \
+        "$SANDBOX"/dd.reads "$SANDBOX"/dd.writes "$SANDBOX"/fake.calls
+    mkdir -p "$SANDBOX/img"
+    img="$SANDBOX/img"
+}
+verdict() {
+    if [[ $2 == ok ]]; then echo "ok    $1"; else echo "FAIL  $1: $3"; fail=1; fi
+}
+# assert <name> <got> <want>
+assert() {
+    if [[ "$2" == "$3" ]]; then verdict "$1" ok; else verdict "$1" bad "got '${2//$'\n'/|}' wanted '${3//$'\n'/|}'"; fi
+}
+nlines() { [[ -f $1 ]] && wc -l < "$1" || echo 0; }
+
+# --- 1. saveHybridMBR -------------------------------------------------------
+HDR="# FOS hybrid MBR, disk 1 (fos#283). Read by restoreHybridMBR."
+EE="$(entry 00 ee 1 2097151)"
+
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+( type=up; saveHybridMBR /dev/sda "$img" 1 >/dev/null 2>&1 )
+want="$HDR
+table=00feffffeefeffff01000000ffff1f00""00feffffaffeffff0028030000600900""80feffff07feffff00880c00df771300$(printf '%032d' 0)
+slot=1 part=ee type=ee boot=00
+slot=2 part=2 type=af boot=00
+slot=3 part=3 type=07 boot=80"
+assert "Boot Camp (EE, AF, 07 boot) records the exact file" "$(cat "$img/d1.hybrid" 2>/dev/null)" "$want"
+assert "Boot Camp: no warning" "$(cat "$SANDBOX/warnings" 2>/dev/null)" ""
+
+newcase
+mklba0 "$(entry 80 ef 2048 204800)" "$(entry 00 83 206848 614400)" "$EE" "$EMPTY"
+( type=up; saveHybridMBR /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "EE last: slots keep MBR order" "$(grep '^slot' "$img/d1.hybrid" 2>/dev/null)" \
+"slot=1 part=1 type=ef boot=80
+slot=2 part=2 type=83 boot=00
+slot=3 part=ee type=ee boot=00"
+
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 00 83 999 5)" "$EMPTY"
+( type=up; saveHybridMBR /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "unmatched slot: omitted from the file" "$(grep '^slot' "$img/d1.hybrid" 2>/dev/null)" \
+"slot=1 part=ee type=ee boot=00
+slot=2 part=2 type=af boot=00"
+assert "unmatched slot: warning text" "$(cat "$SANDBOX/warnings" 2>/dev/null)" \
+"MBR entry 3 (type 0x83, start 999, size 5) on /dev/sda matches no GPT partition. It is not recreated on deploy."
+
+newcase
+mklba0 "$EE" "$(entry 00 83 999 5)" "$EMPTY" "$EMPTY"
+( type=up; saveHybridMBR /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "nothing matches: no file" "$([[ -e $img/d1.hybrid ]] && echo file || echo none)" "none"
+assert "nothing matches: warned twice" "$(nlines "$SANDBOX/warnings")" "2"
+
+# --- 2. protectiveTableHex and getDiskSectorCount ----------------------------
+assert "protectiveTableHex of 16777216 sectors" "$(protectiveTableHex 16777216)" "$PROT"
+assert "protectiveTableHex caps the size at 0xFFFFFFFF" \
+    "$(protectiveTableHex 9999999999 | cut -c25-32)" "ffffffff"
+assert "getDiskSectorCount divides bytes by the logical sector size" "$(getDiskSectorCount /dev/sda)" "16777216"
+
+# --- 3. mps/mpa: the hook in savePartitionTablesAndBootLoaders ---------------
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+cp "$DISK" "$SANDBOX/lba0.orig"
+( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
+assert "mps hybrid source: d1.hybrid recorded" "$(grep -c '^slot' "$img/d1.hybrid" 2>/dev/null)" "3"
+assert "mps hybrid source: d1.mbr table is protective" "$(tablehex "$img/d1.mbr")" "$PROT"
+assert "mps hybrid source: d1.mbr is still 1024 bytes" "$(wc -c < "$img/d1.mbr")" "1024"
+assert "mps hybrid source: d1.mbr keeps the EFI PART signature" "$(dd if="$img/d1.mbr" bs=1 skip=512 count=8 2>/dev/null)" "EFI PART"
+assert "mps hybrid source: the source disk is never written" "$(nlines "$SANDBOX/dd.writes")" "0"
+assert "mps hybrid source: the source bytes are unchanged" "$(cmp "$DISK" "$SANDBOX/lba0.orig" && echo same)" "same"
+
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+printf 'sentinel\n' > "$img/d1.hybrid"
+( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
+assert "existing d1.hybrid is not rewritten" "$(cat "$img/d1.hybrid")" "sentinel"
+assert "existing d1.hybrid: saveHybridMBR not called" "$(nlines "$SANDBOX/save.calls")" "0"
+assert "existing d1.hybrid: d1.mbr table is protective" "$(tablehex "$img/d1.mbr")" "$PROT"
+
+newcase
+mklba0 "$EE" "$EMPTY" "$EMPTY" "$EMPTY"
+( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
+assert "plain GPT source: no d1.hybrid, saveHybridMBR not called" \
+    "$([[ -e $img/d1.hybrid ]] && echo file || echo none)/$(nlines "$SANDBOX/save.calls")" "none/0"
+assert "plain GPT source: d1.mbr is the sgdisk -b copy" "$(tablehex "$img/d1.mbr")" "$(tablehex "$DISK")"
+
+# --- 4. resizable path -----------------------------------------------------
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+cp "$DISK" "$SANDBOX/lba0.orig"
+( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "resizable: d1.hybrid recorded" "$(grep -c '^slot' "$img/d1.hybrid" 2>/dev/null)" "3"
+assert "resizable: the source table is protective during the capture" "$(tablehex "$DISK")" "$PROT"
+assert "resizable: the source reads protective" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "protective"
+( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
+assert "resizable: the hook does not record it again" "$(nlines "$SANDBOX/save.calls")" "1"
+assert "resizable: d1.mbr table is protective" "$(tablehex "$img/d1.mbr")" "$PROT"
+( type=up; restoreSourceHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+assert "resizable: the source LBA0 is byte-identical after the put-back" "$(cmp "$DISK" "$SANDBOX/lba0.orig" && echo same)" "same"
+assert "resizable: the source reads hybrid again" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "hybrid"
+
+newcase
+mklba0 "$EE" "$(entry 00 83 999 5)" "$EMPTY" "$EMPTY"
+cp "$DISK" "$SANDBOX/lba0.orig"
+( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "resizable, nothing matches: the source is not written" "$(nlines "$SANDBOX/dd.writes")" "0"
+
+newcase
+mklba0 "$EE" "$EMPTY" "$EMPTY" "$EMPTY"
+( type=up; restoreSourceHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+assert "restoreSourceHybridMBR without a file is a no-op" "$(nlines "$SANDBOX/dd.writes")" "0"
+
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$EMPTY" "$EMPTY"
+( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
+# a put-back that cannot make the disk hybrid again warns and does not stop
+{ echo "$HDR"; echo "table=$PROT"; echo "slot=2 part=2 type=af boot=00"; } > "$img/d1.hybrid"
+( type=up; restoreSourceHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+assert "put-back that does not read hybrid warns" "$(cat "$SANDBOX/warnings")" \
+    "The hybrid MBR on /dev/sda could not be restored after the capture. The image is complete."
+
+# --- 5. a hybrid disk is a valid table type for the resize and restore -------
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$EMPTY" "$EMPTY"
+getDiskFromPartition() { disk=/dev/sda; }
+resizeSfdiskPartition() { echo "resize $*" >> "$SANDBOX/fake.calls"; }
+restoreSfdiskPartitions() { echo "restore $*" >> "$SANDBOX/fake.calls"; }
+printf 'label: gpt\n' > "$img/d1.partitions"
+( type=up; resizePartition /dev/sda2 1000 "$img" >/dev/null 2>&1; restoreOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "resizePartition and restoreOriginalPartitions accept a hybrid disk" \
+    "$(cat "$SANDBOX/fake.calls" 2>/dev/null)|$(cat "$SANDBOX/errors" 2>/dev/null)" \
+    "resize /dev/sda2 1000 $img
+restore /dev/sda $img/d1.partitions|"
+
+[[ $fail -eq 0 ]] && echo "PASS" || echo "FAIL"
+exit $fail

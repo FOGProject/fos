@@ -197,6 +197,8 @@ beginUpload() {
             for part in $parts; do
                 expandPartition "$part" "$fixed_size_partitions"
             done
+            # fos#283: put a hybrid MBR back on the source (no file: no-op)
+            restoreSourceHybridMBR "$hd" 1 "$imagePath"
             ;;
         mps)
             parts=""

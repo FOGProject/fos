@@ -97,6 +97,17 @@ tests/checks/capture-fixparts-guard.sh
                               # naming the disk, and fixparts never runs. A
                               # deploy and a mode task still run fixparts
                               # (fos#283)
+tests/checks/hybrid-mbr.sh
+                              # a GPT disk with a hybrid MBR (fos#283): a
+                              # capture records each hybrid entry in
+                              # d<N>.hybrid by matching it to a GPT partition,
+                              # warns about an entry that matches none, keeps
+                              # a protective table in d<N>.mbr, never writes
+                              # the source on mps/mpa, and on a resizable
+                              # capture puts the source's own table bytes
+                              # back. Disk doubles read and write an LBA0
+                              # image, and the gdisk double reads the MBR
+                              # state from those bytes
 tests/checks/ntfs-shrink-retry.sh
                               # the NTFS branch of shrinkPartition() when the
                               # ntfsresize dry run fails with ENOSPC (ntfs-3g

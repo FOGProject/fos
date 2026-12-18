@@ -592,6 +592,149 @@ hasGPT() {
     [[ $gpt == not ]] && hasgpt=0
 }
 #
+# Hybrid MBR support (fos#283). A hybrid disk is a GPT disk whose MBR also
+# lists up to three of the GPT partitions, so a BIOS machine can boot it.
+# A capture records the hybrid entries in d<N>.hybrid and stores a
+# protective MBR in d<N>.mbr. A deploy rebuilds the hybrid on the target.
+#
+# Prints the number of logical sectors on the disk.
+# $1 : device name of drive
+getDiskSectorCount() {
+    local disk="$1"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    echo $(( $(blockdev --getsize64 $disk) / $(blockdev --getss $disk) ))
+}
+#
+# Prints the 64 bytes of a protective MBR partition table as 128 hex
+# characters: one EE entry from LBA 1 across the disk, three empty entries.
+#
+# $1 : number of logical sectors on the disk
+protectiveTableHex() {
+    local sectors="$1"
+    [[ -z $sectors ]] && handleError "No sector count passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local protsize=$((sectors - 1))
+    [[ $protsize -gt 4294967295 ]] && protsize=4294967295
+    printf '00000200eeffffff01000000%02x%02x%02x%02x%096d' \
+        $((protsize & 255)) $(((protsize >> 8) & 255)) \
+        $(((protsize >> 16) & 255)) $(((protsize >> 24) & 255)) 0
+}
+#
+# Writes a 64 byte partition table (128 hex characters) at byte 446 of a
+# device or of an image file. Never truncates the target.
+#
+# $1 : device or file
+# $2 : the table as 128 hex characters
+writeMBRTable() {
+    local target="$1"
+    local tablehex="$2"
+    [[ -z $target ]] && handleError "No target passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ ${#tablehex} -eq 128 ]] || handleError "Partition table is not 64 bytes (${FUNCNAME[0]})\n   Args Passed: $*"
+    local escaped=""
+    local hexpos=0
+    for ((hexpos = 0; hexpos < 128; hexpos += 2)); do
+        escaped+="\\x${tablehex:hexpos:2}"
+    done
+    printf '%b' "$escaped" | dd of="$target" bs=1 seek=446 count=64 conv=notrunc >/dev/null 2>&1
+}
+#
+# Records the hybrid entries of the MBR of a GPT disk in d<N>.hybrid. Only
+# reads the disk. Each MBR entry is matched to the GPT partition with the same
+# start and size. An entry that matches none is warned about and left out.
+#
+# $1 : device name of drive
+# $2 : imagePath
+# $3 : disk number
+saveHybridMBR() {
+    local disk="$1"
+    local imagePath="$2"
+    local disk_number="$3"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local hybridmbrfilename=""
+    hybridMBRFileName "$imagePath" "$disk_number"
+    rm -f "$hybridmbrfilename"
+    local -a lba0=( $(dd if=$disk bs=512 count=1 2>/dev/null | od -An -v -tx1) )
+    if [[ ${#lba0[@]} -lt 512 ]]; then
+        handleWarning "Could not read the MBR of $disk. The hybrid MBR is not recorded."
+        return 1
+    fi
+    # "<number> <start> <size>" for each GPT partition
+    local gptparts=$(sgdisk -p $disk 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {print $1, $2, $3 - $2 + 1}')
+    local hslot=0
+    local hoff=0
+    local htype=""
+    local hboot=""
+    local hstart=0
+    local hsize=0
+    local hpart=""
+    local hmatched=0
+    local hlines=""
+    for ((hslot = 1; hslot <= 4; hslot++)); do
+        hoff=$((446 + 16 * (hslot - 1)))
+        htype="${lba0[hoff + 4]}"
+        [[ $htype == 00 ]] && continue
+        hboot=00
+        [[ ${lba0[hoff]} == 80 ]] && hboot=80
+        if [[ $htype == ee ]]; then
+            hlines+="slot=$hslot part=ee type=ee boot=$hboot"$'\n'
+            continue
+        fi
+        hstart=$((16#${lba0[hoff + 11]}${lba0[hoff + 10]}${lba0[hoff + 9]}${lba0[hoff + 8]}))
+        hsize=$((16#${lba0[hoff + 15]}${lba0[hoff + 14]}${lba0[hoff + 13]}${lba0[hoff + 12]}))
+        hpart=$(awk -v s=$hstart -v z=$hsize '$2 == s && $3 == z {print $1; exit}' <<< "$gptparts")
+        if [[ -z $hpart ]]; then
+            handleWarning "MBR entry $hslot (type 0x$htype, start $hstart, size $hsize) on $disk matches no GPT partition. It is not recreated on deploy."
+            continue
+        fi
+        if [[ $hmatched -ge 3 ]]; then
+            handleWarning "MBR entry $hslot (type 0x$htype, start $hstart, size $hsize) on $disk is a fourth hybrid partition. It is not recreated on deploy."
+            continue
+        fi
+        let hmatched+=1
+        hlines+="slot=$hslot part=$hpart type=$htype boot=$hboot"$'\n'
+    done
+    if [[ $hmatched -eq 0 ]]; then
+        handleWarning "The MBR of $disk lists no partition that matches a GPT partition. The image deploys as plain GPT."
+        return 1
+    fi
+    {
+        echo "# FOS hybrid MBR, disk $disk_number (fos#283). Read by restoreHybridMBR."
+        printf 'table=%s\n' "$(printf '%s' "${lba0[@]:446:64}")"
+        printf '%s' "$hlines"
+    } > "$hybridmbrfilename"
+}
+#
+# Puts the hybrid MBR table that a resizable capture recorded back on the
+# source disk, byte for byte. The capture changed it to a protective table.
+#
+# $1 : device name of drive
+# $2 : disk number
+# $3 : imagePath
+restoreSourceHybridMBR() {
+    local disk="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local hybridmbrfilename=""
+    hybridMBRFileName "$imagePath" "$disk_number"
+    [[ -f $hybridmbrfilename ]] || return 0
+    local origtable=$(awk -F= '$1 == "table" {print $2; exit}' "$hybridmbrfilename")
+    dots "Restoring the hybrid MBR on $disk"
+    writeMBRTable "$disk" "$origtable"
+    runPartprobe "$disk"
+    local mbrstate=$(gdisk -l $disk | awk '/^[ ]*MBR:/{print $2}')
+    if [[ $mbrstate != hybrid ]]; then
+        echo "Failed"
+        handleWarning "The hybrid MBR on $disk could not be restored after the capture. The image is complete."
+        return 1
+    fi
+    echo "Done"
+    debugPause
+}
+#
 # Detect the partition table type, then call the correct
 # resizePartition function
 #
@@ -610,7 +753,7 @@ resizePartition() {
     getDiskFromPartition "$part"
     getPartitionTableType "$disk"
     case $table_type in
-        MBR|GPT)
+        MBR|GPT|GPT-HYBRID)
             local sfdiskoriginalpartitionfilename=""
             local sfdisklegacyoriginalpartitionfilename=""
             resizeSfdiskPartition "$part" "$size" "$imagePath"
@@ -644,6 +787,23 @@ saveOriginalPartitions() {
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
             saveSfdiskPartitions "$disk" "$sfdiskoriginalpartitionfilename"
             ;;
+        GPT-HYBRID)
+            # fos#283: record the hybrid MBR, then give the source a
+            # protective one for the rest of the capture. A resizable capture
+            # puts the original bytes back at the end (restoreSourceHybridMBR).
+            local sfdiskoriginalpartitionfilename=""
+            local hybridmbrfilename=""
+            sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
+            saveSfdiskPartitions "$disk" "$sfdiskoriginalpartitionfilename"
+            saveHybridMBR "$disk" "$imagePath" "$disk_number"
+            hybridMBRFileName "$imagePath" "$disk_number"
+            if [[ -f $hybridmbrfilename ]]; then
+                dots "Converting hybrid MBR to protective for the capture"
+                writeMBRTable "$disk" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
+                runPartprobe "$disk"
+                echo "Done"
+            fi
+            ;;
         GPT-MBR)
             echo "Failed"
             debugPause
@@ -674,7 +834,7 @@ restoreOriginalPartitions() {
     local table_type=""
     getPartitionTableType "$disk"
     case $table_type in
-        MBR|GPT)
+        MBR|GPT|GPT-HYBRID)
             local sfdiskoriginalpartitionfilename=""
             local sfdisklegacyoriginalpartitionfilename=""
             local cmdtorun='restoreSfdiskPartitions'
