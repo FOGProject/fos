@@ -1350,6 +1350,23 @@ check "$RC" 0 'contentCleanup with a readonly ctToken in POSIX mode does not end
 has "$OUT" "past=yes" 'contentCleanup with a readonly ctToken in POSIX mode: the shell goes on'
 kl_run "$BASECMD victim=keep a;declare\${IFS}-rn\${IFS}ctToken=victim" '' 'contentCleanup >/dev/null 2>&1'
 has "$OUT" "victim=[keep]" 'contentCleanup with a readonly nameref ctToken: the variable it points at keeps its value'
+# A kernel-line "readonly n" must not stop the unset of the ct* and cu* names:
+# the unset lines are unrolled. contentClearValues() still loops over n, so
+# only the unset removes the values here.
+kl_run "$BASECMD a;readonly\${IFS}n=x" '' '
+    ctUrl=x ctPin=x ctToken=x ctManifest=x
+    cuUrl=x cuPin=x cuToken=x
+    contentCleanup >/dev/null 2>&1
+    for name in ctUrl ctPin ctToken ctManifest cuUrl cuPin cuToken; do
+        if ! declare -p "$name" >/dev/null 2>&1; then
+            echo "$name=unset"
+        fi
+    done
+'
+check "$RC" 0 'contentCleanup with a kernel-line readonly n: the shell goes on'
+for name in ctUrl ctPin ctToken ctManifest cuUrl cuPin cuToken; do
+    has "$OUT" "$name=unset" "contentCleanup with a kernel-line readonly n: $name is unset"
+done
 # A readonly name cannot be unset. Under set -e, or in POSIX mode (a readonly
 # POSIXLY_CORRECT), a failed unset would end the shell: the shell goes on, and
 # the readonly name stays set.
