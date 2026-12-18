@@ -1043,11 +1043,16 @@ saveOriginalPartitions() {
                     debugPause
                     handleError "Could not save the hybrid MBR of $disk to $hybridsrcfile. The source disk is unchanged. (${FUNCNAME[0]})\n   Args Passed: $*"
                 fi
-                echo "The source MBR of $disk is protective for the capture. The original is put back at the end or on an error."
+                # The caller (fog.upload) opened a "Saving original partition
+                # table" dots line. Close it here, before the notice, so the
+                # notice starts on its own line. A saveHybridMBR warning has
+                # already closed it ("Warning"), so close it only if open.
+                [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
+                echo " * The source MBR of $disk is protective for the capture. The original is put back at the end or on an error."
+                # No echo "Done" after this dots: the caller closes the line.
                 dots "Converting hybrid MBR to protective for the capture"
                 writeMBRTable "$disk" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
                 runPartprobe "$disk"
-                echo "Done"
             fi
             ;;
         GPT-MBR)

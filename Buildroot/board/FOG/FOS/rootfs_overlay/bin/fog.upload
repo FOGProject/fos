@@ -151,7 +151,8 @@ beginUpload() {
             swapUUIDFileName "$imagePath" 1
             echo -n "" > "$imagePath/d1.original.fstypes"
             echo -n "" > $swapuuidfilename
-            echo "Done"
+            # A warning inside saveOriginalPartitions may already have closed the line
+            [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
             debugPause
             echo " * Shrinking Partitions on disk"
             debugPause
