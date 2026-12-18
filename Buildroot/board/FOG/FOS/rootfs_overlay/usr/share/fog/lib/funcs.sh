@@ -1345,10 +1345,18 @@ readContentValues() {
         url="" pin="" token="" digest=""
     fi
     # A failed assignment must not leave the other values set.
-    if ! declare -g "$1=$url" 2>/dev/null ||
-        ! declare -g "$2=$pin" 2>/dev/null ||
-        ! declare -g "$3=$token" 2>/dev/null ||
-        { [[ $# -eq 4 ]] && ! declare -g "$4=$digest" 2>/dev/null; }; then
+    if ! {
+        if [[ $mode == upload ]]; then
+            declare -g cuUrl="$url" &&
+                declare -g cuPin="$pin" &&
+                declare -g cuToken="$token"
+        else
+            declare -g ctUrl="$url" &&
+                declare -g ctPin="$pin" &&
+                declare -g ctToken="$token" &&
+                declare -g ctManifest="$digest"
+        fi
+    } 2>/dev/null; then
         contentClearValues "$@"
         return 1
     fi
