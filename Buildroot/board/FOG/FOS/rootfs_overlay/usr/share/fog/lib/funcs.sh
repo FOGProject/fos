@@ -6021,8 +6021,11 @@ restorePartition() {
 captureAutoRepairEnabled() {
     [[ $captureautorepair != 0 ]]
 }
+# $1 is the disk. $2 is optional: why the table needs repair, for the Task Log
+# warning on a capture. The default is the sgdisk -v check that most callers make.
 runFixparts() {
     local disk="$1"
+    local reason="${2:-sgdisk -v failed}"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local repairedcapture=0
     if [[ $type == up ]]; then
@@ -6044,7 +6047,7 @@ runFixparts() {
     runPartprobe "$disk"
     # The repair changed the source disk. handleWarning reports it to the server,
     # so it lands in the Task Log.
-    [[ $repairedcapture -eq 1 ]] && handleWarning "FOS repaired the partition table on $disk with fixparts before the capture (sgdisk -v failed). The source disk was changed. Set captureautorepair=0 to stop the capture instead."
+    [[ $repairedcapture -eq 1 ]] && handleWarning "FOS repaired the partition table on $disk with fixparts before the capture ($reason). The source disk was changed. Set captureautorepair=0 to stop the capture instead."
 }
 killStatusReporter() {
     dots "Stopping FOG Status Reporter"

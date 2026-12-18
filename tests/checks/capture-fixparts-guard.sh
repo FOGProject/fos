@@ -209,6 +209,14 @@ if [[ -z $(errors) && $(fixparts_calls) -eq 1 && -f $SANDBOX/saves ]]; then
 else
     verdict "saveOriginalPartitions GPT-MBR, default, type becomes MBR: capture continues" bad "errors='$(errors)' fixparts calls=$(fixparts_calls)"
 fi
+# sgdisk -v passed on this disk, so the Task Log warning must name the real
+# reason, not "sgdisk -v failed".
+w="$(cat "$SANDBOX/warnings" 2>/dev/null)"
+if [[ $w == *"before the capture (MBR with leftover GPT data)."* && $w != *"sgdisk -v failed"* ]]; then
+    verdict "saveOriginalPartitions GPT-MBR, default: warning names leftover GPT data" ok
+else
+    verdict "saveOriginalPartitions GPT-MBR, default: warning names leftover GPT data" bad "warnings='$w'"
+fi
 
 # A handleError that returns (a double, never the real one) must not fall
 # through to fixparts: the guard returns 1 by itself.

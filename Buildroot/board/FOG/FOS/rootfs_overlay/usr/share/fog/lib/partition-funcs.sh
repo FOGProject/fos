@@ -1037,7 +1037,7 @@ saveOriginalPartitions() {
             # $4 = repaired, so a table that stays GPT-MBR ends in handleError
             # and never loops.
             if [[ $4 != repaired ]] && captureAutoRepairEnabled; then
-                runFixparts "$disk"
+                runFixparts "$disk" "MBR with leftover GPT data"
                 saveOriginalPartitions "$disk" "$imagePath" "$disk_number" repaired
                 return
             fi
