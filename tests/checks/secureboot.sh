@@ -772,13 +772,13 @@ check "39e. a PK that is not FOG's after the write -> rc 2" \
 new_case; make_firmware 1 0; FAKE_PK_FOREIGN=1
 GOT="$(lib 'sbEnroll handleError')"
 check "39f. ... and the task reports it as unconfirmed" \
-    "$(grep -c '^HANDLEERROR: Automatic Secure Boot enrollment failed: Platform Key does not match' <<<"$GOT")" "1"
+    "$(grep -c '^HANDLEERROR: Automatic Secure Boot enrollment could not be confirmed' <<<"$GOT")" "1"
 check "39f2. ... without claiming Setup Mode" \
     "$(grep -c 'still in Setup Mode' <<<"$GOT")" "0"
 
 new_case; make_firmware 1 0; FAKE_PK_DECLINED=1
-check "39g. no PK stored -> the task reports missing readback" \
-    "$(lib 'sbEnroll handleError' | grep -c 'Platform Key is absent or unreadable')" "1"
+check "39g. no PK stored -> the task says it is still in Setup Mode" \
+    "$(lib 'sbEnroll handleError' | grep -c 'still in Setup Mode')" "1"
 
 # 40. Happy path: all three written, firmware left Setup Mode.
 new_case; make_firmware 1 0
@@ -1072,15 +1072,18 @@ hashes=$(lib '
     done' | paste -sd' ' -)
 export hashes
 
+nonce=$(printf "%064d" 42)
+export nonce
+
 registration() {
     lib "
         sbenroll='$1'; serverStatus='${2-200}'
-        serverBody=\"${3-#!register-ok-v1 42 setup $hashes}\"
+        serverBody=\"${3-#!register-ok-v1 42 setup $hashes $nonce}\"
         sbRegistrationReply
         serverBody='inventory response'
         callServer() {
             echo \"registration report \$2\" >> \"\$SANDBOX/calls\"
-            echo \"registration timeout \$3\" >> \"\$SANDBOX/calls\"
+            echo \"registration timeout \$3 \$4\" >> \"\$SANDBOX/calls\"
             serverBody='##ok'
             case '${4-0}' in
                 1) serverBody=''; return 1 ;;
@@ -1116,14 +1119,14 @@ for scenario in user-enabled user-disabled bios unreadable ia32; do
         ia32) make_firmware 1 0 32 ;;
     esac
     registration "" >/dev/null
-    check "$scenario does not request a completion window" "$(lib 'sbRegistrationRequest')" '&regsb=0'
+    check "$scenario does not request a completion window" "$(lib 'sbRegistrationRequest')" '&regsb=0&regsbnonce=1'
     check "$scenario skips writes and MOK and closes a previously opened window" \
-        "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c 'result=none$' "$SANDBOX/calls")" '0|1'
+        "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c "result=none&nonce=$nonce$" "$SANDBOX/calls")" '0|1'
 done
 new_case; make_firmware 0 0
 got=$(registration true)
 check "legacy wins and stages MOK only once" \
-    "$(grep -c 'mokutil --import' "$SANDBOX/calls")|$(grep -c 'result=none$' "$SANDBOX/calls")|${got##*$'\n'}" \
+    "$(grep -c 'mokutil --import' "$SANDBOX/calls")|$(grep -c "result=none&nonce=$nonce$" "$SANDBOX/calls")|${got##*$'\n'}" \
     '1|1|outcome=mok wrote=1'
 
 for failure in FAKE_AUTH_FAIL=PK FAKE_DD_FAIL=KEK FAKE_PK_DECLINED=1 FAKE_PK_FOREIGN=1; do
@@ -1132,12 +1135,12 @@ for failure in FAKE_AUTH_FAIL=PK FAKE_DD_FAIL=KEK FAKE_PK_DECLINED=1 FAKE_PK_FOR
     [[ $failure != FAKE_AUTH_FAIL=* ]] || wrote=0
     got=$(registration "")
     check "$failure warns, closes the window and tracks a possible write" \
-        "$(grep -c '^HANDLEWARNING:' <<< "$got")|$(grep -c 'result=none$' "$SANDBOX/calls")|${got##*$'\n'}" \
+        "$(grep -c '^HANDLEWARNING:' <<< "$got")|$(grep -c "result=none&nonce=$nonce$" "$SANDBOX/calls")|${got##*$'\n'}" \
         "1|1|outcome= wrote=$wrote"
 done
 
 new_case; make_firmware 1 0
-got=$(registration "" 200 "#!register-ok-v1 42 setup $hashes" 1)
+got=$(registration "" 200 "#!register-ok-v1 42 setup $hashes $nonce" 1)
 check "a lost report response does not trigger a second firmware write" \
     "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'did not confirm the report' <<< "$got")|${got##*$'\n'}" \
     '3|1|outcome=db wrote=1'
@@ -1152,10 +1155,10 @@ registration true 200 '#!register-refused-v1' >/dev/null
 check "explicit refusal does not fall back to legacy enrollment" "$(wc -l < "$SANDBOX/calls")" "0"
 
 new_case; make_firmware 1 0
-check "Setup Mode requests a completion window" "$(lib 'sbRegistrationRequest')" '&regsb=1'
-got=$(registration true 200 "#!register-ok-v1 42 setup $hashes" once)
+check "Setup Mode requests a completion window" "$(lib 'sbRegistrationRequest')" '&regsb=1&regsbnonce=1'
+got=$(registration true 200 "#!register-ok-v1 42 setup $hashes $nonce" once)
 check "both options write once and retry only the same report after a lost response" \
-    "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'result=db' "$SANDBOX/calls")|$(grep '^registration report ' "$SANDBOX/calls" | sort -u | wc -l)|$(grep -c '^registration timeout 5$' "$SANDBOX/calls")|$(grep -c 'recorded by FOG' <<< "$got")" '3|2|1|2|1'
+    "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'result=db' "$SANDBOX/calls")|$(grep '^registration report ' "$SANDBOX/calls" | sort -u | wc -l)|$(grep -c '^registration timeout 5 stdin$' "$SANDBOX/calls")|$(grep -c 'recorded by FOG' <<< "$got")" '3|2|1|2|1'
 
 new_case; make_firmware 1 0
 rm -f "$EFIVARS/SecureBoot-$GLOBAL_GUID"
@@ -1167,9 +1170,9 @@ new_case; make_firmware 1 0
 badHashes="${hashes% *} $(printf '%064d' 0)"
 for legacy in "" true; do
     new_case; make_firmware 1 0
-    got=$(registration "$legacy" 200 "#!register-ok-v1 42 setup $badHashes")
+    got=$(registration "$legacy" 200 "#!register-ok-v1 42 setup $badHashes $nonce")
     check "changed AuthVar fails before writing with sbenroll='$legacy'" \
-        "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c 'PK.auth does not match' <<< "$got")|$(grep -c 'result=none$' "$SANDBOX/calls")" '0|1|1'
+        "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c 'PK.auth does not match' <<< "$got")|$(grep -c "result=none&nonce=$nonce$" "$SANDBOX/calls")" '0|1|1'
 done
 
 new_case; make_firmware 1 0
@@ -1186,12 +1189,37 @@ got=$(lib '
         fi
     }
     serverStatus=200
-    serverBody="#!register-ok-v1 42 setup $hashes"
+    serverBody="#!register-ok-v1 42 setup $hashes $nonce"
     sbRegistrationReply
     callServer() { serverBody="##ok"; }
     sbEnrollAtRegistration mac=00:11:22:33:44:55')
 check "losing Setup Mode after the downloads cannot write or stage MOK" \
     "$(grep -Ec '^(dd |mokutil )' "$SANDBOX/calls")|$(grep -c 'no longer reports Setup Mode' <<< "$got")" '0|1'
+
+new_case; make_firmware 1 0
+got=$(registration "" 200 "#!register-ok-v1 42 setup $hashes $nonce")
+check "registration returns the nonce in the report without printing it" \
+    "$(grep -c "result=db&nonce=$nonce&cert=" "$SANDBOX/calls")|$(grep -c "$nonce" <<< "$got")" '1|0'
+
+new_case; make_firmware 1 0
+got=$(registration true 200 "#!register-ok-v1 42 setup $hashes")
+check "an older nonce-less manifest cannot fall back to legacy writes" \
+    "$(grep -Ec '^(dd |registration report)' "$SANDBOX/calls")|$(grep -c '^HANDLEWARNING:' <<< "$got")" '0|1'
+check "malformed and duplicate replies keep nonce out of the console output" "$(lib '
+    serverStatus=200
+    serverBody=$(printf "OK\n#!register-ok-v1 42 setup %s %s\n#!register-ok-v1 42 setup %s %s" "$hashes" "$nonce" "$hashes" "$nonce")
+    sbRegistrationReply
+    printf "%s|%s" "$sbRegistrationMode" "$sbRegistrationMessage"')" 'setup-unavailable|OK'
+
+check "HTTP error output also omits a nonce-bearing protocol line" "$(lib '
+    serverStatus=500
+    serverBody=$(printf "Error\n#!register-ok-v1 42 setup %s %s" "$hashes" "$nonce")
+    sbRegistrationReply
+    printf "%s|%s" "$sbRegistrationMode" "$sbRegistrationMessage"')" 'refused|Error'
+
+new_case; make_firmware 1 0
+check "native Enroll task retains the original success guidance" \
+    "$(lib 'sbEnroll handleError' | grep -c 'The machine has left Setup Mode. Secure Boot enforcement takes effect on')" '1'
 
 echo "----"
 echo "$PASS passed, $FAIL failed"

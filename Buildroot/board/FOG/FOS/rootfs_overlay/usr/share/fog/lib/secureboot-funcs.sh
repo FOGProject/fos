@@ -808,7 +808,32 @@ sbEnroll() {
         if [[ $checkRegistrationFiles -eq 0 ]]; then
             sbEnrollWrote=1
         fi
-        if [[ $dbResult -ne 0 ]]; then
+        if [[ $checkRegistrationFiles -eq 0 ]]; then
+            case $dbResult in
+                0) ;;
+                1)
+                    echo "Failed"
+                    debugPause
+                    # Deliberately spells out the state the machine is left in.
+                    # rc 1 means PK reads back absent, so the platform is still in
+                    # Setup Mode and still boots exactly what it booted before --
+                    # that is worth saying, because "Secure Boot enrollment failed"
+                    # otherwise reads like the machine may now be unbootable, and
+                    # someone will make an unnecessary trip to the firmware screen.
+                    "$fail" "Automatic Secure Boot enrollment failed. ($0)\n   This machine is still in Setup Mode and still boots as it did before;\n   nothing has been made unbootable.\n   Check that ${web}service/secureboot/ serves PK.auth, KEK.auth and db.auth --\n   the FOG server needs efitools installed to produce them."
+                    return 1
+                    ;;
+                *)
+                    echo "Failed"
+                    debugPause
+                    # rc 2: a PK is present, and it is not this server's. The
+                    # platform may have left Setup Mode, so the message must not
+                    # say otherwise.
+                    "$fail" "Automatic Secure Boot enrollment could not be confirmed. ($0)\n   After the write, the platform key is not the one this FOG server publishes.\n   This machine may no longer be in Setup Mode.\n   Check the Secure Boot key pages in the firmware setup before you turn\n   Secure Boot enforcement on."
+                    return 1
+                    ;;
+            esac
+        elif [[ $dbResult -ne 0 ]]; then
             echo "Failed"
             debugPause
             "$fail" "Automatic Secure Boot enrollment failed: $sbEnrollDbFailure. Check the firmware state and the server's Secure Boot files."
@@ -832,8 +857,13 @@ sbEnroll() {
         echo "   certificates were enrolled alongside it, so Windows and FOG's own"
         echo "   signed PXE chain both still boot."
         echo
-        echo " Reboot and verify User Mode, Secure Boot enforcement and a trusted boot."
-        echo " Enable Secure Boot in the firmware if the platform requires it."
+        if [[ $checkRegistrationFiles -eq 0 ]]; then
+            echo " The machine has left Setup Mode. Secure Boot enforcement takes effect on"
+            echo " the next boot; turn it on in the firmware if it is not already."
+        else
+            echo " Reboot and verify User Mode, Secure Boot enforcement and a trusted boot."
+            echo " Enable Secure Boot in the firmware if the platform requires it."
+        fi
         echo "=============================================================================="
         echo
         sbOutcome="db"
@@ -901,9 +931,9 @@ sbEnroll() {
 # Only clients ready to use Route C open a server-side completion window.
 sbRegistrationRequest() {
     if [[ $(sbState strict) == setup && $(sbPlatformBits) != 32 ]]; then
-        echo '&regsb=1'
+        echo '&regsb=1&regsbnonce=1'
     else
-        echo '&regsb=0'
+        echo '&regsb=0&regsbnonce=1'
     fi
 }
 
@@ -911,42 +941,36 @@ sbRegistrationRequest() {
 sbRegistrationReply() {
     sbRegistrationID=""
     sbRegistrationMode=""
-    sbRegistrationMessage="$serverBody"
+    sbRegistrationNonce=""
+    sbRegistrationMessage=""
     sbRegistrationHashes=()
-    local line ack="" id="" mode="" count=0
-    local pattern='^#!register-ok-v1 ([1-9][0-9]*)( (setup-unavailable|setup ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})))?$'
-    [[ $serverStatus == 200 ]] || return 0
+    local line ack="" count=0 refused=0
+    local pattern='^#!register-ok-v1 ([1-9][0-9]*)( (setup-unavailable|setup ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})))?$'
+    # Never print a protocol line, even if malformed or supplied with an error.
     while IFS= read -r line; do
-        if [[ $line == '#!register-refused-v1' ]]; then
-            sbRegistrationMode=refused
-            sbRegistrationHashes=()
-            sbRegistrationMessage="${serverBody%$'\n'$line}"
-            return 0
-        fi
-        [[ $line == '#!register-ok-v1 '* ]] || continue
-        if [[ ! $line =~ $pattern ]]; then
-            sbRegistrationHashes=()
-            sbRegistrationMode=setup-unavailable
-            return 0
-        fi
-        (( ++count ))
-        ack="$line"
-        id="${BASH_REMATCH[1]}"
-        if [[ -n ${BASH_REMATCH[4]} ]]; then
-            mode=setup
-            sbRegistrationHashes=("${BASH_REMATCH[@]:4}")
-        elif [[ ${BASH_REMATCH[3]} == setup-unavailable ]]; then
-            mode=setup-unavailable
-        fi
+        case $line in
+            '#!register-refused-v1') refused=1 ;;
+            '#!register-ok-v1'*) (( ++count )); ack="$line" ;;
+            *) sbRegistrationMessage+="${sbRegistrationMessage:+$'\n'}$line" ;;
+        esac
     done <<< "$serverBody"
-    if [[ $count == 1 ]]; then
-        sbRegistrationID="$id"
-        sbRegistrationMode="$mode"
-        if [[ $serverBody == *$'\n'"$ack" ]]; then
-            sbRegistrationMessage="${serverBody%$'\n'"$ack"}"
+
+    if [[ $serverStatus != 200 ]]; then
+        [[ $count -eq 0 && $refused -eq 0 ]] || sbRegistrationMode=refused
+        return 0
+    fi
+    if [[ $refused -eq 1 ]]; then
+        sbRegistrationMode=refused
+    elif [[ $count -eq 1 && $ack =~ $pattern ]]; then
+        sbRegistrationID="${BASH_REMATCH[1]}"
+        if [[ -n ${BASH_REMATCH[8]} ]]; then
+            sbRegistrationMode=setup
+            sbRegistrationHashes=("${BASH_REMATCH[@]:4:4}")
+            sbRegistrationNonce="${BASH_REMATCH[8]}"
+        elif [[ ${BASH_REMATCH[3]} == setup-unavailable ]]; then
+            sbRegistrationMode=setup-unavailable
         fi
-    elif [[ $count -gt 1 ]]; then
-        sbRegistrationHashes=()
+    elif [[ $count -gt 0 ]]; then
         sbRegistrationMode=setup-unavailable
     fi
 }
@@ -989,15 +1013,16 @@ sbEnrollAtRegistration() {
         return "$rc"
     fi
 
-    report="${registrationIdentity}&regcomplete=sb-v1&registeredid=$sbRegistrationID&result=$outcome"
+    report="${registrationIdentity}&regcomplete=sb-v1&registeredid=$sbRegistrationID&result=$outcome&nonce=$sbRegistrationNonce"
     [[ $outcome == db ]] && report+="&cert=$sbFingerprint"
     # Retry only the POST after a failed request. The server may already have
     # committed; completing twice is harmless and never repeats firmware I/O.
-    if { callServer "${web}service/auto.register.php" "$report" 5 ||
-        callServer "${web}service/auto.register.php" "$report" 5; } && [[ $serverBody == '##ok' ]]; then
+    if { callServer "${web}service/auto.register.php" "$report" 5 stdin ||
+        callServer "${web}service/auto.register.php" "$report" 5 stdin; } && [[ $serverBody == '##ok' ]]; then
         [[ $outcome != db ]] || echo " * Secure Boot enrollment recorded by FOG."
     elif [[ $outcome == db ]]; then
         echo " * Secure Boot keys were installed locally, but FOG did not confirm the report: ${serverReason:-unrecognized reply}."
     fi
+    sbRegistrationNonce=""
     return "$rc"
 }

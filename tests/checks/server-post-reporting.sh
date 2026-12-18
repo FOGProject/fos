@@ -74,6 +74,12 @@ echo verified > "$SANDBOX/fog.tls"
 cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" > "$SANDBOX/curl.argv"
+for arg in "$@"; do
+    if [[ $arg == --data-binary ]]; then
+        cat > "$SANDBOX/curl.body"
+        break
+    fi
+done
 [[ ${FAKE_CURL_RC:-0} -ne 0 ]] && exit "$FAKE_CURL_RC"
 printf '%s' "${FAKE_BODY-}"
 # The tail comes from the -w string callServer passed (tests/lib/curl-writeout.sh).
@@ -105,7 +111,11 @@ drive() {
         export PATH="$STUBBIN:$PATH" SANDBOX="$SANDBOX"
         export FAKE_CURL_RC FAKE_CODE FAKE_BODY
         . "$SANDBOX/funcs.sh" >/dev/null 2>&1
-        callServer "http://fog.example/service/Post_Stage2.php" "mac=00:11:22:33:44:55"
+        if [[ $# -eq 0 ]]; then
+            callServer "http://fog.example/service/Post_Stage2.php" "mac=00:11:22:33:44:55"
+        else
+            callServer "http://fog.example/service/Post_Stage2.php" "$@"
+        fi
         rc=$?
         printf 'RC=%s\n' "$rc"
         printf 'STATUS=%s\n' "$serverStatus"
@@ -291,6 +301,19 @@ while read -r hit; do
     err="$err $b"
 done < <(grep -rn '=\$(curl \|=`curl ' "$OVERLAY" 2>/dev/null)
 note "11. raw curl reads a reply only in the documented exceptions" "$err"
+
+# The registration request keeps the nonce and the other POST fields in stdin.
+body='result=db&nonce=synthetic-secret'
+out=$(FAKE_BODY='##ok' drive "$body" 5 stdin)
+err=""
+[[ $(field RC "$out") == 0 && $(field BODY "$out") == '##ok' ]] || err="bad response"
+[[ $(cat "$SANDBOX/curl.body") == "$body" ]] || err="$err POST body not received on stdin"
+grep -Fxq -- '--data-binary' "$SANDBOX/curl.argv" || err="$err missing --data-binary"
+grep -Fxq -- '@-' "$SANDBOX/curl.argv" || err="$err missing stdin argument"
+if grep -Fq 'synthetic-secret' "$SANDBOX/curl.argv" || [[ $out == *synthetic-secret* ]]; then
+    err="$err nonce appeared in argv or output"
+fi
+note "12. sensitive POST data is passed through stdin" "$err"
 
 echo
 echo "passed: $PASS   failed: $FAIL"
