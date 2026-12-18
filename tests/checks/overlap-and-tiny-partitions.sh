@@ -159,11 +159,20 @@ sector-size: 512
 /dev/sda5 : start=        4064, size=      150000, type=83
 /dev/sda6 : start=      154128, size=      200000, type=83
 EOF
-    OUT="$(awk_run -v action=resize -v target=/dev/sda1 -v sizePos=$(( 3000 * 512 )) -v diskSize=1000000 -- "$SANDBOX/ext.$ext" 2>&1)"
+    # 2016 sectors ends sda1 in the EBR gap (4000-4064): it overlaps the container
+    # but no logical, so only the primary-vs-container test can refuse it.
+    OUT="$(awk_run -v action=resize -v target=/dev/sda1 -v sizePos=$(( 2016 * 512 )) -v diskSize=1000000 -- "$SANDBOX/ext.$ext" 2>&1)"
     if [[ $OUT == *"ERROR:"* && $(psize <(printf '%s\n' "$OUT") /dev/sda1) -eq 1000 ]]; then
         pass "type $ext container: a primary resized over the container's start is refused"
     else
         fail "primary over type $ext container" "$OUT"
+    fi
+    # 1952 sectors ends sda1 exactly at the container's start: adjacent, not overlapping.
+    OUT="$(awk_run -v action=resize -v target=/dev/sda1 -v sizePos=$(( 1952 * 512 )) -v diskSize=1000000 -- "$SANDBOX/ext.$ext" 2>&1)"
+    if [[ $OUT != *"ERROR:"* && $(psize <(printf '%s\n' "$OUT") /dev/sda1) -eq 1952 ]]; then
+        pass "type $ext container: a primary ending at the container's start is accepted"
+    else
+        fail "primary next to type $ext container" "$OUT"
     fi
     OUT="$(awk_run -v action=resize -v target=/dev/sda2 -v sizePos=$(( 410000 * 512 )) -v diskSize=1000000 -- "$SANDBOX/ext.$ext" 2>&1)"
     if [[ $OUT != *"ERROR:"* && $(psize <(printf '%s\n' "$OUT") /dev/sda2) -eq 410000 ]]; then
