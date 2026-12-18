@@ -107,6 +107,11 @@ tests/checks/move-partition.sh
                               # is looked up by its exact device name, so sda1
                               # never also matches sda14/sda15 (Debian/Ubuntu
                               # cloud images, fos#189)
+tests/checks/overlap-and-tiny-partitions.sh
+                              # two-way overlap test in procsfdisk.awk
+                              # check_overlap, 1-sector partitions kept by
+                              # filldisk, a refused move left in place, and
+                              # type 5/f/85 extended containers (fos#286)
 tests/checks/capture-fixparts-guard.sh
                               # runFixparts() on a capture (type=up): the
                               # source disk is never repaired, so a failed

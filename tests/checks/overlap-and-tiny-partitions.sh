@@ -144,6 +144,51 @@ else
     fail "resize that fits" "$OUT"
 fi
 
+# 1b. MBR extended containers, type 5 and 85 (Linux extended): a primary may not
+#     overlap the container, and the container may be resized over its logicals.
+for ext in 5 85; do
+cat > "$SANDBOX/ext.$ext" <<EOF
+label: dos
+label-id: 0x12345678
+device: /dev/sda
+unit: sectors
+sector-size: 512
+
+/dev/sda1 : start=        2048, size=        1000, type=83
+/dev/sda2 : start=        4000, size=      400000, type=$ext
+/dev/sda5 : start=        4064, size=      150000, type=83
+/dev/sda6 : start=      154128, size=      200000, type=83
+EOF
+    OUT="$(awk_run -v action=resize -v target=/dev/sda1 -v sizePos=$(( 3000 * 512 )) -v diskSize=1000000 -- "$SANDBOX/ext.$ext" 2>&1)"
+    if [[ $OUT == *"ERROR:"* && $(psize <(printf '%s\n' "$OUT") /dev/sda1) -eq 1000 ]]; then
+        pass "type $ext container: a primary resized over the container's start is refused"
+    else
+        fail "primary over type $ext container" "$OUT"
+    fi
+    OUT="$(awk_run -v action=resize -v target=/dev/sda2 -v sizePos=$(( 410000 * 512 )) -v diskSize=1000000 -- "$SANDBOX/ext.$ext" 2>&1)"
+    if [[ $OUT != *"ERROR:"* && $(psize <(printf '%s\n' "$OUT") /dev/sda2) -eq 410000 ]]; then
+        pass "type $ext container resized over its logicals is accepted"
+    else
+        fail "resize of a type $ext container" "$OUT"
+    fi
+    FILL="$SANDBOX/fill.ext.$ext"
+    awk_run -v action=filldisk -v target=/dev/sda -v sizePos=4000000 -v diskSize=4000000 -v MIN_START=2048 \
+        -- "$SANDBOX/ext.$ext" > "$FILL" 2>&1
+    RC=$?
+    cs=$(sed -n 's#^/dev/sda2 : start= *\([0-9]*\),.*#\1#p' "$FILL"); cz=$(psize "$FILL" /dev/sda2)
+    inside=1
+    for n in 5 6; do
+        ls=$(sed -n "s#^/dev/sda$n : start= *\([0-9]*\),.*#\1#p" "$FILL"); lz=$(psize "$FILL" /dev/sda$n)
+        (( ls >= cs && ls + lz <= cs + cz )) || inside=0
+    done
+    if [[ $RC -eq 0 && $inside -eq 1 ]]; then
+        pass "filldisk with a type $ext container keeps the logicals inside it"
+    else
+        fail "filldisk with a type $ext container" "rc=$RC container=$cs+$cz
+$(cat "$FILL")"
+    fi
+done
+
 # ---------------------------------------------------------------------------
 # 2. movePartition: ROOT-B (p5) moved after KERN-B (p4) would land on OEM (p8).
 run_moves() {
