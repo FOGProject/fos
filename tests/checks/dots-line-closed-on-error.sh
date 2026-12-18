@@ -11,7 +11,8 @@
 # the line, the first row of "#" of the banner landed on the same line as the dots.
 #
 # dots() now sets dotsOpen=1 and dotsEnd() clears it. handleError and handleWarning
-# close an open line with "Failed" before they print anything. A caller that has
+# close an open line before they print anything: "Failed" for handleError, "Warning"
+# for handleWarning, whose task goes on. A caller that has
 # already closed the line with dotsEnd gets no second status word.
 #
 # Mechanism mirrors tests/checks/error-report.sh: a sandbox copy of funcs.sh, and a
@@ -75,10 +76,10 @@ fi
 # 2. The same for handleWarning.
 run_case 'dots "Setting partition type"; handleWarning "could not set it"'
 first="$(printf '%s\n' "$OUT" | sed -n 1p)"
-if [[ $first == " * Setting partition type"*"Failed" && "$(firstbanner)" == 2 ]]; then
-    pass "handleWarning closes an open dots line with Failed"
+if [[ $first == " * Setting partition type"*"Warning" && "$(firstbanner)" == 2 ]]; then
+    pass "handleWarning closes an open dots line with Warning"
 else
-    fail "handleWarning closes an open dots line with Failed" "first line: '$first', banner on '$(firstbanner)'"
+    fail "handleWarning closes an open dots line with Warning" "first line: '$first', banner on '$(firstbanner)'"
 fi
 
 # 3. A caller that closed the line already: one Failed, no second one.

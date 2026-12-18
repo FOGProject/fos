@@ -4722,7 +4722,8 @@ handleError() {
 handleWarning() {
     local str="$1"
     # A dots() line is still open: close it so the banner starts on its own line.
-    [[ $dotsOpen -eq 1 ]] && dotsEnd "Failed"
+    # The task goes on after a warning, so the line reads Warning, not Failed.
+    [[ $dotsOpen -eq 1 ]] && dotsEnd "Warning"
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                        A warning has been detected!                        #"

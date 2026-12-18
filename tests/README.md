@@ -96,7 +96,8 @@ tests/checks/sfdisk-quoted-commas.sh
 tests/checks/dots-line-closed-on-error.sh
                               # a dots() line still open when handleError or
                               # handleWarning prints its banner: the line is
-                              # closed with Failed and the banner starts on
+                              # closed with Failed (Warning for handleWarning)
+                              # and the banner starts on
                               # the next line; a line a caller already closed
                               # with dotsEnd gets no second Failed
 tests/checks/dots-closers.sh  # lint: every closer of a dots() line is
