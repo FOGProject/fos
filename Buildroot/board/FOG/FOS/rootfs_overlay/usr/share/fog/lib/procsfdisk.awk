@@ -173,7 +173,7 @@ function check_overlap(partition_names, partitions, new_part_name, new_start, ne
             return 1;
         }
         # Overlap checks.
-        if (p_type == 5 || p_type == "f") {
+        if (is_extended(p_type)) {
             # The partition being tested against is the extended container, so
             # the question is containment, not overlap: a logical partition
             # must sit wholly inside it, and anything else must sit wholly
@@ -199,15 +199,30 @@ function check_overlap(partition_names, partitions, new_part_name, new_start, ne
                     printf("ERROR: new_start + new_size > p_start + p_size value at (%s).\n", pName);
                     return 1;
                 }
+            } else if (new_start < p_start + p_size && p_start < new_start + new_size) {
+                # A primary may not overlap the container.
+                printf("ERROR: new extent overlaps (%s).\n", pName);
+                return 1;
             }
-        } else if (new_start >= p_start) {
-            if (new_start < p_start + p_size) {
-                printf("ERROR: new_start < p_start + p_size at (%s).\n", pName);
+        } else if (!(is_extended(partitions[new_part_name, "type"]) && p_number > 4)) {
+            # Two extents overlap when each starts before the other ends. The
+            # old test only caught a partition starting at or before new_start,
+            # and missed one that starts INSIDE the new extent. The MBR extended
+            # container (new) is exempt against its own logicals (p_number > 4).
+            if (new_start < p_start + p_size && p_start < new_start + new_size) {
+                printf("ERROR: new extent overlaps (%s).\n", pName);
                 return 1;
             }
         }
     }
     return 0;
+}
+
+# True when t is an MBR extended container type as sfdisk -d prints it:
+# 5 (DOS extended), f (Win95 extended LBA) or 85 (Linux extended).
+function is_extended(t) {
+    t = tolower(t "");
+    return (t == "5" || t == "f" || t == "85");
 }
 
 # Displays the information in sfdisk type format for us.
@@ -501,7 +516,7 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
         if (label != "gpt") {
             # If this is an extended partition
             # The full size is set by the extended start + extended size.
-            if (p_type == 5 || p_type == "f") {
+            if (is_extended(p_type)) {
                 # Only set full size if needed.
                 if (full_size == 0) {
                     # Get our full size.
@@ -516,6 +531,13 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
         }
         # Add 0 sized parts to fixed size.
         if (p_size == 0) {
+            if (!match(fixedList, regex)) {
+                fixedList = fixedList":"p_number;
+            }
+        }
+        # A partition smaller than one alignment quantum cannot be scaled: the
+        # alignment below would round it to 0. Keep it at its captured size.
+        if (p_size > 0 && p_size < int(SECTOR_SIZE)) {
             if (!match(fixedList, regex)) {
                 fixedList = fixedList":"p_number;
             }
@@ -558,7 +580,7 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
             continue;
         }
         if (label != "gpt") {
-            if (p_type == 5 || p_type == "f") {
+            if (is_extended(p_type)) {
                 p_next_start = full_size - p_start;
                 partitions[pName, "orig_size"] = p_next_start;
                 continue;
@@ -616,7 +638,7 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
         # made the container run off the end of the target disk. Its size is
         # derived from where the logicals actually land, after the start
         # positions below have been assigned.
-        if (label != "gpt" && (p_type == 5 || p_type == "f")) {
+        if (label != "gpt" && is_extended(p_type)) {
             continue;
         }
         # Get's the percentage increase/decrease and makes adjustment.
@@ -675,7 +697,7 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
             # The start position for the extended/logical partitions
             # needs to be increased by the chunk size.
             # Otherwise increase it by the p_size.
-            if (p_type == "5" || p_type == "f") {
+            if (is_extended(p_type)) {
                 curr_start += int(MIN_START) - extended_margin;
                 partitions[pName, "start"] = curr_start;
                 # Remember the container so its size can be derived once every

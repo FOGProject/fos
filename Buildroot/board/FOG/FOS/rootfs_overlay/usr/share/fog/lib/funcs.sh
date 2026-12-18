@@ -742,6 +742,14 @@ movePartition() {
         echo " * Moving $part forward to close gap between end of $prevPart and start of $part."
         debugPause
         processSfdisk "$tmp_file1" move "$part" "$newStart" > "$tmp_file2"
+        # procsfdisk.awk refuses a move that would overlap another partition. It
+        # prints an ERROR line into the table and leaves the partition where it
+        # was, so a table with that line must not reach sfdisk. Keep the
+        # partition in place and carry on with the capture.
+        if grep -q '^ERROR' "$tmp_file2"; then
+            echo " * Not moving $part: it would overlap another partition. Leaving it in place."
+            return
+        fi
         if [[ $ismajordebug -gt 0 ]]; then
             majorDebugEcho "Partition table *before* moving $part:"
             cat $tmp_file1
