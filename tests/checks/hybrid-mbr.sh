@@ -25,6 +25,16 @@
 #      restoreSourceHybridMBR puts the original LBA0 back byte for byte.
 #   4. resizePartition and restoreOriginalPartitions accept a hybrid disk.
 #
+# What it locks (deploy side, restoreHybridMBR):
+#
+#   5. d1.hybrid becomes sgdisk --hybrid=2:3 (EE first) or --hybrid=1:2:EE
+#      (EE last), and each recorded boot flag and type byte lands in the slot
+#      the rebuilt table gives that partition.
+#   6. No d1.hybrid (plain GPT, an older image) or nombr=1 makes no call. A
+#      malformed file, a failing sgdisk and a disk that does not read hybrid
+#      afterward each raise handleError. The call sites in performRestore and
+#      fog.download are pinned.
+#
 # Mechanism: a sandbox copy of the libraries, PATH-shadowed dd, od-free disk
 # doubles over $SANDBOX/devs/sda.img (LBA0 only), and sgdisk, gdisk, blockdev,
 # sfdisk and flock doubles. The gdisk double reads the MBR state from the
@@ -41,7 +51,8 @@ export SANDBOX
 REAL_DD="$(command -v dd)"
 export REAL_DD
 
-cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
+sed -e "s#/tmp/hybrid-lba0\.#$SANDBOX/hybrid-lba0.#g" \
+    "$REPO_LIB/partition-funcs.sh" > "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
@@ -79,10 +90,33 @@ esac
 exit 0
 STUB
 # sgdisk double: -p prints the case's table, -b writes LBA0 plus a GPT header
-# in the backup layout, -v passes.
+# in the backup layout, -v passes. --hybrid=<list> records the call and writes
+# a table the way sgdisk lays it out: EE first unless the list ends in EE, each
+# partition as type 83 with no boot flag. FAKE_HYBRID_FAIL makes it fail with
+# that text.
 cat > "$STUBBIN/sgdisk" <<'STUB'
 #!/bin/bash
 case $1 in
+    --hybrid=*)
+        echo "$1" >> "$SANDBOX/hybrid.calls"
+        [[ -n $FAKE_HYBRID_FAIL ]] && { echo "$FAKE_HYBRID_FAIL" >&2; exit 4; }
+        IFS=: read -ra items <<< "${1#--hybrid=}"
+        ee='00feffffeefeffff01000000ffffff00'
+        part='00feffff83feffffe803000064000000'
+        zero='00000000000000000000000000000000'
+        if [[ ${items[-1]} == EE ]]; then
+            unset 'items[-1]'; hex=""
+            for p in "${items[@]}"; do hex+=$part; done
+            hex+=$ee
+        else
+            hex=$ee
+            for p in "${items[@]}"; do hex+=$part; done
+        fi
+        while [[ ${#hex} -lt 128 ]]; do hex+=$zero; done
+        esc=""
+        for ((i = 0; i < 128; i += 2)); do esc+="\\x${hex:i:2}"; done
+        printf '%b' "$esc" | "$REAL_DD" of="$SANDBOX/devs/sda.img" bs=1 seek=446 count=64 conv=notrunc 2>/dev/null
+        ;;
     -p) cat "$SANDBOX/sgdisk.p" ;;
     -b)
         { head -c 512 "$SANDBOX/devs/sda.img"; printf 'EFI PART'; head -c 504 /dev/zero; } > "$2"
@@ -102,6 +136,7 @@ done
 if [[ $ee -eq 1 && $other -eq 1 ]]; then st="hybrid"
 elif [[ $ee -eq 1 ]]; then st="protective"
 else st="MBR only"; fi
+[[ -n $FAKE_GDISK_MBR ]] && st="$FAKE_GDISK_MBR"
 echo "  MBR: $st"
 echo "  GPT: present"
 STUB
@@ -153,7 +188,7 @@ fail=0
 img=""
 newcase() {
     rm -rf "$SANDBOX/img" "$SANDBOX"/warnings "$SANDBOX"/errors "$SANDBOX"/save.calls \
-        "$SANDBOX"/dd.reads "$SANDBOX"/dd.writes "$SANDBOX"/fake.calls
+        "$SANDBOX"/dd.reads "$SANDBOX"/dd.writes "$SANDBOX"/fake.calls "$SANDBOX"/hybrid.calls
     mkdir -p "$SANDBOX/img"
     img="$SANDBOX/img"
 }
@@ -284,6 +319,123 @@ assert "resizePartition and restoreOriginalPartitions accept a hybrid disk" \
     "$(cat "$SANDBOX/fake.calls" 2>/dev/null)|$(cat "$SANDBOX/errors" 2>/dev/null)" \
     "resize /dev/sda2 1000 $img
 restore /dev/sda $img/d1.partitions|"
+
+# --- 6. deploy: restoreHybridMBR -------------------------------------------
+# "boot type" of MBR slot <n> of the disk image
+slotinfo() { echo "$(od -An -v -tx1 -j$((446 + 16 * ($1 - 1))) -N1 "$DISK" | tr -d ' ') $(od -An -v -tx1 -j$((446 + 16 * ($1 - 1) + 4)) -N1 "$DISK" | tr -d ' ')"; }
+hybridcalls() { cat "$SANDBOX/hybrid.calls" 2>/dev/null; }
+# a target whose MBR is protective, as restorePartitionTablesAndBootLoaders leaves it
+target() { mklba0 "$EE" "$EMPTY" "$EMPTY" "$EMPTY"; }
+# the file a capture of the Boot Camp layout writes (round trip through saveHybridMBR)
+bootcampfile() {
+    mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+    ( type=up; saveHybridMBR /dev/sda "$img" "${1:-1}" >/dev/null 2>&1 )
+    rm -f "$SANDBOX/warnings" "$SANDBOX/save.calls"
+    target
+}
+
+newcase
+bootcampfile
+( type=down; restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+assert "Boot Camp: sgdisk --hybrid=2:3" "$(hybridcalls)" "--hybrid=2:3"
+assert "Boot Camp: slot 1 is EE, boot 00" "$(slotinfo 1)" "00 ee"
+assert "Boot Camp: slot 2 keeps type af, boot 00" "$(slotinfo 2)" "00 af"
+assert "Boot Camp: slot 3 keeps type 07 and the boot flag" "$(slotinfo 3)" "80 07"
+assert "Boot Camp: slot 4 stays empty" "$(slotinfo 4)" "00 00"
+assert "Boot Camp: the disk reads hybrid" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "hybrid"
+assert "Boot Camp: no handleError" "$(cat "$SANDBOX/errors" 2>/dev/null)" ""
+assert "Boot Camp: the LBA0 scratch copy is removed" "$(ls "$SANDBOX"/hybrid-lba0.* 2>/dev/null | wc -l)" "0"
+
+newcase
+{ echo "$HDR"; echo "table=$PROT"
+  echo "slot=1 part=1 type=ef boot=80"; echo "slot=2 part=2 type=83 boot=00"; echo "slot=3 part=ee type=ee boot=00"; } > "$img/d1.hybrid"
+target
+( type=down; restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+assert "EE last: sgdisk --hybrid=1:2:EE" "$(hybridcalls)" "--hybrid=1:2:EE"
+assert "EE last: slot 1 is part 1 with type ef and the boot flag" "$(slotinfo 1)" "80 ef"
+assert "EE last: slot 2 keeps type 83" "$(slotinfo 2)" "00 83"
+assert "EE last: slot 3 is EE" "$(slotinfo 3)" "00 ee"
+assert "EE last: the disk reads hybrid" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "hybrid"
+
+newcase
+{ echo "$HDR"; echo "table=$PROT"
+  echo "slot=1 part=ee type=ee boot=80"; echo "slot=2 part=3 type=0c boot=00"; } > "$img/d1.hybrid"
+target
+( type=down; restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+assert "EE first with a boot flag on EE: slots follow the new layout" "$(hybridcalls)|$(slotinfo 1)|$(slotinfo 2)" "--hybrid=3|80 ee|00 0c"
+
+newcase
+bootcampfile 2
+( type=down; restoreHybridMBR /dev/sda 2 "$img" >/dev/null 2>&1 )
+assert "disk number 2 reads d2.hybrid" "$(hybridcalls)" "--hybrid=2:3"
+
+newcase
+target
+( type=down; restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+assert "no d1.hybrid (plain GPT or old image): no sgdisk call, no write" "$(hybridcalls)|$(nlines "$SANDBOX/dd.writes")|$(nlines "$SANDBOX/errors")" "|0|0"
+
+newcase
+bootcampfile
+( type=down; nombr=1; restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+assert "nombr=1: no sgdisk call, no write" "$(hybridcalls)|$(nlines "$SANDBOX/dd.writes")" "|0"
+
+# malformed files: handleError names the file and the line, nothing is written
+malformed() {
+    local name="$1"
+    shift
+    newcase
+    { echo "$HDR"; echo "table=$PROT"; printf '%s\n' "$@"; } > "$img/d1.hybrid"
+    target
+    ( type=down; restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+    local e
+    e="$(cat "$SANDBOX/errors" 2>/dev/null)"
+    if [[ $e == *"Image file $img/d1.hybrid is malformed: "* && -z $(hybridcalls) && $(nlines "$SANDBOX/dd.writes") -eq 0 ]]; then
+        verdict "malformed: $name" ok
+    else
+        verdict "malformed: $name" bad "errors='$e' calls='$(hybridcalls)'"
+    fi
+}
+malformed "four hybrid partitions" "slot=1 part=1 type=83 boot=00" "slot=2 part=2 type=83 boot=00" \
+    "slot=3 part=3 type=83 boot=00" "slot=4 part=4 type=83 boot=00"
+malformed "type is not hex" "slot=1 part=2 type=zz boot=00"
+malformed "part 0" "slot=1 part=0 type=83 boot=00"
+malformed "part 129" "slot=1 part=129 type=83 boot=00"
+malformed "boot is not 80 or 00" "slot=1 part=2 type=83 boot=7f"
+malformed "slot 5" "slot=5 part=2 type=83 boot=00"
+malformed "EE with a non-EE type" "slot=1 part=ee type=83 boot=00" "slot=2 part=2 type=83 boot=00"
+malformed "no partition line" "slot=1 part=ee type=ee boot=00"
+
+newcase
+bootcampfile
+( type=down; FAKE_HYBRID_FAIL="Warning: partition 3 ends past 2 TiB" restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+e="$(cat "$SANDBOX/errors" 2>/dev/null)"
+if [[ $e == *"Could not rebuild the hybrid MBR on /dev/sda (sgdisk --hybrid=2:3): Warning: partition 3 ends past 2 TiB"* ]]; then
+    verdict "sgdisk failure: handleError carries the command and its output" ok
+else
+    verdict "sgdisk failure: handleError carries the command and its output" bad "errors='$e'"
+fi
+
+newcase
+bootcampfile
+( type=down; FAKE_GDISK_MBR=protective restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+e="$(cat "$SANDBOX/errors" 2>/dev/null)"
+if [[ $e == *"The hybrid MBR on /dev/sda was not written (gdisk reports MBR: protective)"* ]]; then
+    verdict "a disk that does not read hybrid afterward: handleError" ok
+else
+    verdict "a disk that does not read hybrid afterward: handleError" bad "errors='$e'"
+fi
+
+# the call sites: where the rebuild runs in a deploy
+body="$(awk '/^performRestore\(\)/{f=1} f{print} f&&/^}/{exit}' "$REPO_LIB/funcs.sh")"
+assert "performRestore rebuilds after makeAllSwapSystems, once per disk" \
+    "$(grep -n 'makeAllSwapSystems \|restoreHybridMBR \|let disk_number' <<< "$body" | sed -e 's/^[0-9]*://' -e 's/^ *//' | tr '\n' '|')" \
+    'makeAllSwapSystems "$disk" "$disk_number" "$imagePath" "$imgPartitionType"|restoreHybridMBR "$disk" "$disk_number" "$imagePath"|let disk_number+=1|'
+FD="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/bin/fog.download"
+assert "fog.download rebuilds in the MBR-only branch, not after putDataBack" \
+    "$(awk '/^if \[\[ \$imgPartitionType != mbr \]\]/{f=1} f{print} f&&/^fi/{exit}' "$FD" | sed -e 's/^ *//' | tr '\n' '|')" \
+    'if [[ $imgPartitionType != mbr ]]; then|putDataBack|else|echo " * Skipping partition restore (MBR Only)"|restoreHybridMBROnly|fi|'
+assert "the MBR-only helper numbers disks like the mpa loop" \
+    "$(awk '/^restoreHybridMBROnly\(\)/{f=1} f{print} f&&/^}/{exit}' "$FD" | grep -c 'restoreHybridMBR "\$hybriddisk" "\$hybridnumber" "\$imagePath"\|restoreHybridMBR "\$hd" 1 "\$imagePath"')" "2"
 
 [[ $fail -eq 0 ]] && echo "PASS" || echo "FAIL"
 exit $fail

@@ -735,6 +735,108 @@ restoreSourceHybridMBR() {
     debugPause
 }
 #
+# Deploy: rebuilds the hybrid MBR that d<N>.hybrid records on a target whose
+# GPT is already written. sgdisk --hybrid sets each entry's start and size from
+# the target's own GPT. Then the recorded boot flag and type byte of each
+# entry are put back. An image with no d<N>.hybrid deploys as plain GPT.
+#
+# $1 : device name of drive
+# $2 : disk number
+# $3 : imagePath
+restoreHybridMBR() {
+    local disk="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ $nombr -eq 1 ]] && return 0
+    local hybridmbrfilename=""
+    hybridMBRFileName "$imagePath" "$disk_number"
+    [[ -f $hybridmbrfilename ]] || return 0
+    local hline=""
+    local hpart=""
+    local -a hparts=()
+    local -a hpartTypes=()
+    local -a hpartBoots=()
+    local hasee=0
+    local eeslot=0
+    local eeboot=00
+    local hslotno=0
+    local hcount=0
+    local hlist=""
+    local hfirstpart=0
+    while read -r hline; do
+        [[ $hline == slot=* ]] || continue
+        if [[ ! $hline =~ ^slot=([1-4])\ part=([0-9]+|ee)\ type=([0-9a-f]{2})\ boot=(80|00)$ ]]; then
+            handleError "Image file $hybridmbrfilename is malformed: $hline (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+        hslotno="${BASH_REMATCH[1]}"
+        hpart="${BASH_REMATCH[2]}"
+        if [[ $hpart == ee ]]; then
+            [[ ${BASH_REMATCH[3]} == ee ]] || handleError "Image file $hybridmbrfilename is malformed: $hline (${FUNCNAME[0]})\n   Args Passed: $*"
+            hasee=1
+            eeslot=$hslotno
+            eeboot="${BASH_REMATCH[4]}"
+            continue
+        fi
+        if [[ $((10#$hpart)) -lt 1 || $((10#$hpart)) -gt 128 ]]; then
+            handleError "Image file $hybridmbrfilename is malformed: $hline (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+        # the first non-EE entry decides whether EE sits before or after it
+        [[ ${#hparts[@]} -eq 0 ]] && hfirstpart=$hslotno
+        hparts+=("$((10#$hpart))")
+        hpartTypes+=("${BASH_REMATCH[3]}")
+        hpartBoots+=("${BASH_REMATCH[4]}")
+    done < "$hybridmbrfilename"
+    hcount=${#hparts[@]}
+    if [[ $hcount -lt 1 || $hcount -gt 3 ]]; then
+        handleError "Image file $hybridmbrfilename is malformed: $hcount hybrid partitions, 1 to 3 are allowed (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    hlist=$(IFS=:; echo "${hparts[*]}")
+    # sgdisk puts EE first unless it is the last item of the list
+    local eelast=0
+    if [[ $hasee -eq 1 && $eeslot -gt $hfirstpart ]]; then
+        eelast=1
+        hlist="$hlist:EE"
+    fi
+    dots "Rebuilding the hybrid MBR on $disk"
+    local hout=""
+    hout=$(sgdisk --hybrid=$hlist $disk 2>&1)
+    if [[ ! $? -eq 0 ]]; then
+        echo "Failed"
+        debugPause
+        handleError "Could not rebuild the hybrid MBR on $disk (sgdisk --hybrid=$hlist): $hout (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    # put the recorded boot flag and type byte at the slot each entry now has
+    local hlba0="/tmp/hybrid-lba0.$disk_number"
+    dd if=$disk of=$hlba0 bs=512 count=1 >/dev/null 2>&1
+    local hidx=0
+    local hnewslot=0
+    for ((hidx = 0; hidx < hcount; hidx++)); do
+        hnewslot=$((hidx + 1))
+        [[ $eelast -eq 0 ]] && hnewslot=$((hidx + 2))
+        printf '%b' "\\x${hpartBoots[hidx]}" | dd of=$hlba0 bs=1 seek=$((446 + 16 * (hnewslot - 1))) count=1 conv=notrunc >/dev/null 2>&1
+        printf '%b' "\\x${hpartTypes[hidx]}" | dd of=$hlba0 bs=1 seek=$((446 + 16 * (hnewslot - 1) + 4)) count=1 conv=notrunc >/dev/null 2>&1
+    done
+    if [[ $hasee -eq 1 ]]; then
+        hnewslot=1
+        [[ $eelast -eq 1 ]] && hnewslot=$((hcount + 1))
+        printf '%b' "\\x$eeboot" | dd of=$hlba0 bs=1 seek=$((446 + 16 * (hnewslot - 1))) count=1 conv=notrunc >/dev/null 2>&1
+    fi
+    dd if=$hlba0 of=$disk bs=512 count=1 conv=notrunc,fsync >/dev/null 2>&1
+    rm -f "$hlba0"
+    runPartprobe "$disk"
+    local mbrstate=$(gdisk -l $disk | awk '/^[ ]*MBR:/{print $2}')
+    if [[ $mbrstate != hybrid ]]; then
+        echo "Failed"
+        debugPause
+        handleError "The hybrid MBR on $disk was not written (gdisk reports MBR: $mbrstate) (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    echo "Done"
+    debugPause
+}
+#
 # Detect the partition table type, then call the correct
 # resizePartition function
 #

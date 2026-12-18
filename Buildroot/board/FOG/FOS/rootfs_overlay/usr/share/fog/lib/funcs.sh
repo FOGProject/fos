@@ -6112,6 +6112,8 @@ performRestore() {
         echo " * Resetting swap systems"
         debugPause
         makeAllSwapSystems "$disk" "$disk_number" "$imagePath" "$imgPartitionType"
+        # fos#283: after the sgdisk writes above, rebuild a recorded hybrid MBR
+        restoreHybridMBR "$disk" "$disk_number" "$imagePath"
         let disk_number+=1
     done
 }

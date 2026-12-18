@@ -105,7 +105,12 @@ tests/checks/hybrid-mbr.sh
                               # a protective table in d<N>.mbr, never writes
                               # the source on mps/mpa, and on a resizable
                               # capture puts the source's own table bytes
-                              # back. Disk doubles read and write an LBA0
+                              # back. A deploy rebuilds it with sgdisk
+                              # --hybrid (EE first or last), restores each
+                              # entry's boot flag and type byte at its new
+                              # slot, and refuses a malformed d<N>.hybrid, a
+                              # failing sgdisk and a disk that does not read
+                              # hybrid. Disk doubles read and write an LBA0
                               # image, and the gdisk double reads the MBR
                               # state from those bytes
 tests/checks/ntfs-shrink-retry.sh
