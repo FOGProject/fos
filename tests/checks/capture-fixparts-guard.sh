@@ -5,21 +5,22 @@
 #
 #   tests/checks/capture-fixparts-guard.sh   # run all cases, exit non-zero on any failure
 #
-# fos#283: a capture used to run fixparts on the SOURCE disk whenever
-# `sgdisk -v` returned non-zero. fixparts rewrites the MBR, so a damaged or
-# hybrid source was changed during a capture. A capture ($type=up) now refuses
-# instead, and a GPT-MBR source (an MBR plus leftover GPT data) refuses too.
-# A deploy ($type=down) and a mode task ($type empty) repair as before.
+# fos#283: a capture runs fixparts on the SOURCE disk whenever `sgdisk -v`
+# returns non-zero. fixparts rewrites the MBR, so the source is changed.
+# fos#284 made a capture refuse. This follow-up restores the repair as the
+# default and makes it visible: handleWarning reports it to the Task Log. The
+# kernel argument captureautorepair=0 (FOG server setting
+# FOG_CAPTURE_AUTO_REPAIR) turns it off and restores the refusal.
 #
 # What this harness locks:
 #
-#   1. type=up and sgdisk -v failing: getPartitionTableType, hasHybridMBR and
-#      hasGPT each raise the capture message naming the disk, and fixparts
-#      never runs.
+#   1. type=up, sgdisk -v failing, default: fixparts runs once and the warning
+#      is reported. captureautorepair=0: the capture message, no fixparts.
 #   2. type=down: fixparts runs once. type empty: fixparts runs.
-#   3. saveOriginalPartitions on a GPT-MBR disk raises the GPT-MBR message,
-#      runs no fixparts and does not retry.
-#   4. A handleError that returns still does not reach fixparts.
+#   3. saveOriginalPartitions on a GPT-MBR disk: default runs fixparts once and
+#      re-reads once (error if still GPT-MBR, no loop; continues if changed);
+#      captureautorepair=0 raises the GPT-MBR message with no fixparts.
+#   4. A handleError that returns still does not reach fixparts (opt-out).
 #   5. Edges: only the exact value "up" refuses; a missing sgdisk (127) refuses
 #      on a capture; sgdisk rc 0 on an MBR disk is unchanged.
 #
@@ -84,12 +85,15 @@ runPartprobe() { :; }
 saveSfdiskPartitions() { echo "saveSfdisk $*" >> "$SANDBOX/saves"; }
 # Record the error and end the case, as the real handleError ends the task.
 handleError() { echo "handleError: $*" >> "$SANDBOX/errors"; exit 1; }
+# handleWarning reports type=warning to the Task Log and sleeps a minute; record it.
+handleWarning() { echo "$*" >> "$SANDBOX/warnings"; }
 
 CAP_MSG="FOS does not repair the source disk during a capture."
+WARN_MSG="FOS repaired the partition table on /dev/sda with fixparts before the capture (sgdisk -v failed). The source disk was changed. Set captureautorepair=0 to stop the capture instead."
 GPTMBR_MSG="has an MBR partition table and leftover GPT data (GPT-MBR)"
 
 fail=0
-reset() { rm -f "$SANDBOX/errors" "$SANDBOX/fixparts.calls" "$SANDBOX/saves"; }
+reset() { rm -f "$SANDBOX/errors" "$SANDBOX/fixparts.calls" "$SANDBOX/saves" "$SANDBOX/warnings"; }
 fixparts_calls() { [[ -f $SANDBOX/fixparts.calls ]] && wc -l < "$SANDBOX/fixparts.calls" || echo 0; }
 errors() { cat "$SANDBOX/errors" 2>/dev/null; }
 verdict() {
@@ -103,11 +107,23 @@ run_case() {
     local name="$1" rc="$2" gd="$3" tp="$4" fn="$5" want="$6"
     reset
     export FAKE_SGDISK_V_RC="$rc" FAKE_GDISK="$SANDBOX/$gd"
-    ( type="$tp"; "$fn" /dev/sda >/dev/null 2>&1 )
+    # refuse = the opt-out (captureautorepair=0); everything else = the default
+    if [[ $want == refuse ]]; then
+        ( type="$tp"; captureautorepair=0; "$fn" /dev/sda >/dev/null 2>&1 )
+    else
+        ( type="$tp"; "$fn" /dev/sda >/dev/null 2>&1 )
+    fi
     local e calls
     e="$(errors)"
     calls="$(fixparts_calls)"
     case $want in
+        warn)
+            if [[ -z $e && $calls -eq 1 && $(wc -l < "$SANDBOX/warnings" 2>/dev/null) -eq 1 && $(cat "$SANDBOX/warnings") == *"$WARN_MSG"* ]]; then
+                verdict "$name" ok
+            else
+                verdict "$name" bad "errors='$e' fixparts calls=$calls warnings='$(cat "$SANDBOX/warnings" 2>/dev/null)'"
+            fi
+            ;;
         refuse)
             if [[ $e == *"/dev/sda failed the check (sgdisk -v)"* && $e == *"$CAP_MSG"* && $calls -eq 0 ]]; then
                 verdict "$name" ok
@@ -133,25 +149,73 @@ run_case() {
 }
 
 for fn in getPartitionTableType hasHybridMBR hasGPT; do
-    run_case "capture, damaged table: $fn refuses, no fixparts" 2 gdisk.hybrid up "$fn" refuse
+    run_case "capture, damaged table, default: $fn repairs once and warns" 2 gdisk.hybrid up "$fn" warn
+    run_case "capture, damaged table, captureautorepair=0: $fn refuses, no fixparts" 2 gdisk.hybrid up "$fn" refuse
     run_case "deploy, damaged table: $fn runs fixparts once" 2 gdisk.hybrid down "$fn" repair
     run_case "mode task (type empty), damaged table: $fn runs fixparts" 2 gdisk.hybrid "" "$fn" repair
     run_case "capture, healthy table: $fn runs nothing" 0 gdisk.hybrid up "$fn" none
 done
 run_case "UP is not a capture: fixparts runs" 2 gdisk.hybrid UP getPartitionTableType repair
-run_case "sgdisk missing (127) on a capture refuses" 127 gdisk.hybrid up getPartitionTableType refuse
+run_case "sgdisk missing (127) on a capture, captureautorepair=0, refuses" 127 gdisk.hybrid up getPartitionTableType refuse
 run_case "pure MBR, sgdisk 0, capture: unchanged" 0 gdisk.mbr up getPartitionTableType none
 
-# saveOriginalPartitions on a GPT-MBR disk: the GPT-MBR message, no fixparts,
-# no retry (one error, no second pass through the saves).
+# Only the exact value 0 turns the repair off.
+reset
+export FAKE_SGDISK_V_RC=2 FAKE_GDISK="$SANDBOX/gdisk.hybrid"
+( type=up; captureautorepair=1; runFixparts /dev/sda >/dev/null 2>&1 )
+if [[ -z $(errors) && $(fixparts_calls) -eq 1 ]]; then
+    verdict "captureautorepair=1 still repairs (only 0 turns it off)" ok
+else
+    verdict "captureautorepair=1 still repairs (only 0 turns it off)" bad "errors='$(errors)' fixparts calls=$(fixparts_calls)"
+fi
+
+# saveOriginalPartitions on a GPT-MBR disk, captureautorepair=0: the GPT-MBR
+# message, no fixparts, no retry (one error, no second pass through the saves).
+reset
+export FAKE_SGDISK_V_RC=0 FAKE_GDISK="$SANDBOX/gdisk.gptmbr"
+( type=up; captureautorepair=0; saveOriginalPartitions /dev/sda /images/x 1 >/dev/null 2>&1 )
+e="$(errors)"
+if [[ $e == *"Disk /dev/sda $GPTMBR_MSG"* && $(fixparts_calls) -eq 0 && ! -f $SANDBOX/saves ]]; then
+    verdict "saveOriginalPartitions GPT-MBR, captureautorepair=0: refuses, no fixparts, no retry" ok
+else
+    verdict "saveOriginalPartitions GPT-MBR, captureautorepair=0: refuses, no fixparts, no retry" bad "errors='$e' fixparts calls=$(fixparts_calls)"
+fi
+
+# Default, fixparts does NOT change the type: exactly one fixparts, one warning,
+# then the GPT-MBR message. A loop would reach the stub's third-call failure.
 reset
 export FAKE_SGDISK_V_RC=0 FAKE_GDISK="$SANDBOX/gdisk.gptmbr"
 ( type=up; saveOriginalPartitions /dev/sda /images/x 1 >/dev/null 2>&1 )
 e="$(errors)"
-if [[ $e == *"Disk /dev/sda $GPTMBR_MSG"* && $(fixparts_calls) -eq 0 && ! -f $SANDBOX/saves ]]; then
-    verdict "saveOriginalPartitions GPT-MBR refuses, no fixparts, no retry" ok
+if [[ $e == *"Disk /dev/sda $GPTMBR_MSG"* && $(fixparts_calls) -eq 1 && ! -f $SANDBOX/saves ]]; then
+    verdict "saveOriginalPartitions GPT-MBR, default, type unchanged: one fixparts then error, no loop" ok
 else
-    verdict "saveOriginalPartitions GPT-MBR refuses, no fixparts, no retry" bad "errors='$e' fixparts calls=$(fixparts_calls)"
+    verdict "saveOriginalPartitions GPT-MBR, default, type unchanged: one fixparts then error, no loop" bad "errors='$e' fixparts calls=$(fixparts_calls)"
+fi
+
+# Default, fixparts turns GPT-MBR into MBR: the capture continues and saves.
+cat > "$STUBBIN/fixparts" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$SANDBOX/fixparts.calls"
+cp "$SANDBOX/gdisk.mbr" "$SANDBOX/gdisk.live"
+exit 0
+STUB
+reset
+cp "$SANDBOX/gdisk.gptmbr" "$SANDBOX/gdisk.live"
+export FAKE_SGDISK_V_RC=0 FAKE_GDISK="$SANDBOX/gdisk.live"
+( type=up; saveOriginalPartitions /dev/sda /images/x 1 >/dev/null 2>&1 )
+if [[ -z $(errors) && $(fixparts_calls) -eq 1 && -f $SANDBOX/saves ]]; then
+    verdict "saveOriginalPartitions GPT-MBR, default, type becomes MBR: capture continues" ok
+else
+    verdict "saveOriginalPartitions GPT-MBR, default, type becomes MBR: capture continues" bad "errors='$(errors)' fixparts calls=$(fixparts_calls)"
+fi
+# sgdisk -v passed on this disk, so the Task Log warning must name the real
+# reason, not "sgdisk -v failed".
+w="$(cat "$SANDBOX/warnings" 2>/dev/null)"
+if [[ $w == *"before the capture (MBR with leftover GPT data)."* && $w != *"sgdisk -v failed"* ]]; then
+    verdict "saveOriginalPartitions GPT-MBR, default: warning names leftover GPT data" ok
+else
+    verdict "saveOriginalPartitions GPT-MBR, default: warning names leftover GPT data" bad "warnings='$w'"
 fi
 
 # A handleError that returns (a double, never the real one) must not fall
@@ -159,7 +223,7 @@ fi
 reset
 export FAKE_SGDISK_V_RC=2 FAKE_GDISK="$SANDBOX/gdisk.hybrid"
 handleError() { echo "handleError: $*" >> "$SANDBOX/errors"; }
-( type=up; runFixparts /dev/sda >/dev/null 2>&1; echo "rc=$?" > "$SANDBOX/rc" )
+( type=up; captureautorepair=0; runFixparts /dev/sda >/dev/null 2>&1; echo "rc=$?" > "$SANDBOX/rc" )
 if [[ $(cat "$SANDBOX/rc") == rc=1 && $(fixparts_calls) -eq 0 ]]; then
     verdict "returning handleError: runFixparts returns 1 and skips fixparts" ok
 else

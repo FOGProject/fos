@@ -983,6 +983,7 @@ resizePartition() {
 # $1 : device name of the drive
 # $2 : imagePath
 # $3 : disk number
+# $4 : "repaired" when called again after one fixparts run (internal)
 saveOriginalPartitions() {
     local disk="$1"
     local imagePath="$2"
@@ -1032,6 +1033,14 @@ saveOriginalPartitions() {
         GPT-MBR)
             echo "Failed"
             debugPause
+            # fos#283 follow-up: repair once (default), re-read the type once.
+            # $4 = repaired, so a table that stays GPT-MBR ends in handleError
+            # and never loops.
+            if [[ $4 != repaired ]] && captureAutoRepairEnabled; then
+                runFixparts "$disk" "MBR with leftover GPT data"
+                saveOriginalPartitions "$disk" "$imagePath" "$disk_number" repaired
+                return
+            fi
             handleError "Disk $disk has an MBR partition table and leftover GPT data (GPT-MBR). FOS does not change the source disk during a capture. Remove the stale GPT with fixparts (keeps the MBR) or the stale MBR with gdisk (keeps the GPT), or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
         *)
