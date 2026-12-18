@@ -52,6 +52,7 @@ REAL_DD="$(command -v dd)"
 export REAL_DD
 
 sed -e "s#/tmp/hybrid-lba0\.#$SANDBOX/hybrid-lba0.#g" \
+    -e "s#/tmp/hybrid-src\.#$SANDBOX/hybrid-src.#g" \
     "$REPO_LIB/partition-funcs.sh" > "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
@@ -74,8 +75,8 @@ cat > "$STUBBIN/dd" <<'STUB'
 args=()
 for a in "$@"; do
     case $a in
-        if=/dev/sda) echo "read" >> "$SANDBOX/dd.reads"; a="if=$SANDBOX/devs/sda.img" ;;
-        of=/dev/sda) echo "write" >> "$SANDBOX/dd.writes"; a="of=$SANDBOX/devs/sda.img" ;;
+        if=/dev/sda) echo "read" >> "$SANDBOX/dd.reads"; [[ -n $FAKE_DD_READ_FAIL ]] && exit 1; a="if=$SANDBOX/devs/sda.img" ;;
+        of=/dev/sda) echo "write" >> "$SANDBOX/dd.writes"; [[ -n $FAKE_DD_WRITE_FAIL ]] && exit 1; a="of=$SANDBOX/devs/sda.img" ;;
     esac
     args+=("$a")
 done
@@ -154,6 +155,8 @@ saveGRUB() { :; }
 debugPause() { :; }
 dots() { :; }
 handleWarning() { echo "$1" >> "$SANDBOX/warnings"; }
+# The real handleError, for the test that checks its source put-back hook.
+eval "$(declare -f handleError | sed '1s/.*/realHandleError ()/')"
 handleError() { echo "handleError: $*" >> "$SANDBOX/errors"; exit 1; }
 # Count calls to saveHybridMBR without changing what it does.
 eval "$(declare -f saveHybridMBR | sed '1s/.*/origSaveHybridMBR ()/')"
@@ -188,7 +191,8 @@ fail=0
 img=""
 newcase() {
     rm -rf "$SANDBOX/img" "$SANDBOX"/warnings "$SANDBOX"/errors "$SANDBOX"/save.calls \
-        "$SANDBOX"/dd.reads "$SANDBOX"/dd.writes "$SANDBOX"/fake.calls "$SANDBOX"/hybrid.calls
+        "$SANDBOX"/dd.reads "$SANDBOX"/dd.writes "$SANDBOX"/fake.calls "$SANDBOX"/hybrid.calls \
+        "$SANDBOX"/hybrid-src.* "$SANDBOX"/hybrid-lba0.*
     mkdir -p "$SANDBOX/img"
     img="$SANDBOX/img"
 }
@@ -239,6 +243,27 @@ mklba0 "$EE" "$(entry 00 83 999 5)" "$EMPTY" "$EMPTY"
 assert "nothing matches: no file" "$([[ -e $img/d1.hybrid ]] && echo file || echo none)" "none"
 assert "nothing matches: warned twice" "$(nlines "$SANDBOX/warnings")" "2"
 
+# capture warnings: EE between other entries, one GPT partition listed twice
+newcase
+mklba0 "$(entry 00 af 206848 614400)" "$EE" "$(entry 80 07 821248 1275871)" "$EMPTY"
+( type=up; saveHybridMBR /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "EE in a middle slot: warning says where deploy puts it" "$(cat "$SANDBOX/warnings" 2>/dev/null)" \
+"The EE entry of the MBR of /dev/sda is in slot 2, between other entries. A deploy recreates it last, not in that slot."
+
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 af 206848 614400)" "$EMPTY"
+( type=up; saveHybridMBR /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "two entries for one GPT partition: only the first is kept" "$(grep '^slot' "$img/d1.hybrid" 2>/dev/null)" \
+"slot=1 part=ee type=ee boot=00
+slot=2 part=2 type=af boot=00"
+assert "two entries for one GPT partition: warning text" "$(cat "$SANDBOX/warnings" 2>/dev/null)" \
+"MBR entry 3 (type 0xaf, start 206848, size 614400) on /dev/sda lists GPT partition 2 again. Only the first entry is recorded."
+
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+( type=up; saveHybridMBR /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "EE first, no duplicate: no warning" "$(cat "$SANDBOX/warnings" 2>/dev/null)" ""
+
 # --- 2. protectiveTableHex and getDiskSectorCount ----------------------------
 assert "protectiveTableHex of 16777216 sectors" "$(protectiveTableHex 16777216)" "$PROT"
 assert "protectiveTableHex caps the size at 0xFFFFFFFF" \
@@ -266,6 +291,14 @@ assert "existing d1.hybrid: saveHybridMBR not called" "$(nlines "$SANDBOX/save.c
 assert "existing d1.hybrid: d1.mbr table is protective" "$(tablehex "$img/d1.mbr")" "$PROT"
 
 newcase
+mklba0 "$EE" "$(entry 00 83 999 5)" "$EMPTY" "$EMPTY"
+cp "$DISK" "$SANDBOX/lba0.orig"
+( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
+assert "hybrid source, nothing matches: no d1.hybrid" "$([[ -e $img/d1.hybrid ]] && echo file || echo none)" "none"
+assert "hybrid source, nothing matches: d1.mbr table is protective" "$(tablehex "$img/d1.mbr")" "$PROT"
+assert "hybrid source, nothing matches: the source bytes are unchanged" "$(cmp "$DISK" "$SANDBOX/lba0.orig" && echo same)" "same"
+
+newcase
 mklba0 "$EE" "$EMPTY" "$EMPTY" "$EMPTY"
 ( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
 assert "plain GPT source: no d1.hybrid, saveHybridMBR not called" \
@@ -283,9 +316,41 @@ assert "resizable: the source reads protective" "$(gdisk -l /dev/sda | awk '/MBR
 ( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
 assert "resizable: the hook does not record it again" "$(nlines "$SANDBOX/save.calls")" "1"
 assert "resizable: d1.mbr table is protective" "$(tablehex "$img/d1.mbr")" "$PROT"
+assert "resizable: the RAM record exists before the put-back" "$(ls "$SANDBOX"/hybrid-src.* 2>/dev/null | wc -l)" "1"
 ( type=up; restoreSourceHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
 assert "resizable: the source LBA0 is byte-identical after the put-back" "$(cmp "$DISK" "$SANDBOX/lba0.orig" && echo same)" "same"
 assert "resizable: the source reads hybrid again" "$(gdisk -l /dev/sda | awk '/MBR:/{print $2}')" "hybrid"
+assert "resizable: the put-back removes the RAM record" "$(ls "$SANDBOX"/hybrid-src.* 2>/dev/null | wc -l)" "0"
+
+# a failed capture: the conversion happened, then the real handleError runs
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+cp "$DISK" "$SANDBOX/lba0.orig"
+( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
+assert "failed capture: the RAM record exists, outside the image folder" \
+    "$(ls "$SANDBOX"/hybrid-src.* 2>/dev/null | wc -l)/$(ls "$img" | grep -c 'hybrid-src')" "1/0"
+assert "failed capture: the source is protective before the error" "$(tablehex "$DISK")" "$PROT"
+(
+    type=up; isdebug=1
+    contentCleanup() { :; }
+    reportToServer() { :; }
+    removeFosSecrets() { :; }
+    realHandleError "capture failed" >/dev/null 2>&1
+)
+assert "failed capture: handleError puts the source LBA0 back byte for byte" "$(cmp "$DISK" "$SANDBOX/lba0.orig" && echo same)" "same"
+assert "failed capture: the record is removed" "$(ls "$SANDBOX"/hybrid-src.* 2>/dev/null | wc -l)" "0"
+
+# no conversion happened: handleError writes nothing
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$EMPTY" "$EMPTY"
+(
+    type=up; isdebug=1
+    contentCleanup() { :; }
+    reportToServer() { :; }
+    removeFosSecrets() { :; }
+    realHandleError "capture failed" >/dev/null 2>&1
+)
+assert "handleError without a conversion writes nothing" "$(nlines "$SANDBOX/dd.writes")" "0"
 
 newcase
 mklba0 "$EE" "$(entry 00 83 999 5)" "$EMPTY" "$EMPTY"
@@ -302,7 +367,7 @@ newcase
 mklba0 "$EE" "$(entry 00 af 206848 614400)" "$EMPTY" "$EMPTY"
 ( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
 # a put-back that cannot make the disk hybrid again warns and does not stop
-{ echo "$HDR"; echo "table=$PROT"; echo "slot=2 part=2 type=af boot=00"; } > "$img/d1.hybrid"
+printf 'disk=/dev/sda\ntable=%s\n' "$PROT" > "$SANDBOX/hybrid-src.1"
 ( type=up; restoreSourceHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
 assert "put-back that does not read hybrid warns" "$(cat "$SANDBOX/warnings")" \
     "The hybrid MBR on /dev/sda could not be restored after the capture. The image is complete."
@@ -423,6 +488,26 @@ if [[ $e == *"The hybrid MBR on /dev/sda was not written (gdisk reports MBR: pro
     verdict "a disk that does not read hybrid afterward: handleError" ok
 else
     verdict "a disk that does not read hybrid afterward: handleError" bad "errors='$e'"
+fi
+
+newcase
+bootcampfile
+( type=down; FAKE_DD_READ_FAIL=1 restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+e="$(cat "$SANDBOX/errors" 2>/dev/null)"
+if [[ $e == *"Could not read the MBR of /dev/sda to set the hybrid entries"* ]]; then
+    verdict "LBA0 read failure: handleError names the disk" ok
+else
+    verdict "LBA0 read failure: handleError names the disk" bad "errors='$e'"
+fi
+
+newcase
+bootcampfile
+( type=down; FAKE_DD_WRITE_FAIL=1 restoreHybridMBR /dev/sda 1 "$img" >/dev/null 2>&1 )
+e="$(cat "$SANDBOX/errors" 2>/dev/null)"
+if [[ $e == *"Could not write the hybrid MBR to /dev/sda"* ]]; then
+    verdict "LBA0 write failure: handleError names the disk" ok
+else
+    verdict "LBA0 write failure: handleError names the disk" bad "errors='$e'"
 fi
 
 # the call sites: where the rebuild runs in a deploy

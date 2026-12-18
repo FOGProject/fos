@@ -4733,6 +4733,8 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    # fos#283: put back a hybrid MBR that a resizable capture made protective
+    restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
     contentCleanup
     # The report token (fogproject#2549) ends with the task too.
@@ -5237,7 +5239,7 @@ savePartitionTablesAndBootLoaders() {
             getPartitionTableType "$disk"
             hybridMBRFileName "$imagePath" "$disk_number"
             [[ ! -f $hybridmbrfilename && $table_type == GPT-HYBRID ]] && saveHybridMBR "$disk" "$imagePath" "$disk_number"
-            [[ -f $hybridmbrfilename ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
+            [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
             flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
             echo "Done"
             ;;
