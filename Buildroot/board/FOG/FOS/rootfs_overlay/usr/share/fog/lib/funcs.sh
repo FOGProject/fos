@@ -1383,20 +1383,24 @@ contentCleanup() {
     fi
     return 0
 }
-# Probe each unset in a subshell, as in clearCmdlineContentNames(), so a
-# readonly name cannot end this shell. Unset the nameref first; if a readonly
-# nameref remains, do not follow it to its target.
-contentUnsetValues() {
-    local n=""
-    contentClearValues "$@"
-    for n in "$@"; do
-        ( \unset -n "$n" ) 2>/dev/null && \unset -n "$n"
-        [[ -R $n ]] || { ( \unset -v "$n" ) 2>/dev/null && \unset -v "$n"; }
-    done
-    return 0
-}
+# Empties and unsets the four ct* variables. contentCleanup() runs it.
 contentUnsetVars() {
-    contentUnsetValues ctUrl ctPin ctToken ctManifest
+    contentClearValues ctUrl ctPin ctToken ctManifest
+    # -n: if a kernel argument made a name a nameref, unset the nameref and not
+    # the variable it points at. Per name, probed in a subshell, as in
+    # clearCmdlineContentNames(): a readonly name makes unset fail, and under
+    # set -e or in POSIX mode that ends the shell. A readonly nameref keeps its
+    # name, so -v is skipped while the name is still a nameref.
+    # The lines are unrolled: a kernel-line "readonly n" would break a for n loop.
+    ( \unset -n ctUrl ) 2>/dev/null && \unset -n ctUrl
+    [[ -R ctUrl ]] || { ( \unset -v ctUrl ) 2>/dev/null && \unset -v ctUrl; }
+    ( \unset -n ctPin ) 2>/dev/null && \unset -n ctPin
+    [[ -R ctPin ]] || { ( \unset -v ctPin ) 2>/dev/null && \unset -v ctPin; }
+    ( \unset -n ctToken ) 2>/dev/null && \unset -n ctToken
+    [[ -R ctToken ]] || { ( \unset -v ctToken ) 2>/dev/null && \unset -v ctToken; }
+    ( \unset -n ctManifest ) 2>/dev/null && \unset -n ctManifest
+    [[ -R ctManifest ]] || { ( \unset -v ctManifest ) 2>/dev/null && \unset -v ctManifest; }
+    return 0
 }
 # ---- Capture upload over HTTPS (fogproject#3028, ADR 0046 amended) -------------
 #
@@ -1435,8 +1439,17 @@ contentUpOn() {
 readContentUpVars() {
     readContentValues upload /tmp/fogcontentup.vars fogcontentup cuUrl cuPin cuToken
 }
+# Empties and unsets the three cu* variables. contentCleanup() runs it. The
+# unrolled form is the one of contentUnsetVars().
 contentUnsetUpVars() {
-    contentUnsetValues cuUrl cuPin cuToken
+    contentClearValues cuUrl cuPin cuToken
+    ( \unset -n cuUrl ) 2>/dev/null && \unset -n cuUrl
+    [[ -R cuUrl ]] || { ( \unset -v cuUrl ) 2>/dev/null && \unset -v cuUrl; }
+    ( \unset -n cuPin ) 2>/dev/null && \unset -n cuPin
+    [[ -R cuPin ]] || { ( \unset -v cuPin ) 2>/dev/null && \unset -v cuPin; }
+    ( \unset -n cuToken ) 2>/dev/null && \unset -n cuToken
+    [[ -R cuToken ]] || { ( \unset -v cuToken ) 2>/dev/null && \unset -v cuToken; }
+    return 0
 }
 # The request header file. The token never goes on a command line: curl reads
 # the header from this file (-H @file), and nothing prints it.
