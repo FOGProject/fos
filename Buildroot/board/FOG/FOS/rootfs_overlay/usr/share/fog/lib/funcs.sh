@@ -335,6 +335,18 @@ dots() {
     local n=$((50-${#str}))
     [[ $n -lt 1 ]] && n=1
     printf " * %s%*.*s" "$str" 0 $n "$pad"
+    # The line stays open until the next echo ends it (see echo below).
+    dotsOpen=1
+}
+# echo, wrapped: an echo without -n ends the current console line, so it also ends
+# an open dots() line, whatever it prints (Done, Failed, a value). handleError and
+# handleWarning read dotsOpen to close a line that no caller closed, so their
+# banner starts on its own line. Callers keep using plain echo.
+#
+# $@ are the arguments of the builtin echo
+echo() {
+    [[ ${1-} =~ ^-[eE]*n[neE]*$ ]] || dotsOpen=0
+    builtin echo "$@"
 }
 # Enables write caching on the disk passed
 # If the disk does not support write caching this does nothing
@@ -4656,6 +4668,8 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    # A dots() line is still open: close it so the banner starts on its own line.
+    [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
     # fos#283: put back a hybrid MBR that a resizable capture made protective
     restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
@@ -4709,6 +4723,9 @@ handleError() {
 # $1 The string to inform the user what the problem is
 handleWarning() {
     local str="$1"
+    # A dots() line is still open: close it so the banner starts on its own line.
+    # The task goes on after a warning, so the line reads Warning, not Failed.
+    [[ ${dotsOpen:-0} -eq 1 ]] && echo "Warning"
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                        A warning has been detected!                        #"

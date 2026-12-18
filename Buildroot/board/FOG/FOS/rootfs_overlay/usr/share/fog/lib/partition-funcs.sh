@@ -75,14 +75,33 @@ restoreUUIDInformation() {
 }
 # $1 is the name of the disk drive
 # $2 is name of file to load from.
+# $3 is optional: a partition whose filesystem the caller already shrank. When
+#    sfdisk fails, nothing was written, so the table is unchanged and the
+#    filesystem is grown back to fill its partition before the error is raised.
+#    sfdisk can also exit non-zero after it wrote the table (an fsync failure).
+#    Its output then says "The partition table has been altered". The partition
+#    is already smaller, so the filesystem stays at its shrunk size.
 applySfdiskPartitions() {
     local disk="$1"
     local file="$2"
+    local regrow="$3"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to receive from passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local sfdiskout
+    local sfdiskrc
     sfdiskout=$(flock $disk sfdisk $disk < $file 2>&1)
-    [[ ! $? -eq 0 ]] && handleError "sfdisk failed to apply the partition table to $disk (${FUNCNAME[0]})\n$sfdiskout"
+    sfdiskrc=$?
+    if [[ ! $sfdiskrc -eq 0 && -n $regrow ]]; then
+        # The caller's dots() line is still open: close it before the next line.
+        [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
+        if [[ $sfdiskout == *"The partition table has been altered"* ]]; then
+            echo " * sfdisk wrote the partition table before it failed, so the filesystem on $regrow stays at its shrunk size"
+        else
+            echo " * Restoring the filesystem on $regrow to its original size"
+            expandPartition "$regrow"
+        fi
+    fi
+    [[ ! $sfdiskrc -eq 0 ]] && handleError "sfdisk failed to apply the partition table to $disk (${FUNCNAME[0]})\n$sfdiskout"
 }
 # $1 is the name of the disk drive
 # $2 is name of file to load from.
@@ -350,7 +369,8 @@ resizeSfdiskPartition() {
         cat $tmp_file2
         majorDebugPause
     fi
-    applySfdiskPartitions "$disk" "$tmp_file2"
+    # The filesystem is already shrunk: if the write fails, grow it back.
+    applySfdiskPartitions "$disk" "$tmp_file2" "$part"
 }
 # $1 is the disk device (e.g. /dev/sda)
 # $2 is the name of the original sfdisk -d output file used as a template
