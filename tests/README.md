@@ -518,6 +518,17 @@ tests/checks/boot-token-reporting.sh
                               # with capone=1; with no token every post is
                               # unchanged and capone still skips check-in and
                               # completion; handleError never prints the token
+tests/checks/replace-host.sh
+                              # bin/fog.replacehost (fogproject#3049): preview
+                              # before commit, expectmacs echoes the preview's
+                              # macs=, a No sends nothing, a refusal runs no
+                              # inventory, a hostile reply is printed and never
+                              # run, retry only on return 1 or 2
+tests/checks/man-reg-login.sh
+                              # fogLogin() in lib/reg-funcs.sh: the password
+                              # reaches the server byte for byte, one accepted
+                              # login is asked once, three rejections leave no
+                              # credential
 tests/checks/register-continue.sh
                               # continueIntoTask: after registering with deploy
                               # now, FOS deploys in the same boot when the server
