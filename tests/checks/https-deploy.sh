@@ -1575,7 +1575,7 @@ callSites() {
 SRC_MSG="every hostinfo.php call ends the task's content token (ContentToken::forTask()), so a new call kills the deploy's token"
 check "$(callSites "$OVERLAY" service/hostinfo.php)" 'usr/share/fog/lib/funcs.sh fetchHostInfo' "service/hostinfo.php is requested from one line, in fetchHostInfo(): $SRC_MSG"
 check "$(callSites "$OVERLAY" fetchHostInfo)" "$(printf '%s\n' 'bin/fog -' 'usr/share/fog/lib/funcs.sh contentRefetch' 'usr/share/fog/lib/funcs.sh continueIntoTask' 'usr/share/fog/lib/funcs.sh loadTaskInfo')" "fetchHostInfo is called from bin/fog, loadTaskInfo, continueIntoTask and contentRefetch only: $SRC_MSG"
-check "$(callSites "$OVERLAY" continueIntoTask)" "$(printf '%s\n' 'bin/fog.auto.reg -' 'bin/fog.man.reg -')" "continueIntoTask is called from bin/fog.man.reg and bin/fog.auto.reg only: $SRC_MSG"
+check "$(callSites "$OVERLAY" continueIntoTask)" "$(printf '%s\n' 'bin/fog.auto.reg -' 'bin/fog.man.reg -' 'bin/fog.replacehost -')" "continueIntoTask is called from bin/fog.man.reg, bin/fog.auto.reg and bin/fog.replacehost only: $SRC_MSG"
 # The boots, with the real loadTaskInfo(), continueIntoTask(), contentRefetch()
 # and the section 12 copy of fog.download. fetchHostInfo, fog.curl, fog.mount
 # and fog.checkmount are doubles. continueIntoTask runs fog.download from PATH.

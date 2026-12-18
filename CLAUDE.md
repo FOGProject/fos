@@ -201,6 +201,8 @@ tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK st
 tests/checks/empty-mac-fallback.sh  # $mac resolved from the NICs when the server sent none (fogproject#1767)
 tests/checks/status-reporting.sh    # fog.statusreporter: what reaches service/progress.php, and what must not
 tests/checks/boot-token-reporting.sh  # fogtoken= rides on check-in, progress, completion, errors and blame for an unregistered host (forum 18086)
+tests/checks/replace-host.sh        # bin/fog.replacehost (fogproject#3049): preview before commit, expectmacs, a refusal runs no inventory, a hostile reply is never run, retry only on return 1 or 2
+tests/checks/man-reg-login.sh       # fogLogin() in lib/reg-funcs.sh: password sent byte for byte, asked once, three rejections leave no credential
 tests/checks/register-continue.sh   # continueIntoTask: deploy-now after registration without a reboot, and when it must reboot instead; loadTaskInfo: taskinfo=1 reads the task settings from hostinfo.php (ADR-0023)
 tests/checks/tls-trust.sh           # fog.curl: fogpin= pinning, CA-bundle verification, warn-once -k fallback (fos#102)
 tests/checks/partclone-status-patch.sh  # FOG's partclone patch: fogLogStatusFile() never ends the restore, and the hunks are countable
