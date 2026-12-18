@@ -36,7 +36,7 @@ for disk in $disks; do
     dots " * Disk Surface test for $disk"
     usleep 2000000
     badblocks -sv $disk
-    echo " * Press [Enter] key to continue"
+    dotsEnd " * Press [Enter] key to continue"
     read  -p "$*"
 done
 . /bin/fog.nonimgcomplete

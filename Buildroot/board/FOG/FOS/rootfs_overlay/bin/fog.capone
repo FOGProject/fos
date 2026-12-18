@@ -16,7 +16,7 @@ echo " * Starting Capone"
 debugPause
 dots "Using Key Value:"
 dmivalue=$(dmidecode -s $dmi)
-echo "$dmivalue"
+dotsEnd "$dmivalue"
 debugPause
 dmi64=$(echo -n $dmivalue | base64)
 dots "Looking for images"

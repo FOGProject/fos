@@ -39,12 +39,12 @@ debugPause
 verifyNetworkConnection
 dots "Checking Operating System"
 [[ -z $deployed ]] && determineOS "$osid" "$osfamily"
-echo "$osname"
+dotsEnd "$osname"
 dots "Checking CPU Cores"
 cores=$(nproc)
-echo "$cores"
+dotsEnd "$cores"
 dots "Send method"
-echo "$method"
+dotsEnd "$method"
 blGo=0
 nfsServerName=""
 checkin() {

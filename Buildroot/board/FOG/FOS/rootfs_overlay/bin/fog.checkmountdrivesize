@@ -5,19 +5,19 @@ dotsEnd "Done"
 
 dots "Server Disk Size Total"
 serverDiskSizeTotal=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f2)
-echo "$serverDiskSizeTotal"
+dotsEnd "$serverDiskSizeTotal"
 
 dots "Server Disk Size Used"
 serverDiskSizeUsed=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f3)
-echo "$serverDiskSizeUsed"
+dotsEnd "$serverDiskSizeUsed"
 
 dots "Server Disk Size Used Percentage"
 serverDiskSizeUsedPercent=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f5)
-echo "$serverDiskSizeUsedPercent"
+dotsEnd "$serverDiskSizeUsedPercent"
 
 dots "Server Disk Size Available"
 serverDiskSizeAvailable=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f4)
 [[ $serverDiskSizeAvailable == "0" ]] && serverDiskSizeAvailable="0M"
-echo "$serverDiskSizeAvailable"
+dotsEnd "$serverDiskSizeAvailable"
 
 debugPause

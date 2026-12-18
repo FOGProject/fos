@@ -615,7 +615,7 @@ sbEnroll() {
 
     dots "Checking firmware state"
     state=$(sbState)
-    echo "$state"
+    dotsEnd "$state"
     debugPause
 
     case $state in
@@ -674,7 +674,7 @@ sbEnroll() {
         fi
         case $msrc in
             0)
-                [[ -z $added ]] && echo "Present" || echo "Added"
+                [[ -z $added ]] && dotsEnd "Present" || dotsEnd "Added"
                 for ca in $added; do
                     echo "   * Added $ca to db"
                 done

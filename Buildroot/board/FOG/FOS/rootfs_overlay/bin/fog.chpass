@@ -56,7 +56,7 @@ for part in $parts; do
             ;;
         *)
             dots "Not working with partition"
-            echo "$part"
+            dotsEnd "$part"
             debugPause
             continue
             ;;

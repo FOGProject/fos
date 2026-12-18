@@ -28,6 +28,11 @@
 #   4. A failed table write calls expandPartition on the partition passed as the
 #      third argument, before handleError, and resizeSfdiskPartition passes its
 #      target. With no third argument, nothing is grown.
+#   5. The caller's open dots() line is closed with Failed before the restore
+#      message, so that message starts on its own line.
+#   6. When sfdisk fails after it wrote the table (its output says "The partition
+#      table has been altered"), the filesystem is left at its shrunk size: no
+#      expandPartition call, and handleError is still raised.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_LIB="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib"
@@ -158,10 +163,13 @@ cat > "$STUBBIN/sfdisk" <<'STUB'
 #!/bin/bash
 if [[ $1 == -d ]]; then cat "$SANDBOX/simple.sfdisk"; exit 0; fi
 cat > /dev/null
+[[ -n $FAKE_SFDISK_OUT ]] && echo "$FAKE_SFDISK_OUT"
 exit ${FAKE_SFDISK_RC:-0}
 STUB
 chmod +x "$STUBBIN"/*
 sed -e "s#/usr/share/fog/lib/procsfdisk\.awk#gawk -f $AWKFILE#g" "$PARTFUNCS" > "$SANDBOX/partition-funcs.sh"
+# The real dots() and dotsEnd() from funcs.sh, for the cases with an open line.
+sed -n '/^dots() {/,/^}/p;/^dotsEnd() {/,/^}/p' "$REPO_LIB/funcs.sh" > "$SANDBOX/dots.sh"
 
 # apply_case <name> <expected calls> <function and arguments...>
 apply_case() {
@@ -170,8 +178,9 @@ apply_case() {
     local out
     out="$(
         set +u
-        export PATH="$STUBBIN:$PATH" SANDBOX FAKE_SFDISK_RC=1
+        export PATH="$STUBBIN:$PATH" SANDBOX FAKE_SFDISK_RC=1 FAKE_SFDISK_OUT
         . "$SANDBOX/partition-funcs.sh"
+        . "$SANDBOX/dots.sh"
         expandPartition() { echo "CALL expandPartition $*"; }
         handleError() { echo "CALL handleError"; exit 1; }
         handleWarning() { :; }
@@ -183,6 +192,7 @@ apply_case() {
         ismajordebug=0
         "$@"
     )"
+    APPLYOUT="$out"
     local calls
     calls="$(printf '%s\n' "$out" | grep '^CALL ' | tr '\n' ';')"
     if [[ $calls == "$expect" ]]; then
@@ -200,6 +210,30 @@ apply_case "applySfdiskPartitions with no third argument grows nothing" \
 apply_case "resizeSfdiskPartition grows the target back when the write fails" \
     'CALL expandPartition /dev/vda3;CALL handleError;' \
     resizeSfdiskPartition /dev/vda3 $((4000000 * 512)) /net/dev/img
+
+# 5. The caller's dots line is closed with Failed before the restore message.
+apply_case "an open dots line is closed with Failed before the grow-back" \
+    'CALL expandPartition /dev/vda3;CALL handleError;' \
+    eval 'dots "Shrinking /dev/vda3 partition"; applySfdiskPartitions /dev/vda "$SANDBOX/simple.sfdisk" /dev/vda3'
+first="$(printf '%s\n' "$APPLYOUT" | sed -n 1p)"
+second="$(printf '%s\n' "$APPLYOUT" | sed -n 2p)"
+if [[ $first == " * Shrinking /dev/vda3 partition"*"Failed" && $second == " * Restoring the filesystem on /dev/vda3"* ]]; then
+    pass "the Restoring message starts on its own line after Failed"
+else
+    fail "the Restoring message starts on its own line after Failed" "line 1: '$first' line 2: '$second'"
+fi
+
+# 6. sfdisk wrote the table and then failed: do not grow the filesystem back.
+FAKE_SFDISK_OUT="The partition table has been altered."
+apply_case "a table that sfdisk wrote before it failed is not grown over" \
+    'CALL handleError;' \
+    eval 'dots "Shrinking /dev/vda3 partition"; applySfdiskPartitions /dev/vda "$SANDBOX/simple.sfdisk" /dev/vda3'
+if printf '%s\n' "$APPLYOUT" | grep -q 'stays at its shrunk size'; then
+    pass "the shrunk-size line is printed when the table was written"
+else
+    fail "the shrunk-size line is printed when the table was written" "$(printf '%s' "$APPLYOUT" | tr '\n' '|')"
+fi
+FAKE_SFDISK_OUT=""
 
 echo "----"
 echo "$PASS passed, $FAIL failed"

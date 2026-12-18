@@ -11,7 +11,7 @@ echo
 
 dots "Checking firmware state"
 state=$(sbState)
-echo "$state"
+dotsEnd "$state"
 debugPause
 
 case $state in

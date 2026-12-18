@@ -40,7 +40,7 @@ restoreUUIDInformation() {
     [[ $hasgpt -eq 0 ]] && return
     diskuuid=$(awk '/^label-id: / {print tolower($2)}' $file)
     dots "Disk UUID being set to"
-    echo $diskuuid
+    dotsEnd $diskuuid
     debugPause
     if [[ -n $diskuuid ]]; then
         sgdisk -U $diskuuid $disk >/dev/null 2>&1
@@ -54,7 +54,7 @@ restoreUUIDInformation() {
         partuuid=$(awk -F[,\ ] "match(\$0, /[^0-9]${part_number} : start=.*uuid=([A-Za-z0-9-]+)[,]?.*$/, type){printf(\"%s:%s\", $part_number, tolower(type[1]))}" $file)
         parttype=$(awk -F[,\ ] "match(\$0, /[^0-9]${part_number} : start=.*type=([A-Za-z0-9-]+)[,]?.*$/, type){printf(\"%s:%s\", $part_number, tolower(type[1]))}" $file)
         dots "Partition type being set to"
-        echo $parttype
+        dotsEnd $parttype
         debugPause
         if [[ -n $parttype ]]; then
             sgdisk -t $parttype $disk >/dev/null 2>&1 
@@ -63,7 +63,7 @@ restoreUUIDInformation() {
         fi
         [[ ! $? -eq 0 ]] && handleWarning " Failed to set partition type (sgdisk -t) (${FUNCNAME[0]})\n   Args Passed: $*"
         dots "Partition uuid being set to"
-        echo $partuuid
+        dotsEnd $partuuid
         debugPause
         if [[ -n $partuuid ]]; then
             sgdisk -u $partuuid $disk >/dev/null 2>&1 
@@ -78,6 +78,9 @@ restoreUUIDInformation() {
 # $3 is optional: a partition whose filesystem the caller already shrank. When
 #    sfdisk fails, nothing was written, so the table is unchanged and the
 #    filesystem is grown back to fill its partition before the error is raised.
+#    sfdisk can also exit non-zero after it wrote the table (an fsync failure).
+#    Its output then says "The partition table has been altered". The partition
+#    is already smaller, so the filesystem stays at its shrunk size.
 applySfdiskPartitions() {
     local disk="$1"
     local file="$2"
@@ -89,8 +92,14 @@ applySfdiskPartitions() {
     sfdiskout=$(flock $disk sfdisk $disk < $file 2>&1)
     sfdiskrc=$?
     if [[ ! $sfdiskrc -eq 0 && -n $regrow ]]; then
-        echo " * Restoring the filesystem on $regrow to its original size"
-        expandPartition "$regrow"
+        # The caller's dots() line is still open: close it before the next line.
+        [[ $dotsOpen -eq 1 ]] && dotsEnd "Failed"
+        if [[ $sfdiskout == *"The partition table has been altered"* ]]; then
+            echo " * sfdisk wrote the partition table before it failed, so the filesystem on $regrow stays at its shrunk size"
+        else
+            echo " * Restoring the filesystem on $regrow to its original size"
+            expandPartition "$regrow"
+        fi
     fi
     [[ ! $sfdiskrc -eq 0 ]] && handleError "sfdisk failed to apply the partition table to $disk (${FUNCNAME[0]})\n$sfdiskout"
 }

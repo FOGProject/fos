@@ -337,11 +337,12 @@ dots() {
     printf " * %s%*.*s" "$str" 0 $n "$pad"
     dotsOpen=1
 }
-# Ends the line that dots() left open, with the status word passed.
-# Use it in place of echo for every closer of a dots() line, so handleError
-# knows whether a line is still open and can close it with "Failed" first.
+# Ends the line that dots() left open, and prints all the arguments passed as
+# the status text. Use it in place of echo for every closer of a dots() line,
+# whatever it prints (a status word or a value), so handleError knows whether a
+# line is still open and can close it with "Failed" first.
 #
-# $1 Status text (Done, Failed, Skipped, ...)
+# $@ Status text (Done, Failed, Skipped, a value, ...)
 dotsEnd() {
     echo "$*"
     dotsOpen=0
@@ -2775,7 +2776,7 @@ sec2string() {
 # $2 the NAME of the caller's variable that counts the seconds waited
 fwHold() {
     local reply="$1"
-    echo "Waiting"
+    dotsEnd "Waiting"
     debugPause
     echo -n " * ${reply#\#\#@WAIT } (waiting "
     sec2string "${!2}"

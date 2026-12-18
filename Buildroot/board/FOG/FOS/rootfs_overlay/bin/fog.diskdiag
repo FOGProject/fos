@@ -52,7 +52,7 @@ for disk in $disks; do
     diskHealthDetail "$disk"
     dots "   Running a short self-test"
     selftest=$(diskSelfTest "$disk" "$dh_protocol")
-    echo "$selftest"
+    dotsEnd "$selftest"
     # One record per disk, sent as soon as the disk is done.
     reportDiskHealth "$disk" diagnostics "$verdict" "$selftest"
     line=$(printf '   %-14s %-8s selftest: %-11s %s %s' "$disk" "$verdict" "$selftest" "${dh_model:-unknown model}" "${dh_serial:+(${dh_serial})}")
