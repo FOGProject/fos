@@ -406,36 +406,12 @@ expandPartition() {
             ;;
         extfs)
             dots "Resizing $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "silent" "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             resize2fs $part >/tmp/resize2fs.txt 2>&1
             checkStatus $? "silent" "Could not resize $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             ;;
         btrfs)
             # Based on info from @mstabrin on forums.fogproject.org
@@ -939,7 +915,7 @@ shrinkPartition() {
             ;;
         extfs)
             dots "Checking $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
+            checkExtfs "$part"
             checkStatus $? "done" "e2fsck failed to check $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             extminsize=$(resize2fs -P $part 2>/dev/null | awk -F': ' '{print $2}')
@@ -957,21 +933,8 @@ shrinkPartition() {
             echo "Done"
             debugPause
             dots "Checking $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check expanded volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "done" "Could not check expanded volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             ;;
         btrfs)
             # Based on info from @mstabrin on forums.fogproject.org
@@ -4968,6 +4931,26 @@ debugPause() {
             ;;
     esac
 }
+# Check an ext2/3/4 volume.
+#
+# $1 is the partition
+# e2fsck's exit code is a bitmask: 0 = clean, 1 = errors corrected, 2 = errors
+# corrected and a reboot is advised (moot on an unmounted volume), 4 and up =
+# errors left uncorrected or an operational error. So under 4 is a pass. Exit 1
+# after -p or -y means the volume is now good, for example quota usage that e2fsck
+# repaired after an unclean shutdown. Treating any non-zero code as a failure
+# stopped a capture of a volume that e2fsck had just fixed. Preen first; if that
+# leaves errors, run once more with -y. Output goes to /tmp/e2fsck.txt for the
+# caller's error message. Returns 0 when the volume is clean, 1 when it is not.
+checkExtfs() {
+    local dev="$1"
+    [[ -z $dev ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    e2fsck -fp "$dev" >/tmp/e2fsck.txt 2>&1
+    [[ $? -lt 4 ]] && return 0
+    e2fsck -fy "$dev" >>/tmp/e2fsck.txt 2>&1
+    [[ $? -lt 4 ]] && return 0
+    return 1
+}
 # Handle the exit status of the immediately-preceding command using the shared
 # Done/Failed idiom. Usage:
 #   checkStatus <status> <success-mode> <error-message> [extra handleError args...]
@@ -6273,7 +6256,7 @@ shrinkLVMPartition() {
         minsectors=$lvsize
         if [[ $fstype == extfs ]]; then
             dots "Checking $fstype volume ($lvdev)"
-            e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
+            checkExtfs "$lvdev"
             checkStatus $? "done" "e2fsck failed to check $lvdev (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             local extminsize=$(resize2fs -P $lvdev 2>/dev/null | awk -F': ' '{print $2}')
@@ -6287,21 +6270,8 @@ shrinkLVMPartition() {
             checkStatus $? "done" "Could not shrink $fstype volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
             debugPause
             dots "Checking $fstype volume ($lvdev)"
-            e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check shrunken volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$lvdev"
+            checkStatus $? "done" "Could not check shrunken volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             # ceil to sectors; calculate() rounds, which could go under
             minsectors=$(( (sizeextresize + 511) / 512 ))
@@ -6348,36 +6318,12 @@ expandLVMPartition() {
         fsTypeSetting "$lvdev"
         [[ $fstype != extfs ]] && continue
         dots "Resizing $fstype volume ($lvdev)"
-        e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-        case $? in
-            0)
-                ;;
-            *)
-                e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                if [[ $? -gt 0 ]]; then
-                    echo "Failed"
-                    debugPause
-                    handleError "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                fi
-                ;;
-        esac
+        checkExtfs "$lvdev"
+        checkStatus $? "silent" "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
         resize2fs $lvdev >/tmp/resize2fs.txt 2>&1
         checkStatus $? "silent" "Could not resize $lvdev (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
-        e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-        case $? in
-            0)
-                echo "Done"
-                ;;
-            *)
-                e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                if [[ $? -gt 0 ]]; then
-                    echo "Failed"
-                    debugPause
-                    handleError "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                fi
-                echo "Done"
-                ;;
-        esac
+        checkExtfs "$lvdev"
+        checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
         debugPause
     done < <(lvs --noheadings -o lv_name "$vggroup" 2>/dev/null | awk '{print $1}')
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"
