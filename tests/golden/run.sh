@@ -87,6 +87,8 @@ generate() (
         echo "sfdiskOriginalPartitionFileName($ip,$dn)=$sfdiskoriginalpartitionfilename"
         fixedSizePartitionsFileName "$ip" "$dn"
         echo "fixedSizePartitionsFileName($ip,$dn)=$fixed_size_file"
+        hybridMBRFileName "$ip" "$dn"
+        echo "hybridMBRFileName($ip,$dn)=$hybridmbrfilename"
         hasGrubFileName "$ip" "$dn"
         echo "hasGrubFileName($ip,$dn)=$hasgrubfilename"
         hasGrubFileName "$ip" "$dn" sgdisk

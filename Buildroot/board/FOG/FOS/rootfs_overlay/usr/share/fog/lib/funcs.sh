@@ -4733,6 +4733,8 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    # fos#283: put back a hybrid MBR that a resizable capture made protective
+    restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
     contentCleanup
     # The report token (fogproject#2549) ends with the task too.
@@ -5087,6 +5089,7 @@ sfdiskPartitionFileName() { partitionFileName "$1" "$2" "partitions" sfdiskorigi
 sfdiskLegacyOriginalPartitionFileName() { partitionFileName "$1" "$2" "original.partitions" sfdisklegacyoriginalpartitionfilename; }
 sfdiskMinimumPartitionFileName() { partitionFileName "$1" "$2" "minimum.partitions" sfdiskminimumpartitionfilename; }
 fixedSizePartitionsFileName() { partitionFileName "$1" "$2" "fixed_size_partitions" fixed_size_file; }
+hybridMBRFileName() { partitionFileName "$1" "$2" "hybrid" hybridmbrfilename; }
 sfdiskOriginalPartitionFileName() {
     local imagePath="$1"  # e.g. /net/dev/foo
     local disk_number="$2"    # e.g. 1
@@ -5228,6 +5231,15 @@ savePartitionTablesAndBootLoaders() {
                 debugPause
                 handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
             fi
+            # fos#283: a hybrid MBR is recorded in d<N>.hybrid, and d<N>.mbr
+            # keeps a protective one so a deploy never writes the source's
+            # hybrid LBAs. A resizable capture recorded it already.
+            local table_type=""
+            local hybridmbrfilename=""
+            getPartitionTableType "$disk"
+            hybridMBRFileName "$imagePath" "$disk_number"
+            [[ ! -f $hybridmbrfilename && $table_type == GPT-HYBRID ]] && saveHybridMBR "$disk" "$imagePath" "$disk_number"
+            [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
             flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
             echo "Done"
             ;;
@@ -6008,6 +6020,11 @@ restorePartition() {
 runFixparts() {
     local disk="$1"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # fos#283: a capture never writes to the source disk to repair it.
+    if [[ $type == up ]]; then
+        handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
+        return 1
+    fi
     echo
     dots "Attempting fixparts"
     fixparts $disk </usr/share/fog/lib/EOFFIXPARTS >/dev/null 2>&1
@@ -6097,6 +6114,8 @@ performRestore() {
         echo " * Resetting swap systems"
         debugPause
         makeAllSwapSystems "$disk" "$disk_number" "$imagePath" "$imgPartitionType"
+        # fos#283: after the sgdisk writes above, rebuild a recorded hybrid MBR
+        restoreHybridMBR "$disk" "$disk_number" "$imagePath"
         let disk_number+=1
     done
 }

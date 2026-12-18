@@ -505,6 +505,13 @@ processSfdisk() {
 #
 # GPT Functions below
 #
+# Prints the MBR state that gdisk reports (hybrid, protective, present, ...).
+# Only reads the disk. It never runs sgdisk -v or fixparts.
+#
+# $1 : device name of drive
+mbrState() {
+    gdisk -l "$1" | awk '/^[ ]*MBR:/{print $2}'
+}
 # $1 : device name of drive
 getPartitionTableType() {
     local disk="$1"
@@ -514,7 +521,7 @@ getPartitionTableType() {
     sgdisk -v $disk >/dev/null 2>&1
     status="$?"
     [[ ! $status -eq 0 ]] && runFixparts "$disk"
-    local mbr=$(gdisk -l $disk | awk '/^[ ]*MBR:/{print $2}')
+    local mbr=$(mbrState "$disk")
     local gpt=$(gdisk -l $disk | awk '/^[ ]*GPT:/{print $2}')
     local type=""
     local mbrtype=""
@@ -576,7 +583,7 @@ hasHybridMBR() {
     sgdisk -v $disk >/dev/null 2>&1
     status="$?"
     [[ ! $status -eq 0 ]] && runFixparts "$disk"
-    local mbr=$(gdisk -l $disk | awk '/^[ ]*MBR:/{print $2}')
+    local mbr=$(mbrState "$disk")
     [[ $mbr == hybrid ]] && echo 1 || echo 0
 }
 # $1 : device name of drive
@@ -590,6 +597,353 @@ hasGPT() {
     local gpt=$(gdisk -l $disk | awk -F'[(: )]' '/GPT:/ {print $5}')
     [[ $gpt == present ]] && hasgpt=1
     [[ $gpt == not ]] && hasgpt=0
+}
+#
+# Hybrid MBR support (fos#283). A hybrid disk is a GPT disk whose MBR also
+# lists up to three of the GPT partitions, so a BIOS machine can boot it.
+# A capture records the hybrid entries in d<N>.hybrid and stores a
+# protective MBR in d<N>.mbr. A deploy rebuilds the hybrid on the target.
+#
+# Prints the number of logical sectors on the disk.
+# $1 : device name of drive
+getDiskSectorCount() {
+    local disk="$1"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    echo $(( $(blockdev --getsize64 $disk) / $(blockdev --getss $disk) ))
+}
+#
+# Prints the 64 bytes of a protective MBR partition table as 128 hex
+# characters: one EE entry from LBA 1 across the disk, three empty entries.
+#
+# $1 : number of logical sectors on the disk
+protectiveTableHex() {
+    local sectors="$1"
+    [[ -z $sectors ]] && handleError "No sector count passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local protsize=$((sectors - 1))
+    [[ $protsize -gt 4294967295 ]] && protsize=4294967295
+    printf '00000200eeffffff01000000%02x%02x%02x%02x%096d' \
+        $((protsize & 255)) $(((protsize >> 8) & 255)) \
+        $(((protsize >> 16) & 255)) $(((protsize >> 24) & 255)) 0
+}
+#
+# Writes a 64 byte partition table (128 hex characters) at byte 446 of a
+# device or of an image file. Never truncates the target.
+#
+# $1 : device or file
+# $2 : the table as 128 hex characters
+writeMBRTable() {
+    local target="$1"
+    local tablehex="$2"
+    [[ -z $target ]] && handleError "No target passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ ${#tablehex} -eq 128 ]] || handleError "Partition table is not 64 bytes (${FUNCNAME[0]})\n   Args Passed: $*"
+    local escaped=""
+    local hexpos=0
+    for ((hexpos = 0; hexpos < 128; hexpos += 2)); do
+        escaped+="\\x${tablehex:hexpos:2}"
+    done
+    printf '%b' "$escaped" | dd of="$target" bs=1 seek=446 count=64 conv=notrunc >/dev/null 2>&1
+}
+#
+# Writes one byte at an offset of a device or of a file. Never truncates it.
+#
+# $1 : device or file
+# $2 : byte offset
+# $3 : the byte as 2 hex characters
+writeMBRByte() {
+    printf '%b' "\\x$3" | dd of="$1" bs=1 seek="$2" count=1 conv=notrunc >/dev/null 2>&1
+    # the status of dd, not of printf, so a failed write is seen
+    return ${PIPESTATUS[1]}
+}
+#
+# The RAM file that holds the original table of a hybrid source disk while a
+# resizable capture keeps it protective. It lives in /tmp, never in the image.
+# With no disk number it prints the prefix every record shares.
+#
+# $1 : disk number
+hybridSourceRecordFile() {
+    echo "/tmp/hybrid-src.$1"
+}
+#
+# Checks that a record file holds a disk and the 64 table bytes as hex.
+#
+# $1 : the record file
+hybridSourceRecordValid() {
+    local rec="$1"
+    local disk=$(awk -F= '$1 == "disk" {print $2; exit}' "$rec" 2>/dev/null)
+    local table=$(awk -F= '$1 == "table" {print $2; exit}' "$rec" 2>/dev/null)
+    [[ -n $disk && $table =~ ^[0-9a-f]{128}$ ]]
+}
+#
+# Writes the table bytes of a record file back on its disk and removes the
+# record. It also runs from handleError, so it must not reach handleError: the
+# hybridSourceRecordValid check keeps writeMBRTable from calling it.
+#
+# $1 : the record file
+putBackHybridSource() {
+    local rec="$1"
+    if ! hybridSourceRecordValid "$rec"; then
+        echo "The saved hybrid MBR file $rec is unreadable. Put the original table back by hand."
+        return 1
+    fi
+    local disk=$(awk -F= '$1 == "disk" {print $2; exit}' "$rec")
+    local table=$(awk -F= '$1 == "table" {print $2; exit}' "$rec")
+    writeMBRTable "$disk" "$table"
+    if [[ ! $? -eq 0 ]]; then
+        # /tmp is RAM and FOS reboots after an error, so print the bytes
+        echo "The hybrid MBR on $disk could not be put back. Write these 64 bytes at offset 446 of $disk to restore it: $table"
+        return 1
+    fi
+    rm -f "$rec"
+}
+#
+# Runs from handleError. Puts back every source hybrid MBR that a capture left
+# protective. Does nothing when no capture converted a disk.
+#
+restoreHybridSourceOnError() {
+    local rec=""
+    for rec in "$(hybridSourceRecordFile)"*; do
+        [[ -f $rec ]] || continue
+        putBackHybridSource "$rec"
+    done
+    return 0
+}
+#
+# Records the hybrid entries of the MBR of a GPT disk in d<N>.hybrid. Only
+# reads the disk. Each MBR entry is matched to the GPT partition with the same
+# start and size. An entry that matches none is warned about and left out.
+#
+# $1 : device name of drive
+# $2 : imagePath
+# $3 : disk number
+saveHybridMBR() {
+    local disk="$1"
+    local imagePath="$2"
+    local disk_number="$3"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local hybridmbrfilename=""
+    hybridMBRFileName "$imagePath" "$disk_number"
+    rm -f "$hybridmbrfilename"
+    local -a lba0=( $(dd if=$disk bs=512 count=1 2>/dev/null | od -An -v -tx1) )
+    if [[ ${#lba0[@]} -lt 512 ]]; then
+        handleWarning "Could not read the MBR of $disk. The hybrid MBR is not recorded."
+        return 1
+    fi
+    # "<number> <start> <size>" for each GPT partition
+    local gptparts=$(sgdisk -p $disk 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {print $1, $2, $3 - $2 + 1}')
+    local hslot=0
+    local hoff=0
+    local htype=""
+    local hboot=""
+    local hstart=0
+    local hsize=0
+    local hpart=""
+    local hmatched=0
+    local hlines=""
+    local hused=" "
+    local hnonempty=0
+    local heeindex=0
+    local hfirstpart=0
+    local heeslot=0
+    for ((hslot = 1; hslot <= 4; hslot++)); do
+        hoff=$((446 + 16 * (hslot - 1)))
+        htype="${lba0[hoff + 4]}"
+        [[ $htype == 00 ]] && continue
+        let hnonempty+=1
+        hboot=00
+        [[ ${lba0[hoff]} == 80 ]] && hboot=80
+        if [[ $htype == ee ]]; then
+            hlines+="slot=$hslot part=ee type=ee boot=$hboot"$'\n'
+            heeindex=$hnonempty
+            heeslot=$hslot
+            continue
+        fi
+        hstart=$((16#${lba0[hoff + 11]}${lba0[hoff + 10]}${lba0[hoff + 9]}${lba0[hoff + 8]}))
+        hsize=$((16#${lba0[hoff + 15]}${lba0[hoff + 14]}${lba0[hoff + 13]}${lba0[hoff + 12]}))
+        hpart=$(awk -v s=$hstart -v z=$hsize '$2 == s && $3 == z {print $1; exit}' <<< "$gptparts")
+        if [[ -z $hpart ]]; then
+            handleWarning "MBR entry $hslot (type 0x$htype, start $hstart, size $hsize) on $disk matches no GPT partition. It is not recreated on deploy."
+            continue
+        fi
+        if [[ $hused == *" $hpart "* ]]; then
+            handleWarning "MBR entry $hslot (type 0x$htype, start $hstart, size $hsize) on $disk lists GPT partition $hpart again. Only the first entry is recorded."
+            continue
+        fi
+        if [[ $hmatched -ge 3 ]]; then
+            handleWarning "MBR entry $hslot (type 0x$htype, start $hstart, size $hsize) on $disk is a fourth hybrid partition. It is not recreated on deploy."
+            continue
+        fi
+        let hmatched+=1
+        hused+="$hpart "
+        [[ $hfirstpart -eq 0 ]] && hfirstpart=$hslot
+        hlines+="slot=$hslot part=$hpart type=$htype boot=$hboot"$'\n'
+    done
+    # a deploy puts EE first, or last when it follows the first recorded partition
+    if [[ $hmatched -gt 0 && $heeindex -gt 1 && $heeindex -lt $hnonempty ]]; then
+        local hwhere=first
+        [[ $hmatched -gt 0 && $heeslot -gt $hfirstpart ]] && hwhere=last
+        handleWarning "The EE entry of the MBR of $disk is in slot $heeslot, between other entries. A deploy recreates it $hwhere, not in that slot."
+    fi
+    if [[ $hmatched -eq 0 ]]; then
+        handleWarning "The MBR of $disk lists no partition that matches a GPT partition. The image deploys as plain GPT."
+        return 1
+    fi
+    {
+        echo "# FOS hybrid MBR, disk $disk_number (fos#283). Read by restoreHybridMBR."
+        printf 'table=%s\n' "$(printf '%s' "${lba0[@]:446:64}")"
+        printf '%s' "$hlines"
+    } > "$hybridmbrfilename"
+}
+#
+# Puts the hybrid MBR table that a resizable capture recorded back on the
+# source disk, byte for byte. The capture changed it to a protective table.
+#
+# $1 : device name of drive
+# $2 : disk number
+restoreSourceHybridMBR() {
+    local disk="$1"
+    local disk_number="$2"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # the conversion in saveOriginalPartitions saved the original bytes here
+    local hybridsrcfile=$(hybridSourceRecordFile "$disk_number")
+    [[ -f $hybridsrcfile ]] || return 0
+    dots "Restoring the hybrid MBR on $disk"
+    local mbrstate=""
+    if putBackHybridSource "$hybridsrcfile"; then
+        runPartprobe "$disk"
+        mbrstate=$(mbrState "$disk")
+    fi
+    if [[ $mbrstate != hybrid ]]; then
+        echo "Failed"
+        handleWarning "The hybrid MBR on $disk could not be restored after the capture. The image is complete."
+        return 1
+    fi
+    echo "Done"
+    debugPause
+}
+#
+# Deploy: rebuilds the hybrid MBR that d<N>.hybrid records on a target whose
+# GPT is already written. sgdisk --hybrid sets each entry's start and size from
+# the target's own GPT. Then the recorded boot flag and type byte of each
+# entry are put back. An image with no d<N>.hybrid deploys as plain GPT.
+#
+# $1 : device name of drive
+# $2 : disk number
+# $3 : imagePath
+restoreHybridMBR() {
+    local disk="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ $nombr -eq 1 ]] && return 0
+    local hybridmbrfilename=""
+    hybridMBRFileName "$imagePath" "$disk_number"
+    [[ -f $hybridmbrfilename ]] || return 0
+    local hline=""
+    local hpart=""
+    local -a hparts=()
+    local -a hpartTypes=()
+    local -a hpartBoots=()
+    local hasee=0
+    local eeslot=0
+    local eeboot=00
+    local hbytefail=0
+    local hslotno=0
+    local hcount=0
+    local hlist=""
+    local hfirstpart=0
+    while read -r hline; do
+        [[ $hline == slot=* ]] || continue
+        if [[ ! $hline =~ ^slot=([1-4])\ part=([0-9]+|ee)\ type=([0-9a-f]{2})\ boot=(80|00)$ ]]; then
+            handleError "Image file $hybridmbrfilename is malformed: $hline (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+        hslotno="${BASH_REMATCH[1]}"
+        hpart="${BASH_REMATCH[2]}"
+        if [[ $hpart == ee ]]; then
+            [[ ${BASH_REMATCH[3]} == ee ]] || handleError "Image file $hybridmbrfilename is malformed: $hline (${FUNCNAME[0]})\n   Args Passed: $*"
+            hasee=1
+            eeslot=$hslotno
+            eeboot="${BASH_REMATCH[4]}"
+            continue
+        fi
+        if [[ $((10#$hpart)) -lt 1 || $((10#$hpart)) -gt 128 ]]; then
+            handleError "Image file $hybridmbrfilename is malformed: $hline (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+        # the first non-EE entry decides whether EE sits before or after it
+        [[ ${#hparts[@]} -eq 0 ]] && hfirstpart=$hslotno
+        hparts+=("$((10#$hpart))")
+        hpartTypes+=("${BASH_REMATCH[3]}")
+        hpartBoots+=("${BASH_REMATCH[4]}")
+    done < "$hybridmbrfilename"
+    hcount=${#hparts[@]}
+    if [[ $hcount -lt 1 || $hcount -gt 3 ]]; then
+        handleError "Image file $hybridmbrfilename is malformed: $hcount hybrid partitions, 1 to 3 are allowed (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    hlist=$(IFS=:; echo "${hparts[*]}")
+    # sgdisk puts EE first unless it is the last item of the list
+    local eelast=0
+    if [[ $hasee -eq 1 && $eeslot -gt $hfirstpart ]]; then
+        eelast=1
+        hlist="$hlist:EE"
+    fi
+    dots "Rebuilding the hybrid MBR on $disk"
+    local hout=""
+    hout=$(sgdisk --hybrid=$hlist $disk 2>&1)
+    if [[ ! $? -eq 0 ]]; then
+        echo "Failed"
+        debugPause
+        handleError "Could not rebuild the hybrid MBR on $disk (sgdisk --hybrid=$hlist): $hout (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    # put the recorded boot flag and type byte at the slot each entry now has
+    local hlba0="/tmp/hybrid-lba0.$$.$disk_number"
+    dd if=$disk of=$hlba0 bs=512 count=1 >/dev/null 2>&1
+    if [[ ! $? -eq 0 || $(wc -c < "$hlba0" 2>/dev/null) -ne 512 ]]; then
+        rm -f "$hlba0"
+        echo "Failed"
+        debugPause
+        handleError "Could not read the MBR of $disk to set the hybrid entries (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    local hidx=0
+    local hnewslot=0
+    for ((hidx = 0; hidx < hcount; hidx++)); do
+        hnewslot=$((hidx + 1))
+        [[ $eelast -eq 0 ]] && hnewslot=$((hidx + 2))
+        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1))) "${hpartBoots[hidx]}" || hbytefail=1
+        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1) + 4)) "${hpartTypes[hidx]}" || hbytefail=1
+    done
+    if [[ $hasee -eq 1 ]]; then
+        hnewslot=1
+        [[ $eelast -eq 1 ]] && hnewslot=$((hcount + 1))
+        writeMBRByte "$hlba0" $((446 + 16 * (hnewslot - 1))) "$eeboot" || hbytefail=1
+    fi
+    # a missed boot flag is not visible to mbrState, so check every byte write
+    if [[ $hbytefail -eq 1 ]]; then
+        rm -f "$hlba0"
+        echo "Failed"
+        debugPause
+        handleError "Could not set the boot flags and types of the hybrid MBR of $disk. (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    dd if=$hlba0 of=$disk bs=512 count=1 conv=notrunc,fsync >/dev/null 2>&1
+    if [[ ! $? -eq 0 ]]; then
+        rm -f "$hlba0"
+        echo "Failed"
+        debugPause
+        handleError "Could not write the hybrid MBR to $disk (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    rm -f "$hlba0"
+    runPartprobe "$disk"
+    local mbrstate=$(mbrState "$disk")
+    if [[ $mbrstate != hybrid ]]; then
+        echo "Failed"
+        debugPause
+        handleError "The hybrid MBR on $disk was not written (gdisk reports MBR: $mbrstate) (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    echo "Done"
+    debugPause
 }
 #
 # Detect the partition table type, then call the correct
@@ -610,7 +964,7 @@ resizePartition() {
     getDiskFromPartition "$part"
     getPartitionTableType "$disk"
     case $table_type in
-        MBR|GPT)
+        MBR|GPT|GPT-HYBRID)
             local sfdiskoriginalpartitionfilename=""
             local sfdisklegacyoriginalpartitionfilename=""
             resizeSfdiskPartition "$part" "$size" "$imagePath"
@@ -644,12 +998,41 @@ saveOriginalPartitions() {
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
             saveSfdiskPartitions "$disk" "$sfdiskoriginalpartitionfilename"
             ;;
+        GPT-HYBRID)
+            # fos#283: record the hybrid MBR, then give the source a
+            # protective one for the rest of the capture. A resizable capture
+            # puts the original bytes back at the end (restoreSourceHybridMBR).
+            local sfdiskoriginalpartitionfilename=""
+            local hybridmbrfilename=""
+            sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
+            saveSfdiskPartitions "$disk" "$sfdiskoriginalpartitionfilename"
+            saveHybridMBR "$disk" "$imagePath" "$disk_number"
+            hybridMBRFileName "$imagePath" "$disk_number"
+            if [[ -f $hybridmbrfilename ]]; then
+                # keep the original 64 bytes in RAM so handleError can put them back
+                local hybridsrcfile=$(hybridSourceRecordFile "$disk_number")
+                {
+                    echo "disk=$disk"
+                    awk -F= '$1 == "table" {print; exit}' "$hybridmbrfilename"
+                } > "$hybridsrcfile"
+                # no conversion without a record to put back from
+                if ! hybridSourceRecordValid "$hybridsrcfile"; then
+                    rm -f "$hybridsrcfile"
+                    echo "Failed"
+                    debugPause
+                    handleError "Could not save the hybrid MBR of $disk to $hybridsrcfile. The source disk is unchanged. (${FUNCNAME[0]})\n   Args Passed: $*"
+                fi
+                echo "The source MBR of $disk is protective for the capture. The original is put back at the end or on an error."
+                dots "Converting hybrid MBR to protective for the capture"
+                writeMBRTable "$disk" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
+                runPartprobe "$disk"
+                echo "Done"
+            fi
+            ;;
         GPT-MBR)
             echo "Failed"
             debugPause
-            runFixparts "$disk"
-            dots "Retrying to save partition table"
-            saveOriginalPartitions "$disk" "$imagePath" "$disk_number"
+            handleError "Disk $disk has an MBR partition table and leftover GPT data (GPT-MBR). FOS does not change the source disk during a capture. Remove the stale GPT with fixparts (keeps the MBR) or the stale MBR with gdisk (keeps the GPT), or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
         *)
             echo "Failed"
@@ -676,7 +1059,7 @@ restoreOriginalPartitions() {
     local table_type=""
     getPartitionTableType "$disk"
     case $table_type in
-        MBR|GPT)
+        MBR|GPT|GPT-HYBRID)
             local sfdiskoriginalpartitionfilename=""
             local sfdisklegacyoriginalpartitionfilename=""
             local cmdtorun='restoreSfdiskPartitions'
