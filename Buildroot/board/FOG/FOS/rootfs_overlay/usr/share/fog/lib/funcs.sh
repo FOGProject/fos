@@ -1227,111 +1227,135 @@ contentNamePlain() {
     [[ $2 == allowx && $flags == -x ]] && return 0
     return 1
 }
-# Sets the four ct* variables empty and not exported. A name with an attribute
-# from outside is left alone: assigning to a readonly one ends the shell, and
-# assigning to a nameref changes another variable.
-clearContentVars() {
+# Clear only plain variables, including exported ones. Never assign to a
+# nameref or to a variable with another attribute such as readonly.
+contentClearValues() {
     local n=""
-    for n in ctUrl ctPin ctToken ctManifest; do
+    for n in "$@"; do
         contentNamePlain "$n" allowx || continue
         declare -g "$n=" 2>/dev/null
         export -n "$n" 2>/dev/null
     done
 }
-# True when HTTPS content is on for this deploy: the builtin guard holds, all
-# four values are set, and each name is a plain global (no readonly, nameref,
-# integer or exported attribute).
-contentOn() {
+clearContentVars() {
+    contentClearValues ctUrl ctPin ctToken ctManifest
+}
+# The builtin guard must hold, and each name must be plain before any of the
+# values are read. In particular, do not dereference a nameref.
+contentValuesOn() {
     local n=""
     contentShellSafe || return 1
-    for n in ctUrl ctPin ctToken ctManifest; do
+    for n in "$@"; do
         contentNamePlain "$n" || return 1
     done
-    [[ -n $ctUrl && -n $ctPin && -n $ctToken && -n $ctManifest ]]
+    for n in "$@"; do
+        [[ -n ${!n} ]] || return 1
+    done
 }
-# Reads /tmp/fogcontent.vars as text and sets ctUrl, ctPin, ctToken and
-# ctManifest. The file is accepted only when it holds exactly one line for each
-# of the four names and each line matches its grammar. Anything else, a missing
-# file, a USB boot, or a ct* name with an attribute from outside (readonly,
-# nameref, integer; a kernel argument can make one), leaves all four empty and
-# returns 1, and the deploy uses NFS. When the builtin guard does not hold, it
-# returns 1 before it reads anything: the builtins it would clear with may not
-# run, and contentOn() stays false.
+contentOn() {
+    contentValuesOn ctUrl ctPin ctToken ctManifest
+}
+# Read the deploy offer as text. Missing or invalid values leave HTTPS off
+# and allow the caller to use NFS.
 readContentVars() {
+    readContentValues deploy /tmp/fogcontent.vars fogcontent ctUrl ctPin ctToken ctManifest
+}
+# Shared reader. The wrappers supply the reply prefix and destination names.
+# Only a capture must stop if the server may already hold an upload token.
+readContentValues() {
     local LC_ALL=C
-    local file="/tmp/fogcontent.vars"
-    local reLine="^export (fogcontent[a-z]+)='([^']*)'\$"
+    local mode="$1" file="$2" prefix="$3"
+    shift 3
+    local reLine="^export (${prefix}[a-z]+)='([^']*)'\$"
     local reUrl='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/([A-Za-z0-9._~-]+/)*service/content\.php$'
     local rePin='^[A-Za-z0-9+/]{43}=$'
     local reHex='^[0-9a-f]{64}$'
-    local line="" name="" val="" n=""
-    local q="'"
+    local line="" name="" val="" n="" q="'"
     local url="" pin="" token="" digest=""
-    local nurl=0 npin=0 ntoken=0 ndigest=0 bad=0
-    contentShellSafe || return 1
-    for n in ctUrl ctPin ctToken ctManifest; do
+    local nurl=0 npin=0 ntoken=0 ndigest=0 nempty=0 bad=0 present=0
+    local expectedDigest=$(($# - 3))
+    local shellError="The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
+    if [[ $mode == upload && $boottype != usb ]]; then
+        if [[ -e /tmp/fogcontentup.asked ]]; then
+            contentClearValues "$@"
+            handleError "Could not read the capture upload settings from the server. The server may hold an upload token for this task, so the capture does not fall back to NFS. Start the task again."
+        fi
+        [[ -e $file ]] && present=1
+    fi
+    if ! contentShellSafe; then
+        [[ $mode == upload && $present -eq 1 ]] && handleError "$shellError"
+        return 1
+    fi
+    for n in "$@"; do
         if ! contentNamePlain "$n" allowx; then
-            clearContentVars
+            contentClearValues "$@"
+            [[ $mode == upload && $present -eq 1 ]] && handleError "$shellError"
             return 1
         fi
     done
-    if [[ $boottype != usb && -f $file && ! -L $file ]]; then
+    if [[ $mode == deploy && $boottype != usb && -f $file ]]; then
+        present=1
+    fi
+    if [[ $present -eq 1 && ! -L $file ]]; then
         while IFS= read -r line || [[ -n $line ]]; do
-            # The match only says yes or no. The name and the value come from
-            # parameter expansion, never from BASH_REMATCH, which a kernel
-            # argument can make readonly.
-            if [[ $line =~ $reLine ]]; then
-                name="${line#export }"
-                name="${name%%=*}"
-                val="${line#*=$q}"
-                val="${val%$q}"
-            else
+            if [[ ! $line =~ $reLine ]]; then
                 bad=1
                 continue
             fi
+            # Use parameter expansion for the captures: a kernel argument
+            # can make BASH_REMATCH readonly.
+            name="${line#export }"
+            name="${name%%=*}"
+            val="${line#*=$q}"
+            val="${val%$q}"
+            [[ -z $val ]] && nempty=$((nempty + 1))
             case $name in
-                fogcontenturl)
+                "${prefix}url")
                     nurl=$((nurl + 1))
                     # The server never builds a . or .. component.
-                    [[ $val =~ $reUrl && $val != */./* && $val != */../* ]] && url="$val" || bad=1
+                    [[ -z $val || ( $val =~ $reUrl && $val != */./* && $val != */../* ) ]] && url="$val" || bad=1
                     ;;
-                fogcontentpin)
+                "${prefix}pin")
                     npin=$((npin + 1))
-                    [[ $val =~ $rePin ]] && pin="$val" || bad=1
+                    [[ -z $val || $val =~ $rePin ]] && pin="$val" || bad=1
                     ;;
-                fogcontenttoken)
+                "${prefix}token")
                     ntoken=$((ntoken + 1))
-                    [[ $val =~ $reHex ]] && token="$val" || bad=1
+                    [[ -z $val || $val =~ $reHex ]] && token="$val" || bad=1
                     ;;
                 fogcontentmanifest)
                     ndigest=$((ndigest + 1))
-                    [[ $val =~ $reHex ]] && digest="$val" || bad=1
+                    [[ -z $val || $val =~ $reHex ]] && digest="$val" || bad=1
                     ;;
                 *)
                     bad=1
                     ;;
             esac
         done < "$file"
-    else
+    fi
+    if [[ $bad -ne 0 || $nurl -ne 1 || $npin -ne 1 || $ntoken -ne 1 || $ndigest -ne $expectedDigest ]]; then
         bad=1
     fi
-    if [[ $bad -ne 0 || $nurl -ne 1 || $npin -ne 1 || $ntoken -ne 1 || $ndigest -ne 1 ]]; then
+    if [[ $mode == upload && $present -eq 1 &&
+        ( $bad -ne 0 || ( $nempty -ne 0 && $nempty -ne 3 ) ) ]]; then
+        contentClearValues "$@"
+        handleError "The server's HTTPS upload values are not usable, and the server may hold an upload token. The capture stops."
+    fi
+    if [[ $bad -ne 0 || $nempty -ne 0 ]]; then
         url="" pin="" token="" digest=""
     fi
-    # An assignment that fails (a readonly name the attribute check did not
-    # see) must not leave the other values set: clear all four and use NFS.
-    if ! declare -g ctUrl="$url" 2>/dev/null ||
-        ! declare -g ctPin="$pin" 2>/dev/null ||
-        ! declare -g ctToken="$token" 2>/dev/null ||
-        ! declare -g ctManifest="$digest" 2>/dev/null; then
-        clearContentVars
+    # A failed assignment must not leave the other values set.
+    if ! declare -g "$1=$url" 2>/dev/null ||
+        ! declare -g "$2=$pin" 2>/dev/null ||
+        ! declare -g "$3=$token" 2>/dev/null ||
+        { [[ $# -eq 4 ]] && ! declare -g "$4=$digest" 2>/dev/null; }; then
+        contentClearValues "$@"
         return 1
     fi
-    # A bare "declare +x" inside a function makes a local and leaves the global
-    # exported, so use export -n. curl, partclone and every child process must
-    # never inherit these.
-    export -n ctUrl ctPin ctToken ctManifest 2>/dev/null
-    contentOn
+    # A bare declare +x would make a local and leave the global exported.
+    # curl, partclone and every child process must never inherit these.
+    export -n "$@" 2>/dev/null
+    contentValuesOn "$@"
 }
 # Removes everything HTTPS content left in /tmp, empties and unsets the ct*
 # variables, and puts imagePath back to its NFS form. Runs before the
@@ -1351,29 +1375,26 @@ contentCleanup() {
     fi
     return 0
 }
-# Empties and unsets the four ct* variables. contentCleanup() runs it.
-contentUnsetVars() {
-    clearContentVars
-    # -n: if a kernel argument made a name a nameref, unset the nameref and not
-    # the variable it points at. Per name, probed in a subshell, as in
-    # clearCmdlineContentNames(): a readonly name makes unset fail, and under
-    # set -e or in POSIX mode that ends the shell. A readonly nameref keeps its
-    # name, so -v is skipped while the name is still a nameref.
-    ( \unset -n ctUrl ) 2>/dev/null && \unset -n ctUrl
-    [[ -R ctUrl ]] || { ( \unset -v ctUrl ) 2>/dev/null && \unset -v ctUrl; }
-    ( \unset -n ctPin ) 2>/dev/null && \unset -n ctPin
-    [[ -R ctPin ]] || { ( \unset -v ctPin ) 2>/dev/null && \unset -v ctPin; }
-    ( \unset -n ctToken ) 2>/dev/null && \unset -n ctToken
-    [[ -R ctToken ]] || { ( \unset -v ctToken ) 2>/dev/null && \unset -v ctToken; }
-    ( \unset -n ctManifest ) 2>/dev/null && \unset -n ctManifest
-    [[ -R ctManifest ]] || { ( \unset -v ctManifest ) 2>/dev/null && \unset -v ctManifest; }
+# Probe each unset in a subshell, as in clearCmdlineContentNames(), so a
+# readonly name cannot end this shell. Unset the nameref first; if a readonly
+# nameref remains, do not follow it to its target.
+contentUnsetValues() {
+    local n=""
+    contentClearValues "$@"
+    for n in "$@"; do
+        ( \unset -n "$n" ) 2>/dev/null && \unset -n "$n"
+        [[ -R $n ]] || { ( \unset -v "$n" ) 2>/dev/null && \unset -v "$n"; }
+    done
     return 0
+}
+contentUnsetVars() {
+    contentUnsetValues ctUrl ctPin ctToken ctManifest
 }
 # ---- Capture upload over HTTPS (fogproject#3028, ADR 0046 amended) -------------
 #
 # When the hostinfo reply to the one contentup=1 request names an upload URL, a
 # pin and a token, a capture writes to the storage node over pinned HTTPS and
-# never mounts NFS. Any value empty means NFS, as before.
+# never mounts NFS. An empty offer can use NFS.
 #
 # The three values follow the pattern of the deploy values above, in their own
 # file. hostInfoStatements() puts them in /tmp/fogcontentup.vars, which no
@@ -1394,140 +1415,20 @@ export -n contentUpDir
 contentUpWanted() {
     [[ $type == up && $boottype != usb && ${web,,} == https://* && -n $fogpin ]]
 }
-# Sets the three cu* variables empty and not exported (see clearContentVars()).
 clearContentUpVars() {
-    local n=""
-    for n in cuUrl cuPin cuToken; do
-        contentNamePlain "$n" allowx || continue
-        declare -g "$n=" 2>/dev/null
-        export -n "$n" 2>/dev/null
-    done
+    contentClearValues cuUrl cuPin cuToken
 }
-# True when the capture goes over HTTPS: the builtin guard holds, all three
-# values are set, and each name is a plain global.
 contentUpOn() {
-    local n=""
-    contentShellSafe || return 1
-    for n in cuUrl cuPin cuToken; do
-        contentNamePlain "$n" || return 1
-    done
-    [[ -n $cuUrl && -n $cuPin && -n $cuToken ]]
+    contentValuesOn cuUrl cuPin cuToken
 }
-# Reads /tmp/fogcontentup.vars as text and sets cuUrl, cuPin and cuToken, with
-# the rules of readContentVars(). All three empty (the server offers nothing),
-# no file, or a USB boot is "not offered" and says nothing: the capture uses
-# NFS. Any one invalid, a stray or duplicate line, only some values set, or a
-# shell that cannot hold the values stops the task: the server may hold a
-# token, and then it moves the capture only from the HTTPS staging folder.
+# A missing reply, USB boot or a complete empty offer permits NFS. Malformed
+# settings or evidence of an unanswered request stop capture, because the
+# server might expect to move the capture from the HTTPS staging folder.
 readContentUpVars() {
-    local LC_ALL=C
-    local file="/tmp/fogcontentup.vars"
-    local reLine="^export (fogcontentup[a-z]+)='([^']*)'\$"
-    local reUrl='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/([A-Za-z0-9._~-]+/)*service/content\.php$'
-    local rePin='^[A-Za-z0-9+/]{43}=$'
-    local reHex='^[0-9a-f]{64}$'
-    local line="" name="" val="" n=""
-    local q="'"
-    local url="" pin="" token=""
-    local nurl=0 npin=0 ntoken=0 nempty=0 bad=0 present=0 offered=0
-    if [[ $boottype != usb && -e /tmp/fogcontentup.asked ]]; then
-        clearContentUpVars
-        handleError "Could not read the capture upload settings from the server. The server may hold an upload token for this task, so the capture does not fall back to NFS. Start the task again."
-    fi
-    [[ $boottype != usb && -e $file ]] && present=1
-    if ! contentShellSafe; then
-        [[ $present -eq 1 ]] && handleError "The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
-        return 1
-    fi
-    for n in cuUrl cuPin cuToken; do
-        if ! contentNamePlain "$n" allowx; then
-            clearContentUpVars
-            [[ $present -eq 1 ]] && handleError "The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
-            return 1
-        fi
-    done
-    [[ -L $file ]] && bad=1
-    if [[ $present -eq 1 && ! -L $file ]]; then
-        while IFS= read -r line || [[ -n $line ]]; do
-            # The name and the value come from parameter expansion, never from
-            # BASH_REMATCH, which a kernel argument can make readonly.
-            if [[ $line =~ $reLine ]]; then
-                name="${line#export }"
-                name="${name%%=*}"
-                val="${line#*=$q}"
-                val="${val%$q}"
-            else
-                bad=1
-                continue
-            fi
-            case $name in
-                fogcontentupurl)
-                    nurl=$((nurl + 1))
-                    if [[ -z $val ]]; then
-                        nempty=$((nempty + 1))
-                    elif [[ $val =~ $reUrl && $val != */./* && $val != */../* ]]; then
-                        url="$val"
-                    else
-                        bad=1
-                    fi
-                    ;;
-                fogcontentuppin)
-                    npin=$((npin + 1))
-                    if [[ -z $val ]]; then
-                        nempty=$((nempty + 1))
-                    elif [[ $val =~ $rePin ]]; then
-                        pin="$val"
-                    else
-                        bad=1
-                    fi
-                    ;;
-                fogcontentuptoken)
-                    ntoken=$((ntoken + 1))
-                    if [[ -z $val ]]; then
-                        nempty=$((nempty + 1))
-                    elif [[ $val =~ $reHex ]]; then
-                        token="$val"
-                    else
-                        bad=1
-                    fi
-                    ;;
-                *)
-                    bad=1
-                    ;;
-            esac
-        done < "$file"
-    fi
-    if [[ $present -eq 1 ]]; then
-        if [[ $bad -eq 0 && $nurl -eq 1 && $npin -eq 1 && $ntoken -eq 1 && $nempty -eq 0 ]]; then
-            offered=1
-        elif [[ $bad -ne 0 || $nurl -ne 1 || $npin -ne 1 || $ntoken -ne 1 || $nempty -ne 3 ]]; then
-            clearContentUpVars
-            handleError "The server's HTTPS upload values are not usable, and the server may hold an upload token. The capture stops."
-        fi
-    fi
-    [[ $offered -eq 1 ]] || { url="" pin="" token=""; }
-    # An assignment that fails must not leave the other values set.
-    if ! declare -g cuUrl="$url" 2>/dev/null ||
-        ! declare -g cuPin="$pin" 2>/dev/null ||
-        ! declare -g cuToken="$token" 2>/dev/null; then
-        clearContentUpVars
-        return 1
-    fi
-    # export -n, as in readContentVars(): no child process inherits these.
-    export -n cuUrl cuPin cuToken 2>/dev/null
-    contentUpOn
+    readContentValues upload /tmp/fogcontentup.vars fogcontentup cuUrl cuPin cuToken
 }
-# Empties and unsets the three cu* variables. contentCleanup() runs it. The
-# unrolled form is the one of contentUnsetVars().
 contentUnsetUpVars() {
-    clearContentUpVars
-    ( \unset -n cuUrl ) 2>/dev/null && \unset -n cuUrl
-    [[ -R cuUrl ]] || { ( \unset -v cuUrl ) 2>/dev/null && \unset -v cuUrl; }
-    ( \unset -n cuPin ) 2>/dev/null && \unset -n cuPin
-    [[ -R cuPin ]] || { ( \unset -v cuPin ) 2>/dev/null && \unset -v cuPin; }
-    ( \unset -n cuToken ) 2>/dev/null && \unset -n cuToken
-    [[ -R cuToken ]] || { ( \unset -v cuToken ) 2>/dev/null && \unset -v cuToken; }
-    return 0
+    contentUnsetValues cuUrl cuPin cuToken
 }
 # The request header file. The token never goes on a command line: curl reads
 # the header from this file (-H @file), and nothing prints it.
