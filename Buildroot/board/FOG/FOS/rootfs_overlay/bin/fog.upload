@@ -54,6 +54,11 @@ beginUpload() {
                 isBitlockedPartition "$part"
                 fsTypeSetting "$part"
                 getPartitionNumber "$part"
+                # ChromeOS kernel/root: fixed size, captured raw (fos#288)
+                if isChromeOSPart "$part"; then
+                    fixed_size_partitions="$fixed_size_partitions:$part_number"
+                    continue
+                fi
                 case $fstype in
                     ntfs|extfs|btrfs|f2fs|xfs|lvm)
                         continue

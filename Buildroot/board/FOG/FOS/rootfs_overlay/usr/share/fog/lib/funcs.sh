@@ -5783,6 +5783,12 @@ savePartition() {
     debugPause
     fsTypeSetting "$part"
     getPartType "$part"
+    # ChromeOS KERN-x/ROOT-x are captured raw so the dm-verity hash tree after
+    # the filesystem end is kept (fos#288). Deploy restores them like any
+    # partclone.imager image.
+    if isChromeOSPart "$part"; then
+        fstype="imager"
+    fi
     local ebrfilename=""
     local swapuuidfilename=""
     # An extended partition is a container, not a filesystem. Its whole content
