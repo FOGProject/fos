@@ -6017,13 +6017,24 @@ restorePartition() {
     runPartprobe "$disk"
     resetFlag "$part"
 }
+# True unless the kernel argument captureautorepair is exactly 0 (fos#283).
+captureAutoRepairEnabled() {
+    [[ $captureautorepair != 0 ]]
+}
 runFixparts() {
     local disk="$1"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    # fos#283: a capture never writes to the source disk to repair it.
+    local repairedcapture=0
     if [[ $type == up ]]; then
-        handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
-        return 1
+        # fos#283 follow-up: repairing the source disk during a capture is the
+        # default again, as it was before fos#284. The FOG server setting
+        # FOG_CAPTURE_AUTO_REPAIR sends captureautorepair=0 to turn it off. An
+        # older FOG server sends no argument, so FOS repairs.
+        if ! captureAutoRepairEnabled; then
+            handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
+            return 1
+        fi
+        repairedcapture=1
     fi
     echo
     dots "Attempting fixparts"
@@ -6031,6 +6042,9 @@ runFixparts() {
     checkStatus $? "done" "Could not fix partition layout (${FUNCNAME[0]})\n   Args Passed: $*" "yes"
     debugPause
     runPartprobe "$disk"
+    # The repair changed the source disk. handleWarning reports it to the server,
+    # so it lands in the Task Log.
+    [[ $repairedcapture -eq 1 ]] && handleWarning "FOS repaired the partition table on $disk with fixparts before the capture (sgdisk -v failed). The source disk was changed. Set captureautorepair=0 to stop the capture instead."
 }
 killStatusReporter() {
     dots "Stopping FOG Status Reporter"
