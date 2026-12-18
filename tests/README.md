@@ -100,10 +100,11 @@ tests/checks/dots-line-closed-on-error.sh
                               # and the banner starts on
                               # the next line; a line a caller already closed
                               # with dotsEnd gets no second Failed
-tests/checks/dots-closers.sh  # lint: every closer of a dots() line is
-                              # dotsEnd "<status>", never a bare echo of Done,
-                              # Failed, Skipped or Refused, so dotsOpen never
-                              # goes stale
+tests/checks/dots-closers.sh  # lint: no bare echo of Done, Failed, Skipped or
+                              # Refused, and no echo (any argument) as the first
+                              # output within 12 lines after a dots() call; the
+                              # closer must be dotsEnd. printf and echo -n
+                              # closers are not checked
 tests/checks/move-partition.sh
                               # movePartition(), which closes the gap a capture-
                               # time shrink leaves on a GPT disk: each partition
