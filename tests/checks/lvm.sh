@@ -29,6 +29,9 @@ trap 'rm -rf "$SANDBOX"' EXIT
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#lvdev=\"/dev/#lvdev=\"$SANDBOX/dev/#g" \
+    -e "s#/tmp/pigz1#$SANDBOX/pigz1#g" \
+    -e "s#/tmp/lvmmindump\.tmp#$SANDBOX/lvmmindump.tmp#g" \
+    -e "s|\"/tmp/\${part##\*/}\.lvmmin\"|\"$SANDBOX/\${part##*/}.lvmmin\"|g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 # The lvdev rewrite is what lets LV existence checks pass without root; if the
 # source stops matching it, every case below would silently test nothing.
@@ -262,7 +265,7 @@ new_case() {
     rm -rf "$SANDBOX/dev"
     mkdir -p "$SANDBOX/dev/fakevg"
     : > "$SANDBOX/blkid.map"
-    rm -f /tmp/pigz1 /tmp/sdb3.lvmmin /tmp/lvmmindump.tmp
+    rm -f "$SANDBOX/pigz1" "$SANDBOX/sdb3.lvmmin" "$SANDBOX/lvmmindump.tmp"
     FAKE_VG="fakevg"
     FAKE_PVUUID="PVUUID-test"
     FAKE_PVSIZE="41940992.00"
@@ -459,7 +462,7 @@ LV root 2621440
 LV swap_1 4194304
 PARTMIN 6825984
 MIN
-if diff -u "$SANDBOX/expected.lvmmin" /tmp/sdb3.lvmmin; then
+if diff -u "$SANDBOX/expected.lvmmin" "$SANDBOX/sdb3.lvmmin"; then
     ok "minfile records exact per-LV and PARTMIN minimums"
 else
     ko "minfile differs (see diff above)"
@@ -497,13 +500,13 @@ fixedlist=$(cat "$IMGDIR/d1.fixed_size_partitions" 2>/dev/null)
 [[ $fixedlist == "1:2:3" ]] \
     && ok "PV partition demoted to the fixed-size list" \
     || ko "fixed-size list wrong: '$fixedlist'"
-assert_no_file "no minfile for unsupported topology" /tmp/sdb3.lvmmin
+assert_no_file "no minfile for unsupported topology" "$SANDBOX/sdb3.lvmmin"
 assert_no_call "unsupported topology never resizes" "resize2fs"
 
 # 18. applyLVMMinimumSizes rewrites only the PV partition's size in the
 # minimum sfdisk dump (512-byte-sector dump: same unit as PARTMIN).
 new_case 18
-cat > /tmp/sdb3.lvmmin <<'MIN'
+cat > "$SANDBOX/sdb3.lvmmin" <<'MIN'
 LV root 2621440
 LV swap_1 4194304
 PARTMIN 6825984
@@ -528,7 +531,7 @@ grep -q "^/dev/sdb1 : start=2048, size=1048576," "$IMGDIR/d1.minimum.partitions"
 # 19. Same rewrite on a 4096-byte-sector dump: PARTMIN is 512-byte sectors,
 # the dump's size= is in its own logical sectors (6825984/8 = 853248).
 new_case 19
-cat > /tmp/sdb3.lvmmin <<'MIN'
+cat > "$SANDBOX/sdb3.lvmmin" <<'MIN'
 PARTMIN 6825984
 MIN
 cat > "$IMGDIR/d1.minimum.partitions" <<'DUMP'

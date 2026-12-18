@@ -133,6 +133,39 @@ else
     fail "a closer in a case branch clears the open line" "$(printf '%s\n' "$OUT" | sed -n 1,3p | tr '\n' '|')"
 fi
 
+# 9. An echo redirected to a file does not end the open line: it does not write to
+#    the line's stream. echo -n keeps it open too; an echo to the console ends it.
+run_case 'dots "Saving"; echo "y" > "$SANDBOX/redirected.txt"; builtin echo " a=$dotsOpen"; echo -n z; builtin echo " b=$dotsOpen"; echo "Done"; builtin echo " c=$dotsOpen"'
+if [[ "$OUT" == *a=1* && "$OUT" == *b=1* && "$OUT" == *c=0* ]]; then
+    pass "a redirected echo and echo -n keep the line open; an echo to the console ends it"
+else
+    fail "redirected echo keeps the line open" "$(printf '%s\n' "$OUT" | tr '\n' '|')"
+fi
+# ... and handleWarning after a redirected echo still closes the line.
+run_case 'dots "Saving"; echo "y" > "$SANDBOX/redirected.txt"; handleWarning "w"'
+if [[ "$(printf '%s\n' "$OUT" | sed -n 1p)" == *"Warning" ]]; then
+    pass "handleWarning closes a line that a redirected echo left open"
+else
+    fail "handleWarning after a redirected echo" "$(printf '%s\n' "$OUT" | sed -n 1,3p | tr '\n' '|')"
+fi
+
+# 10. dots() holds no fd for a child to inherit. A child started after dots() (a
+#    background job here; partclone or a FIFO stage in a task) must not keep the
+#    write end of a $( ) capture open: the capture returns while the child lives.
+#    The child's own stdout is /dev/null, so only a held fd can keep it waiting.
+OUT="$(
+    . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+    dots "y"; echo "Done"; sleep 30 >/dev/null 2>&1 &
+    echo $! > "$SANDBOX/child.pid"
+)"
+child=$(cat "$SANDBOX/child.pid")
+if kill -0 "$child" 2>/dev/null; then
+    pass "a child started after dots() does not hold the capture open"
+    kill "$child" 2>/dev/null
+else
+    fail "child holds the capture open" "the capture only returned after the child ended; output: $OUT"
+fi
+
 echo "----"
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]] || exit 1

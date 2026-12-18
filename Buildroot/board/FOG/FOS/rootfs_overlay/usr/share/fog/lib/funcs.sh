@@ -335,17 +335,31 @@ dots() {
     local n=$((50-${#str}))
     [[ $n -lt 1 ]] && n=1
     printf " * %s%*.*s" "$str" 0 $n "$pad"
-    # The line stays open until the next echo ends it (see echo below).
+    # Record which stream the line went to (device:inode of stdout), so echo can
+    # tell a redirected echo from one that ends the line. Only the identity is
+    # kept: a duplicated fd would be inherited by every child started later
+    # (partclone, a FIFO stage, a background job) and hold a pipe open.
+    local p=$BASHPID
+    dotsOut=$(stat -L -c %d:%i "/proc/$p/fd/1" 2>/dev/null)
+    # The line stays open until the next echo to that stream ends it (see echo below).
     dotsOpen=1
 }
 # echo, wrapped: an echo without -n ends the current console line, so it also ends
-# an open dots() line, whatever it prints (Done, Failed, a value). handleError and
-# handleWarning read dotsOpen to close a line that no caller closed, so their
-# banner starts on its own line. Callers keep using plain echo.
+# an open dots() line, whatever it prints (Done, Failed, a value). An echo that
+# is redirected to a file (echo x > file) does not end it: it does not write to
+# the line's stream. handleError and handleWarning read dotsOpen to close a line
+# that no caller closed, so their banner starts on its own line. Callers keep
+# using plain echo. Without a recorded stream (dotsOut empty), every echo ends
+# the line.
 #
 # $@ are the arguments of the builtin echo
 echo() {
-    [[ ${1-} =~ ^-[eE]*n[neE]*$ ]] || dotsOpen=0
+    if [[ ${dotsOpen:-0} -eq 1 && ! ${1-} =~ ^-[eE]*n[neE]*$ ]]; then
+        local p=$BASHPID
+        if [[ -z ${dotsOut-} || $(stat -L -c %d:%i "/proc/$p/fd/1" 2>/dev/null) == "$dotsOut" ]]; then
+            dotsOpen=0
+        fi
+    fi
     builtin echo "$@"
 }
 # Enables write caching on the disk passed
@@ -406,36 +420,12 @@ expandPartition() {
             ;;
         extfs)
             dots "Resizing $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "silent" "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             resize2fs $part >/tmp/resize2fs.txt 2>&1
             checkStatus $? "silent" "Could not resize $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             ;;
         btrfs)
             # Based on info from @mstabrin on forums.fogproject.org
@@ -615,6 +605,24 @@ getPartType() {
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
     parttype=$(blkid -po udev $part | awk -F= '/PART_ENTRY_TYPE=/{print $2}')
 }
+# Succeeds when the partition has the ChromeOS kernel or rootfs GPT type GUID
+# (fos#288). Both hold a dm-verity hash tree after the end of the filesystem,
+# which a filesystem-aware partclone does not copy and a resize would break, so
+# they are fixed size and captured raw. The GUID compare ignores case.
+#
+# $1 is the partition
+isChromeOSPart() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local parttype=""
+    getPartType "$part"
+    case ${parttype,,} in
+        fe3a2a5d-4f32-41a7-b725-accc3285a309|3cb8e202-3b7e-47dd-8a3c-7ff2a13cfcec)
+            return 0
+            ;;
+    esac
+    return 1
+}
 # Gets the entry schemed (dos, gpt, etc...)
 #
 # $1 is the partition
@@ -777,6 +785,12 @@ shrinkPartition() {
     getDiskFromPartition "$part"
     getPartitionNumber "$part"
     local is_fixed=$(echo $fixed | awk "/(^$part_number:|:$part_number:|:$part_number$|^$part_number$)/{print 1}")
+    # A ChromeOS kernel/root partition is never shrunk, listed as fixed or not (fos#288)
+    if isChromeOSPart "$part"; then
+        echo " * Not shrinking ($part) as it is a ChromeOS kernel/root partition (captured raw)"
+        debugPause
+        return
+    fi
     if [[ $is_fixed -eq 1 ]]; then
         echo " * Not shrinking ($part) as it is detected as fixed size"
         debugPause
@@ -939,7 +953,7 @@ shrinkPartition() {
             ;;
         extfs)
             dots "Checking $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
+            checkExtfs "$part"
             checkStatus $? "done" "e2fsck failed to check $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             extminsize=$(resize2fs -P $part 2>/dev/null | awk -F': ' '{print $2}')
@@ -957,21 +971,8 @@ shrinkPartition() {
             echo "Done"
             debugPause
             dots "Checking $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check expanded volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "done" "Could not check expanded volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             ;;
         btrfs)
             # Based on info from @mstabrin on forums.fogproject.org
@@ -4968,6 +4969,26 @@ debugPause() {
             ;;
     esac
 }
+# Check an ext2/3/4 volume.
+#
+# $1 is the partition
+# e2fsck's exit code is a bitmask: 0 = clean, 1 = errors corrected, 2 = errors
+# corrected and a reboot is advised (moot on an unmounted volume), 4 and up =
+# errors left uncorrected or an operational error. So under 4 is a pass. Exit 1
+# after -p or -y means the volume is now good, for example quota usage that e2fsck
+# repaired after an unclean shutdown. Treating any non-zero code as a failure
+# stopped a capture of a volume that e2fsck had just fixed. Preen first; if that
+# leaves errors, run once more with -y. Output goes to /tmp/e2fsck.txt for the
+# caller's error message. Returns 0 when the volume is clean, 1 when it is not.
+checkExtfs() {
+    local dev="$1"
+    [[ -z $dev ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    e2fsck -fp "$dev" >/tmp/e2fsck.txt 2>&1
+    [[ $? -lt 4 ]] && return 0
+    e2fsck -fy "$dev" >>/tmp/e2fsck.txt 2>&1
+    [[ $? -lt 4 ]] && return 0
+    return 1
+}
 # Handle the exit status of the immediately-preceding command using the shared
 # Done/Failed idiom. Usage:
 #   checkStatus <status> <success-mode> <error-message> [extra handleError args...]
@@ -5762,6 +5783,12 @@ savePartition() {
     debugPause
     fsTypeSetting "$part"
     getPartType "$part"
+    # ChromeOS KERN-x/ROOT-x are captured raw so the dm-verity hash tree after
+    # the filesystem end is kept (fos#288). Deploy restores them like any
+    # partclone.imager image.
+    if isChromeOSPart "$part"; then
+        fstype="imager"
+    fi
     local ebrfilename=""
     local swapuuidfilename=""
     # An extended partition is a container, not a filesystem. Its whole content
@@ -6273,7 +6300,7 @@ shrinkLVMPartition() {
         minsectors=$lvsize
         if [[ $fstype == extfs ]]; then
             dots "Checking $fstype volume ($lvdev)"
-            e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
+            checkExtfs "$lvdev"
             checkStatus $? "done" "e2fsck failed to check $lvdev (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             local extminsize=$(resize2fs -P $lvdev 2>/dev/null | awk -F': ' '{print $2}')
@@ -6287,21 +6314,8 @@ shrinkLVMPartition() {
             checkStatus $? "done" "Could not shrink $fstype volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
             debugPause
             dots "Checking $fstype volume ($lvdev)"
-            e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check shrunken volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$lvdev"
+            checkStatus $? "done" "Could not check shrunken volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             # ceil to sectors; calculate() rounds, which could go under
             minsectors=$(( (sizeextresize + 511) / 512 ))
@@ -6348,36 +6362,12 @@ expandLVMPartition() {
         fsTypeSetting "$lvdev"
         [[ $fstype != extfs ]] && continue
         dots "Resizing $fstype volume ($lvdev)"
-        e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-        case $? in
-            0)
-                ;;
-            *)
-                e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                if [[ $? -gt 0 ]]; then
-                    echo "Failed"
-                    debugPause
-                    handleError "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                fi
-                ;;
-        esac
+        checkExtfs "$lvdev"
+        checkStatus $? "silent" "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
         resize2fs $lvdev >/tmp/resize2fs.txt 2>&1
         checkStatus $? "silent" "Could not resize $lvdev (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
-        e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-        case $? in
-            0)
-                echo "Done"
-                ;;
-            *)
-                e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                if [[ $? -gt 0 ]]; then
-                    echo "Failed"
-                    debugPause
-                    handleError "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                fi
-                echo "Done"
-                ;;
-        esac
+        checkExtfs "$lvdev"
+        checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
         debugPause
     done < <(lvs --noheadings -o lv_name "$vggroup" 2>/dev/null | awk '{print $1}')
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"

@@ -54,6 +54,11 @@ beginUpload() {
                 isBitlockedPartition "$part"
                 fsTypeSetting "$part"
                 getPartitionNumber "$part"
+                # ChromeOS kernel/root: fixed size, captured raw (fos#288)
+                if isChromeOSPart "$part"; then
+                    fixed_size_partitions="$fixed_size_partitions:$part_number"
+                    continue
+                fi
                 case $fstype in
                     ntfs|extfs|btrfs|f2fs|xfs|lvm)
                         continue
@@ -151,7 +156,8 @@ beginUpload() {
             swapUUIDFileName "$imagePath" 1
             echo -n "" > "$imagePath/d1.original.fstypes"
             echo -n "" > $swapuuidfilename
-            echo "Done"
+            # A warning inside saveOriginalPartitions may already have closed the line
+            [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
             debugPause
             echo " * Shrinking Partitions on disk"
             debugPause

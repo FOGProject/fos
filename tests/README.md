@@ -144,6 +144,19 @@ tests/checks/ntfs-shrink-retry.sh
                               # other failure still aborts on the first try,
                               # and a volume nothing below its present size
                               # fits is recorded as fixed size instead
+tests/checks/chromeos-fixed-raw.sh
+                              # a partition with the ChromeOS kernel or rootfs
+                              # GPT type GUID (any case) is listed as fixed
+                              # size, shrinkPartition() skips it without e2fsck
+                              # or resize2fs, and savePartition() captures it
+                              # with partclone.imager so the dm-verity hash
+                              # tree is kept; a Linux ext4 is unaffected (fos#288)
+tests/checks/e2fsck-exit-codes.sh
+                              # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
+                              # one -fp call, 4 or more gets one -fy pass, and
+                              # only two passes at 4 or more fail; the
+                              # shrinkPartition() ext pre-check no longer aborts
+                              # on exit 1 (errors corrected, e.g. quota usage)
 tests/checks/mbr-extended.sh  # MBR tables carrying an extended partition with
                               # logicals inside it (issue #150): the emitted
                               # table is ordered by partition number so sfdisk

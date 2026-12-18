@@ -322,6 +322,61 @@ assert "resizable: the source LBA0 is byte-identical after the put-back" "$(cmp 
 assert "resizable: the source reads hybrid again" "$(mbrState /dev/sda)" "hybrid"
 assert "resizable: the put-back removes the RAM record" "$(ls "$SANDBOX"/hybrid-src.* 2>/dev/null | wc -l)" "0"
 
+# --- 4b. console output: the fog.upload sequence leaves no bare "Done" -----
+# fog.upload opens dots "Saving original partition table", calls
+# saveOriginalPartitions and closes the line with echo "Done". Every Done must
+# end a line that starts with " * ", and there are three such lines.
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
+OUTTXT="$(
+    type=up
+    eval "$(awk '/^dots\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$SANDBOX/funcs.sh")"
+    eval "$(awk '/^echo\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$SANDBOX/funcs.sh")"
+    dotsOpen=0
+    dots "Saving original partition table"
+    saveOriginalPartitions /dev/sda "$img" 1 2>&1
+    echo "Done"
+)"
+
+assert "console: no bare Done line, three ' * ' lines" \
+    "$(grep -c '^Done$' <<< "$OUTTXT")/$(grep -c '^ \* ' <<< "$OUTTXT")/$(grep -c '^ \* .*Done$' <<< "$OUTTXT")" "0/3/2"
+
+# The same sequence when saveHybridMBR warns about an unmatched entry. The real
+# handleWarning closes the open dots line with "Warning", so the branch must not
+# print a Done of its own for it. This handleWarning only keeps that behavior.
+newcase
+mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 00 83 999 5)" "$EMPTY"
+OUTTXT="$(
+    type=up
+    eval "$(awk '/^dots\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$SANDBOX/funcs.sh")"
+    eval "$(awk '/^echo\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$SANDBOX/funcs.sh")"
+    handleWarning() { [[ ${dotsOpen:-0} -eq 1 ]] && echo "Warning"; echo "warning: $1"; }
+    dotsOpen=0
+    dots "Saving original partition table"
+    saveOriginalPartitions /dev/sda "$img" 1 2>&1
+    echo "Done"
+)"
+assert "console, unmatched entry: no bare Done line, the record is still written" \
+    "$(grep -c '^Done$' <<< "$OUTTXT")/$(grep -c '^slot' "$img/d1.hybrid" 2>/dev/null)" "0/2"
+
+# No entry matches a GPT partition: saveHybridMBR warns and records nothing, so the
+# hybrid block is skipped. The warning closed the open line; the closing line of
+# fog.upload (taken from the script itself) must not print a bare Done.
+newcase
+mklba0 "$EE" "$(entry 00 83 999 5)" "$EMPTY" "$EMPTY"
+UPCLOSE="$(awk '/saveOriginalPartitions "\$hd" "\$imagePath" 1/{f=1} f && /echo "Done"/{print; exit}' "$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/bin/fog.upload" | sed 's/^ *//')"
+OUTTXT="$(
+    type=up
+    eval "$(awk '/^dots\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$SANDBOX/funcs.sh")"
+    eval "$(awk '/^echo\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$SANDBOX/funcs.sh")"
+    handleWarning() { [[ ${dotsOpen:-0} -eq 1 ]] && echo "Warning"; echo "warning: $1"; }
+    dotsOpen=0
+    dots "Saving original partition table"
+    saveOriginalPartitions /dev/sda "$img" 1 2>&1
+    eval "$UPCLOSE"
+)"
+assert "console, no entry matches: no bare Done line" "$(grep -c '^Done$' <<< "$OUTTXT")" "0"
+
 # a failed capture: the conversion happened, then the real handleError runs
 newcase
 mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
