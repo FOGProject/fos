@@ -16,7 +16,7 @@ echo " * Starting Capone"
 debugPause
 dots "Using Key Value:"
 dmivalue=$(dmidecode -s $dmi)
-dotsEnd "$dmivalue"
+echo "$dmivalue"
 debugPause
 dmi64=$(echo -n $dmivalue | base64)
 dots "Looking for images"
@@ -27,7 +27,7 @@ while [[ -z $imgret ]]; do
     imgret="$serverBody"
     [[ -n $imgret ]] && continue
     if [[ $count -ge 10 ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         # "Count not" was a typo for "Cannot", and the message blamed a
         # missing image definition for what is just as often a server that
@@ -37,7 +37,7 @@ while [[ -z $imgret ]]; do
     let count+=1
     usleep 5000000
 done
-dotsEnd "Done"
+echo "Done"
 debugPause
 cnt=0
 linedecode=""

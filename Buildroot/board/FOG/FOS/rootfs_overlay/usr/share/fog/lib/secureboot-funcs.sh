@@ -615,7 +615,7 @@ sbEnroll() {
 
     dots "Checking firmware state"
     state=$(sbState)
-    dotsEnd "$state"
+    echo "$state"
     debugPause
 
     case $state in
@@ -674,19 +674,19 @@ sbEnroll() {
         fi
         case $msrc in
             0)
-                [[ -z $added ]] && dotsEnd "Present" || dotsEnd "Added"
+                [[ -z $added ]] && echo "Present" || echo "Added"
                 for ca in $added; do
                     echo "   * Added $ca to db"
                 done
                 ;;
             1)
-                dotsEnd "Failed"
+                echo "Failed"
                 debugPause
                 "$fail" "The firmware did not accept Microsoft's signed db update. ($0)\n   No existing db entry was removed. A Windows image whose boot manager is\n   signed by Windows UEFI CA 2023 will not boot here with Secure Boot on.\n   Check for a firmware update from the vendor."
                 return 1
                 ;;
             2)
-                dotsEnd "Skipped"
+                echo "Skipped"
                 handleWarning "This machine's db lacks Microsoft's 2023 CAs, and its KEK does not hold\n   Microsoft Corporation KEK CA 2011, so no signed update can add them.\n   A Windows image whose boot manager is signed by Windows UEFI CA 2023\n   will not boot here with Secure Boot on. Nothing was changed."
                 ;;
         esac
@@ -695,12 +695,12 @@ sbEnroll() {
 
     dots "Fetching certificate"
     if ! sbFetchCert "$cert"; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         "$fail" "Could not download a usable certificate from ${web}service/secureboot/MOK.der ($0)\n   Secure Boot signing may not be configured on this FOG server;\n   check the Secure Boot page under FOG Configuration."
         return 1
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
 
     # Shown and reported for the record, not as a security gate: FOS is already
@@ -752,7 +752,7 @@ sbEnroll() {
         case $? in
             0) ;;
             1)
-                dotsEnd "Failed"
+                echo "Failed"
                 debugPause
                 # Deliberately spells out the state the machine is left in.
                 # rc 1 means PK reads back absent, so the platform is still in
@@ -764,7 +764,7 @@ sbEnroll() {
                 return 1
                 ;;
             *)
-                dotsEnd "Failed"
+                echo "Failed"
                 debugPause
                 # rc 2: a PK is present, and it is not this server's. The
                 # platform may have left Setup Mode, so the message must not
@@ -773,7 +773,7 @@ sbEnroll() {
                 return 1
                 ;;
         esac
-        dotsEnd "Done"
+        echo "Done"
         debugPause
         # Some firmware stores the PK but reports SetupMode=1 until the next
         # reset (forums topic 18307). This note makes the next report of it
@@ -809,12 +809,12 @@ sbEnroll() {
     # Set before the attempt, for the reason given at the db write above.
     sbEnrollWrote=1
     if ! sbStageMok "$cert" "$password"; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         "$fail" "The MOK enrollment request was NOT staged. ($0)\n   Do not reboot expecting a MokManager prompt; nothing is pending.\n   See the messages above for what ran."
         return 1
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
 
     # The 10-second line is shim's, not ours: MokManager counts down from 10

@@ -33,20 +33,20 @@ for part in $parts; do
     dots "Mounting Windows File System"
     mount -o rw "$part" /ntfs >/tmp/mount-output 2>&1
     if [[ ! $? -eq 0 ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError " * Could not mount $part ($0)\n    Args Passed: $*\n     Reason: $(cat /tmp/mount-output | tr -d \\0)"
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
     dots "Attempting to change password"
     chntpw -u "$winuser" "$sam"  >/dev/null 2>&1 </usr/share/fog/lib/EOFCHNTPW
     if [[ ! $? -eq 0 ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError "Failed to perform password change task ($0)\n   Args Passed: $*"
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
 done
 . /bin/fog.nonimgcomplete

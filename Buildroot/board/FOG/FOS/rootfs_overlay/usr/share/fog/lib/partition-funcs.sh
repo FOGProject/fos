@@ -40,7 +40,7 @@ restoreUUIDInformation() {
     [[ $hasgpt -eq 0 ]] && return
     diskuuid=$(awk '/^label-id: / {print tolower($2)}' $file)
     dots "Disk UUID being set to"
-    dotsEnd $diskuuid
+    echo $diskuuid
     debugPause
     if [[ -n $diskuuid ]]; then
         sgdisk -U $diskuuid $disk >/dev/null 2>&1
@@ -54,7 +54,7 @@ restoreUUIDInformation() {
         partuuid=$(awk -F[,\ ] "match(\$0, /[^0-9]${part_number} : start=.*uuid=([A-Za-z0-9-]+)[,]?.*$/, type){printf(\"%s:%s\", $part_number, tolower(type[1]))}" $file)
         parttype=$(awk -F[,\ ] "match(\$0, /[^0-9]${part_number} : start=.*type=([A-Za-z0-9-]+)[,]?.*$/, type){printf(\"%s:%s\", $part_number, tolower(type[1]))}" $file)
         dots "Partition type being set to"
-        dotsEnd $parttype
+        echo $parttype
         debugPause
         if [[ -n $parttype ]]; then
             sgdisk -t $parttype $disk >/dev/null 2>&1 
@@ -63,7 +63,7 @@ restoreUUIDInformation() {
         fi
         [[ ! $? -eq 0 ]] && handleWarning " Failed to set partition type (sgdisk -t) (${FUNCNAME[0]})\n   Args Passed: $*"
         dots "Partition uuid being set to"
-        dotsEnd $partuuid
+        echo $partuuid
         debugPause
         if [[ -n $partuuid ]]; then
             sgdisk -u $partuuid $disk >/dev/null 2>&1 
@@ -93,7 +93,7 @@ applySfdiskPartitions() {
     sfdiskrc=$?
     if [[ ! $sfdiskrc -eq 0 && -n $regrow ]]; then
         # The caller's dots() line is still open: close it before the next line.
-        [[ $dotsOpen -eq 1 ]] && dotsEnd "Failed"
+        [[ $dotsOpen -eq 1 ]] && echo "Failed"
         if [[ $sfdiskout == *"The partition table has been altered"* ]]; then
             echo " * sfdisk wrote the partition table before it failed, so the filesystem on $regrow stays at its shrunk size"
         else
@@ -836,11 +836,11 @@ restoreSourceHybridMBR() {
         mbrstate=$(mbrState "$disk")
     fi
     if [[ $mbrstate != hybrid ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         handleWarning "The hybrid MBR on $disk could not be restored after the capture. The image is complete."
         return 1
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
 }
 #
@@ -914,7 +914,7 @@ restoreHybridMBR() {
     local hout=""
     hout=$(sgdisk --hybrid=$hlist $disk 2>&1)
     if [[ ! $? -eq 0 ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError "Could not rebuild the hybrid MBR on $disk (sgdisk --hybrid=$hlist): $hout (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -923,7 +923,7 @@ restoreHybridMBR() {
     dd if=$disk of=$hlba0 bs=512 count=1 >/dev/null 2>&1
     if [[ ! $? -eq 0 || $(wc -c < "$hlba0" 2>/dev/null) -ne 512 ]]; then
         rm -f "$hlba0"
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError "Could not read the MBR of $disk to set the hybrid entries (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -943,14 +943,14 @@ restoreHybridMBR() {
     # a missed boot flag is not visible to mbrState, so check every byte write
     if [[ $hbytefail -eq 1 ]]; then
         rm -f "$hlba0"
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError "Could not set the boot flags and types of the hybrid MBR of $disk. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
     dd if=$hlba0 of=$disk bs=512 count=1 conv=notrunc,fsync >/dev/null 2>&1
     if [[ ! $? -eq 0 ]]; then
         rm -f "$hlba0"
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError "Could not write the hybrid MBR to $disk (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -958,11 +958,11 @@ restoreHybridMBR() {
     runPartprobe "$disk"
     local mbrstate=$(mbrState "$disk")
     if [[ $mbrstate != hybrid ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError "The hybrid MBR on $disk was not written (gdisk reports MBR: $mbrstate) (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
 }
 #
@@ -1039,7 +1039,7 @@ saveOriginalPartitions() {
                 # no conversion without a record to put back from
                 if ! hybridSourceRecordValid "$hybridsrcfile"; then
                     rm -f "$hybridsrcfile"
-                    dotsEnd "Failed"
+                    echo "Failed"
                     debugPause
                     handleError "Could not save the hybrid MBR of $disk to $hybridsrcfile. The source disk is unchanged. (${FUNCNAME[0]})\n   Args Passed: $*"
                 fi
@@ -1047,11 +1047,11 @@ saveOriginalPartitions() {
                 dots "Converting hybrid MBR to protective for the capture"
                 writeMBRTable "$disk" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
                 runPartprobe "$disk"
-                dotsEnd "Done"
+                echo "Done"
             fi
             ;;
         GPT-MBR)
-            dotsEnd "Failed"
+            echo "Failed"
             debugPause
             # fos#283 follow-up: repair once (default), re-read the type once.
             # $4 = repaired, so a table that stays GPT-MBR ends in handleError
@@ -1064,7 +1064,7 @@ saveOriginalPartitions() {
             handleError "Disk $disk has an MBR partition table and leftover GPT data (GPT-MBR). FOS does not change the source disk during a capture. Remove the stale GPT with fixparts (keeps the MBR) or the stale MBR with gdisk (keeps the GPT), or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
         *)
-            dotsEnd "Failed"
+            echo "Failed"
             debugPause
             handleError "Unexpected partition table type: $table_type (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
@@ -1143,7 +1143,7 @@ fillDiskWithPartitions() {
             $cmdtorun "$disk" "$origname" "$filename" "$fixed_size_partitions" "$origname"
             ;;
         *)
-            dotsEnd "Failed"
+            echo "Failed"
             debugPause
             handleError "Unexpected partition table type: $table_type (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;

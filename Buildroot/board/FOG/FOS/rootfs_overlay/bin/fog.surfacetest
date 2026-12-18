@@ -8,11 +8,11 @@ disk=""
 hd=""
 getAllHardDisks
 if [[ -z $disks ]]; then
-    dotsEnd "Failed"
+    echo "Failed"
     debugPause
     handleError "No hard disks found! ($0)\n   Args Passed: $*"
 fi
-dotsEnd "Done"
+echo "Done"
 debugPause
 dots "Attempting to checkin"
 res=""
@@ -23,20 +23,20 @@ while [[ $res != "##@GO" ]]; do
     callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
     fi
     let count+=1
     usleep 5000000
 done
-dotsEnd "Done"
+echo "Done"
 debugPause
 for disk in $disks; do
     dots " * Disk Surface test for $disk"
     usleep 2000000
     badblocks -sv $disk
-    dotsEnd " * Press [Enter] key to continue"
+    echo " * Press [Enter] key to continue"
     read  -p "$*"
 done
 . /bin/fog.nonimgcomplete

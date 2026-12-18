@@ -11,86 +11,86 @@ if [[ -z $1 ]]; then
     echo "   |     System Information    |"
     echo "   +---------------------------+"
     dots "System Manufacturer:"
-    dotsEnd "$sysman"
+    echo "$sysman"
     dots "System Product Name:"
-    dotsEnd "$sysproduct"
+    echo "$sysproduct"
     dots "System Version:"
-    dotsEnd "$sysversion"
+    echo "$sysversion"
     dots "System Serial Number:"
-    dotsEnd "$sysserial"
+    echo "$sysserial"
     dots "System UUID:"
-    dotsEnd "$sysuuid"
+    echo "$sysuuid"
     dots "Computer Form Factor:"
-    dotsEnd "$systype"
+    echo "$systype"
     usleep 1000000
     echo "   +---------------------------+"
     echo "   |      BIOS Information     |"
     echo "   +---------------------------+"
     dots "BIOS Version:"
-    dotsEnd "$biosversion"
+    echo "$biosversion"
     dots "BIOS Vendor:"
-    dotsEnd "$biosvendor"
+    echo "$biosvendor"
     dots "BIOS Date:"
-    dotsEnd "$biosdate"
+    echo "$biosdate"
     usleep 1000000
     echo "   +---------------------------+"
     echo "   |  Motherboard Information  |"
     echo "   +---------------------------+"
     dots "Motherboard Manufacturer:"
-    dotsEnd "$mbman"
+    echo "$mbman"
     dots "Motherboard Product Name:"
-    dotsEnd "$mbproductname"
+    echo "$mbproductname"
     dots "Motherboard Product Version:"
-    dotsEnd "$mbversion"
+    echo "$mbversion"
     dots "Motherboard Serial Number:"
-    dotsEnd "$mbserial"
+    echo "$mbserial"
     dots "Motherboard Asset Tag:"
-    dotsEnd "$mbasset"
+    echo "$mbasset"
     usleep 1000000
     echo "   +---------------------------+"
     echo "   |      CPU Information      |"
     echo "   +---------------------------+"
     dots "CPU Manufacturer:"
-    dotsEnd "$cpuman"
+    echo "$cpuman"
     dots "CPU Version:"
-    dotsEnd "$cpuversion"
+    echo "$cpuversion"
     dots "CPU Current Speed:"
-    dotsEnd "$cpucurrent"
+    echo "$cpucurrent"
     dots "CPU Max Speed:"
-    dotsEnd "$cpumax"
+    echo "$cpumax"
     usleep 1000000
     echo "   +---------------------------+"
     echo "   |     Memory Information    |"
     echo "   +---------------------------+"
     dots "Memory:"
-    dotsEnd "$mem"
+    echo "$mem"
     usleep 1000000
     echo "   +---------------------------+"
     echo "   |   Hard Disk Information   |"
     echo "   +---------------------------+"
     dots "Hard Disk:"
-    dotsEnd "$hdinfo"
+    echo "$hdinfo"
     usleep 1000000
     echo "   +---------------------------+"
     echo "   |      Case Information     |"
     echo "   +---------------------------+"
     dots "Case Manufacturer:"
-    dotsEnd "$caseman"
+    echo "$caseman"
     dots "Case Version:"
-    dotsEnd "$casever"
+    echo "$casever"
     dots "Case Serial Number:"
-    dotsEnd "$caseserial"
+    echo "$caseserial"
     dots "Case Asset Number:"
-    dotsEnd "$caseasset"
+    echo "$caseasset"
     usleep 1000000
     echo "   +---------------------------+"
     echo "   |      GPU Information      |"
     echo "   +---------------------------+"
     for (( i=0; i<$gpu_array_length; i++ )); do
         dots "GPU-$i Manufacturer:"
-        dotsEnd ${graphics_vendors_array[$i]}
+        echo ${graphics_vendors_array[$i]}
         dots "GPU-$i Product:"
-        dotsEnd ${graphics_products_array[$i]}
+        echo ${graphics_products_array[$i]}
     done
     echo -e "\n\n\n"
 fi
@@ -103,7 +103,7 @@ while [[ -z $res ]]; do
     callServer "${web}service/inventory.php" "$poststring$(reportTokenField)"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         # Says why it gave up. It used to break in silence, and the
         # unconditional "Done" below then reported the inventory as sent when
@@ -123,7 +123,7 @@ done
 # how a missing inventory goes unnoticed until someone looks for the host.
 [[ -n $res ]] && sent=1
 if [[ $sent -eq 1 ]]; then
-    dotsEnd "Done"
+    echo "Done"
 else
     echo " * Continuing without inventory"
 fi

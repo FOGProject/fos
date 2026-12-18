@@ -11,16 +11,16 @@ part=""
 dots "Creating chntpw partition"
 [[ ! -d /chntpw ]] && mkdir -p /chntpw >/dev/null 2>&1
 if [[ ! -d /chntpw ]]; then
-    dotsEnd "Failed"
+    echo "Failed"
     debugPause
     handleError "Unable to create chntpw folder ($0)\n   Args Passed: $*"
 fi
-dotsEnd "Done"
+echo "Done"
 debugPause
 dots "Using disk"
 getHardDisk
 if [[ -z $hd ]]; then
-    dotsEnd "Failed"
+    echo "Failed"
     debugPause
     handleError "Could not locate disk to work from ($0)\n   Args Passed: $*"
 fi
@@ -46,17 +46,17 @@ for part in $parts; do
             dots "Removing password"
             chntpw -u "$winuser" "$sam" >/dev/null 2>&1 </usr/share/fog/lib/EOFCHNTPW
             if [[ ! $? -eq 0 ]]; then
-                dotsEnd "Failed"
+                echo "Failed"
                 debugPause
                 umount /chntpw
                 continue
             fi
-            dotsEnd "Done"
+            echo "Done"
             debugPause
             ;;
         *)
             dots "Not working with partition"
-            dotsEnd "$part"
+            echo "$part"
             debugPause
             continue
             ;;

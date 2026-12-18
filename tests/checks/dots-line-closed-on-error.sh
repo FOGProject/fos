@@ -10,10 +10,11 @@
 # function (applySfdiskPartitions) that calls handleError before any caller closed
 # the line, the first row of "#" of the banner landed on the same line as the dots.
 #
-# dots() now sets dotsOpen=1 and dotsEnd() clears it. handleError and handleWarning
-# close an open line before they print anything: "Failed" for handleError, "Warning"
-# for handleWarning, whose task goes on. A caller that has
-# already closed the line with dotsEnd gets no second status word.
+# dots() now sets dotsOpen=1, and FOS wraps echo so that an echo without -n clears
+# it: that echo ends the console line, whatever it prints. handleError and
+# handleWarning close an open line before they print anything: "Failed" for
+# handleError, "Warning" for handleWarning, whose task goes on. A caller that has
+# already closed the line with echo gets no second status word.
 #
 # Mechanism mirrors tests/checks/error-report.sh: a sandbox copy of funcs.sh, and a
 # PATH-shadowed usleep. No $web is set, so nothing is reported to a server.
@@ -83,7 +84,7 @@ else
 fi
 
 # 3. A caller that closed the line already: one Failed, no second one.
-run_case 'dots "Mounting"; dotsEnd "Failed"; handleError "could not mount"'
+run_case 'dots "Mounting"; echo "Failed"; handleError "could not mount"'
 n="$(printf '%s\n' "$OUT" | grep -c 'Failed$')"
 if [[ $n -eq 1 && "$(firstbanner)" == 2 ]]; then
     pass "a closed dots line gets no second Failed"
@@ -92,7 +93,7 @@ else
 fi
 
 # 4. A line closed with Done is not touched by a later error.
-run_case 'dots "Reading"; dotsEnd "Done"; handleError "later failure"'
+run_case 'dots "Reading"; echo "Done"; handleError "later failure"'
 if [[ "$(printf '%s\n' "$OUT" | sed -n 1p)" == " * Reading"*"Done" && "$(printf '%s\n' "$OUT" | grep -c 'Failed$')" -eq 0 ]]; then
     pass "a line closed with Done stays Done"
 else
@@ -105,6 +106,30 @@ if [[ "$(firstbanner)" == 1 ]]; then
     pass "with no open dots line the banner is the first output"
 else
     fail "with no open dots line the banner is the first output" "first banner row on line '$(firstbanner)'"
+fi
+
+# 6. A line closed by a value, not a status word: no stray Failed.
+run_case 'dots "Checking Operating System"; osname="Windows 10"; echo "$osname"; handleError "later failure"'
+if [[ "$(printf '%s\n' "$OUT" | sed -n 1p)" == " * Checking Operating System"*"Windows 10" && "$(printf '%s\n' "$OUT" | grep -c 'Failed$')" -eq 0 && "$(firstbanner)" == 2 ]]; then
+    pass "a line closed by echo of a value gets no stray Failed"
+else
+    fail "a line closed by echo of a value gets no stray Failed" "$(printf '%s\n' "$OUT" | sed -n 1,3p | tr '\n' '|')"
+fi
+
+# 7. echo -n does not end the line, so the line is still open at the error.
+run_case 'dots "Waiting"; echo -n "x"; handleError "failed while waiting"'
+if [[ "$(printf '%s\n' "$OUT" | sed -n 1p)" == " * Waiting"*"xFailed" && "$(firstbanner)" == 2 ]]; then
+    pass "echo -n keeps the line open, and the error closes it"
+else
+    fail "echo -n keeps the line open, and the error closes it" "$(printf '%s\n' "$OUT" | sed -n 1,3p | tr '\n' '|')"
+fi
+
+# 8. A closer inside a case branch, as diskHealthCheck writes it.
+run_case 'dots "Checking disk health"; v=failing; case $v in failing) echo "Failing" ;; *) echo "Passed" ;; esac; handleError "disk is failing"'
+if [[ "$(printf '%s\n' "$OUT" | grep -c 'Failed$')" -eq 0 && "$(firstbanner)" == 2 ]]; then
+    pass "a closer in a case branch clears the open line"
+else
+    fail "a closer in a case branch clears the open line" "$(printf '%s\n' "$OUT" | sed -n 1,3p | tr '\n' '|')"
 fi
 
 echo "----"

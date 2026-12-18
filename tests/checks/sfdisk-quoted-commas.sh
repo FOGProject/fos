@@ -168,8 +168,8 @@ exit ${FAKE_SFDISK_RC:-0}
 STUB
 chmod +x "$STUBBIN"/*
 sed -e "s#/usr/share/fog/lib/procsfdisk\.awk#gawk -f $AWKFILE#g" "$PARTFUNCS" > "$SANDBOX/partition-funcs.sh"
-# The real dots() and dotsEnd() from funcs.sh, for the cases with an open line.
-sed -n '/^dots() {/,/^}/p;/^dotsEnd() {/,/^}/p' "$REPO_LIB/funcs.sh" > "$SANDBOX/dots.sh"
+# The real dots() and the echo wrapper from funcs.sh, for the cases with an open line.
+sed -n '/^dots() {/,/^}/p;/^echo() {/,/^}/p' "$REPO_LIB/funcs.sh" > "$SANDBOX/dots.sh"
 
 # apply_case <name> <expected calls> <function and arguments...>
 apply_case() {

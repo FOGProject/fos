@@ -56,7 +56,7 @@ casever64=""
 caseserial64=""
 caseasset64=""
 dots "Using disk device"
-dotsEnd $hd
+echo $hd
 echo " * Starting host registration"
 mac=$(getMACAddresses | base64)
 sysuuid=$(dmidecode -s system-uuid)
@@ -416,7 +416,7 @@ res=""
 while [[ -z $res ]]; do
     callServer "${web}service/auto.register.php" "sysuuid=${sysuuid}&sysserial=${sysserial}&mbserial=${mbserial}&caseasset=${caseasset}&memserials=${memserials}&mac=$mac&advanced=$(echo -n 1 | base64)&host=$host&imageid=$imageid&primaryuser=$primaryuser&other1=$other1&other2=$other2&doimage=$realdoimage&doad=$blDoAD&location=$location64&ou=$ou64&username=$user64&password=$pass64&groupid=$group64&snapinid=$snapin64&productKey=$productKey"
     res="$serverBody"
-    dotsEnd "${serverReason:-$res}"
+    echo "${serverReason:-$res}"
     usleep 2000000
 done
 . /bin/fog.inventory

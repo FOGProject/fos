@@ -1,23 +1,23 @@
 #!/bin/bash
 dots "Checking Server Disk Space"
 getServerDiskSpaceUsage=$(df -h | grep "/images" | sed -n '/dev/{s/  */ /gp}')
-dotsEnd "Done"
+echo "Done"
 
 dots "Server Disk Size Total"
 serverDiskSizeTotal=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f2)
-dotsEnd "$serverDiskSizeTotal"
+echo "$serverDiskSizeTotal"
 
 dots "Server Disk Size Used"
 serverDiskSizeUsed=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f3)
-dotsEnd "$serverDiskSizeUsed"
+echo "$serverDiskSizeUsed"
 
 dots "Server Disk Size Used Percentage"
 serverDiskSizeUsedPercent=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f5)
-dotsEnd "$serverDiskSizeUsedPercent"
+echo "$serverDiskSizeUsedPercent"
 
 dots "Server Disk Size Available"
 serverDiskSizeAvailable=$(echo "$getServerDiskSpaceUsage" | cut -d ' ' -f4)
 [[ $serverDiskSizeAvailable == "0" ]] && serverDiskSizeAvailable="0M"
-dotsEnd "$serverDiskSizeAvailable"
+echo "$serverDiskSizeAvailable"
 
 debugPause

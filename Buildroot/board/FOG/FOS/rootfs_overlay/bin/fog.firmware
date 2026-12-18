@@ -23,14 +23,14 @@ while [[ $res != "##@GO" ]]; do
     callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
     fi
     let count+=1
     usleep 5000000
 done
-dotsEnd "Done"
+echo "Done"
 debugPause
 
 firmwareScanPost

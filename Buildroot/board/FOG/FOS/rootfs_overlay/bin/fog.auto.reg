@@ -56,7 +56,7 @@ caseserial64=""
 caseasset64=""
 dots "Using disk device"
 getHardDisk
-dotsEnd "$hd"
+echo "$hd"
 echo "Starting host registration"
 debugPause
 mac=$(getMACAddresses | base64)
@@ -95,7 +95,7 @@ while [[ -z $res ]]; do
             usleep 5000000
             ;;
         9)
-            dotsEnd "Failed"
+            echo "Failed"
             debugPause
             # Was "Cannot register host." and nothing else, for every cause:
             # server down, server refusing, server answering with nothing.

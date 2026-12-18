@@ -148,7 +148,7 @@ dbxShims() {
     dots "Downloading FOG's Secure Boot shims"
     code=$(dbxWebGet MOK.der "$work/MOK.der")
     if [[ $code == 404 ]]; then
-        dotsEnd "Skipped"
+        echo "Skipped"
         debugPause
         echo " * FOG serves no Secure Boot chain; no shim to check"
         return 0
@@ -165,12 +165,12 @@ dbxShims() {
     # A shim that did not come back with 200 is never left to be skipped:
     # the update is refused before any check runs.
     if [[ -z $code ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         dbxSetResult "refused: cannot check FOG's Secure Boot shim; update the FOG server"
         return 1
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
     return 0
 }
@@ -198,12 +198,12 @@ dbxCheck() {
     mkdir -p "$work/extract" "$work/shims" "$work/x509"
     dots "Reading the dbx update"
     if ! dbxRead "$1" "$2"; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         dbxSetResult "refused: cannot read the dbx update"
         return 1
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
     dbxShims || return 1
     dbxHostFiles
@@ -215,7 +215,7 @@ dbxCheck() {
     # neither, so any such entry refuses the update. Current Microsoft dbx
     # updates hold only SHA256 and X509 entries.
     if awk '$1 == "entry" && $2 != "sha256" && $2 != "x509" {found = 1} END {exit !found}' "$work/entries"; then
-        dotsEnd "Refused"
+        echo "Refused"
         debugPause
         dbxSetResult "refused: this dbx update holds an entry type FOS does not check"
         return 1
@@ -225,7 +225,7 @@ dbxCheck() {
         hash=$(fwAuthenticodeHash "${progs[$i]}")
         if [[ -z $hash ]]; then
             if [[ ${shim[$i]} == 1 ]]; then
-                dotsEnd "Refused"
+                echo "Refused"
                 debugPause
                 dbxSetResult "refused: cannot check FOG's Secure Boot shim; update the FOG server"
                 return 1
@@ -237,7 +237,7 @@ dbxCheck() {
             continue
         fi
         if grep -qxF "$hash" "$work/sha256"; then
-            dotsEnd "Refused"
+            echo "Refused"
             debugPause
             dbxRevokes "$i"
             return 1
@@ -253,13 +253,13 @@ dbxCheck() {
             fwCertBlocked "${progs[$i]}" "$work/pe$i" "${pems[@]}"
             case $? in
                 0)
-                    dotsEnd "Refused"
+                    echo "Refused"
                     debugPause
                     dbxRevokes "$i"
                     return 1
                     ;;
                 2)
-                    dotsEnd "Refused"
+                    echo "Refused"
                     debugPause
                     dbxSetResult "refused: cannot check ${labels[$i]} against the certificate revocation"
                     return 1
@@ -267,7 +267,7 @@ dbxCheck() {
             esac
         done
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
     return 0
 }
@@ -278,12 +278,12 @@ dbxRun() {
     local cab
     dots "Looking for a BitLocker volume"
     if fwHasBitLocker; then
-        dotsEnd "Found"
+        echo "Found"
         debugPause
         dbxSetResult "refused: this host has a BitLocker volume"
         return
     fi
-    dotsEnd "None"
+    echo "None"
     debugPause
     if ! dbxMountEsps; then
         dbxSetResult "refused: $dbxMountWhy"
@@ -296,7 +296,7 @@ dbxRun() {
     fi
     dots "Looking for the dbx update"
     if ! firmwareScan; then
-        dotsEnd "Skipped"
+        echo "Skipped"
         debugPause
         dbxResult="failed: $fwScanWhy"
         echo " * No dbx update: $fwScanWhy"
@@ -304,13 +304,13 @@ dbxRun() {
     fi
     IFS=$us read -r dbxId dbxName dbxOld <<< "$(printf '%s' "$fwScan" | jq -r 'first(.Devices[] | select(.Plugin == "uefi_dbx" and .DeviceId)) | [.DeviceId, (.Name // "Secure Boot dbx"), (.Version // "no version")] | '"$jqfields")"
     if [[ -z $dbxId ]]; then
-        dotsEnd "Skipped"
+        echo "Skipped"
         debugPause
         dbxName="Secure Boot dbx"
         dbxSetResult "skipped: fwupd found no Secure Boot dbx on this host"
         return
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
     fwPickRelease "$dbxId"
     if [[ -z $relversion ]]; then

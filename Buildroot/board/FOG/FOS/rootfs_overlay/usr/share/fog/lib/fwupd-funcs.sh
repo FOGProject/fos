@@ -58,14 +58,14 @@ fwCheckIn() {
             continue
         fi
         if [[ $count -ge 10 ]]; then
-            dotsEnd "Failed"
+            echo "Failed"
             debugPause
             handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
         fi
         let count+=1
         usleep 5000000
     done
-    dotsEnd "Done"
+    echo "Done"
     debugPause
 }
 
@@ -206,23 +206,23 @@ fwLoadMetadata() {
     mkdir -p "$lvfs"
     dots "Downloading firmware metadata"
     if ! fwCacheGet firmware.xml.zst || ! fwCacheGet firmware.xml.zst.jcat; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         fwMetaWhy=$fwGetWhy
         rm -f "$lvfs/firmware.xml.zst" "$lvfs/firmware.xml.zst.jcat"
         return 1
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
     dots "Checking the metadata signature"
     if ! lvfsSignatureOk; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         fwMetaWhy=$fwSigWhy
         rm -f "$lvfs/firmware.xml.zst" "$lvfs/firmware.xml.zst.jcat"
         return 1
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
     # A file:// MetadataURI makes this a local remote: fwupd reads the file
     # and never downloads (fu-remote.c in fwupd). lvfs.conf and
@@ -345,26 +345,26 @@ fwCabFetch() {
     if [[ -n ${fwNodeUrl:-} && -n ${fwNodePin:-} ]]; then
         dots "Downloading the update"
         if fwCabGet "$cab" "$sha" node; then
-            dotsEnd "Done"
+            echo "Done"
             debugPause
             host=${fwNodeUrl#https://}
             host=${host%%/*}
             echo " * Firmware files from storage node $host"
             return 0
         fi
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         echo " * Storage node: $fwCabWhy; using the FOG server"
         fwCabWhy=""
     fi
     dots "Downloading the update"
     if ! fwCabGet "$cab" "$sha"; then
-        dotsEnd "Failed"
+        echo "Failed"
         debugPause
         echo " * $fwCabWhy"
         return 1
     fi
-    dotsEnd "Done"
+    echo "Done"
     debugPause
     return 0
 }
@@ -402,11 +402,11 @@ fwInstall() {
     timeout 1800 fwupdtool install "$1" "$2" --no-safety-check --no-reboot-check < /dev/null > "$lvfs/install.log" 2>&1
     fwInstallRc=$?
     if [[ $fwInstallRc -eq 124 ]]; then
-        dotsEnd "Failed"
+        echo "Failed"
         fwInstallWhy="fwupdtool install did not finish in 30 minutes"
         echo " * $fwInstallWhy"
     else
-        dotsEnd "Finished"
+        echo "Finished"
         fwInstallWhy=$(tail -n 1 "$lvfs/install.log" 2>/dev/null)
         fwInstallWhy=${fwInstallWhy//[[:cntrl:]]/}
     fi
@@ -434,9 +434,9 @@ fwVerdict() {
     fi
     IFS=$us read -r nowversion nowstate <<< "$state"
     if [[ -n $nowversion && $nowversion == "$2" ]]; then
-        dotsEnd "Done"
+        echo "Done"
     elif [[ $nowstate == 4 ]]; then
-        dotsEnd "pending reboot"
+        echo "pending reboot"
     else
         echo "failed: ${3:-the version did not change}"
     fi
@@ -788,11 +788,11 @@ fwRunUpdates() {
     else
         dots "Looking for firmware updates"
         if ! firmwareScan; then
-            dotsEnd "Skipped"
+            echo "Skipped"
             debugPause
             echo " * No firmware updates: $fwScanWhy"
         else
-            dotsEnd "Done"
+            echo "Done"
             debugPause
             updates=1
             # The offered releases go to the server before any install, so a flash
@@ -927,10 +927,10 @@ fwRunUpdates() {
         fwCapsuleStaged=1
         dots "Writing the capsule marker"
         if mkdir -p "${marker%/*}" 2>/dev/null && for id in "${staged[@]}"; do printf '%s %s\n' "$id" "${fwNew[$id]}"; done > "$marker" 2>/dev/null; then
-            dotsEnd "Done"
+            echo "Done"
             fwRebootNow=1
         else
-            dotsEnd "Failed"
+            echo "Failed"
             echo ' * Could not write \EFI\fog\fwupdate-staged on the ESP, so FOS does not check the capsule after it applies'
             for id in "${staged[@]}"; do
                 fwResult[$id]="staged, not checked: FOS could not write its marker"
