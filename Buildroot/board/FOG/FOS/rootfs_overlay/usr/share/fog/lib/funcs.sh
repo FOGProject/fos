@@ -1391,7 +1391,8 @@ contentUnsetVars() {
     # clearCmdlineContentNames(): a readonly name makes unset fail, and under
     # set -e or in POSIX mode that ends the shell. A readonly nameref keeps its
     # name, so -v is skipped while the name is still a nameref.
-    # The lines are unrolled: a kernel-line "readonly n" would break a for n loop.
+    # The unset lines are unrolled: a kernel-line "readonly n" breaks the for n
+    # loop in contentClearValues(), so the values may stay set until these run.
     ( \unset -n ctUrl ) 2>/dev/null && \unset -n ctUrl
     [[ -R ctUrl ]] || { ( \unset -v ctUrl ) 2>/dev/null && \unset -v ctUrl; }
     ( \unset -n ctPin ) 2>/dev/null && \unset -n ctPin
