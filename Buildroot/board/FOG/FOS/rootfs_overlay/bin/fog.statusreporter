@@ -199,16 +199,28 @@ rawBody() {
     printf '{"mac":"%s","fogreporttoken":"%s"%s}' "$mac" "$token" "$json"
 }
 
-# Posts a rawBody() body. True when the server stored it.
+# Posts a rawBody() body. True when the server stored it: the request ended on
+# the route, answered 200, and the body says so. -L stays, for a server that
+# sends HTTP to HTTPS. A server older than the route can redirect too: one
+# with the API off sends 308 to its login page, which answers 200. A request
+# that ends anywhere else, or a 404 or 405, says the route is not there, and
+# the rest of the task posts to progress.php.
 postApi() {
-    local code
-    code=$(fog.curl -Ls --max-time 5 -o /dev/null -w '%{http_code}' \
+    local out body code url
+    out=$(fog.curl -Ls --max-time 5 -w '\n%{http_code} %{url_effective}' \
         -H 'Content-Type: application/json' \
         --data-binary "$1" \
         "${web}fos/v1/task/progress" 2>/dev/null)
-    [[ $code == 200 ]] && return 0
-    [[ $code == 404 || $code == 405 ]] && useapi=0
-    return 1
+    body=${out%$'\n'*}
+    # postStatus runs this with IFS='@', so the split names its own IFS.
+    IFS=' ' read -r code url <<< "${out##*$'\n'}"
+    # With no answer curl still writes 000 and the URL asked, so a timeout
+    # keeps the route for the next tick. An empty answer is read the same way.
+    if [[ -n $url && $url != *fos/v1/task/progress || $code == 404 || $code == 405 ]]; then
+        useapi=0
+        return 1
+    fi
+    [[ $code == 200 && $body == *'"status":"ok"'* ]]
 }
 
 postStatus() {
