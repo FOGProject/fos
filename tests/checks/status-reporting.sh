@@ -57,6 +57,7 @@ export SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 
 STATUSFILE="$SANDBOX/status.fog"
+REPORTFILE="$SANDBOX/fogreport.vars"
 POSTLOG="$SANDBOX/posts"
 STUBBIN="$SANDBOX/bin"
 mkdir -p "$STUBBIN"
@@ -111,6 +112,7 @@ VALID2='131.07MB/min@00:02:31@00:03:02@21.80 GiB@44.20 GiB@ 49.32@47458910208'
 # $1 minpostsecs  $2 keepalivesecs
 buildReporter() {
     sed -e "s#^statusfile=.*#statusfile=\"$STATUSFILE\"#" \
+        -e "s#^reportfile=.*#reportfile=\"$REPORTFILE\"#" \
         -e "s#^minpostsecs=.*#minpostsecs=$1#" \
         -e "s#^keepalivesecs=.*#keepalivesecs=$2#" \
         "$REPORTER" > "$SANDBOX/fog.statusreporter"
@@ -257,6 +259,41 @@ grep -q -- '--max-time' "$REPORTER" \
 grep -q -- '--data-urlencode "status=' "$REPORTER" \
     && note "9c. the status field is url-encoded" "" \
     || note "9c. the status field is url-encoded" "status is sent raw"
+
+# ----------------------------------------------------------------- case 10
+# The report token (fogproject#2549). progress.php records a capture's
+# partition size only with it. It comes from the token file as text, never
+# from the environment, and a file that is not exactly one valid line sends
+# no field: the progress still goes.
+TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
+# The value of the fogreporttoken argument of the first post, or nothing.
+postReportToken() {
+    awk '/^fogreporttoken=/ { sub(/^fogreporttoken=/, ""); print; exit }
+         /^--end--$/ { exit }' "$POSTLOG"
+}
+runWithTokenFile() {
+    buildReporter 0 999
+    printf '%s\n' "$VALID1" > "$STATUSFILE"
+    rm -f "$REPORTFILE"
+    [[ -n $1 ]] && printf '%s' "$1" > "$REPORTFILE"
+    fogreporttoken="$TOKEN" startReporter
+    sleep 2
+    stopReporter
+}
+runWithTokenFile "export fogreporttoken='$TOKEN'"$'\n'
+got=$(postReportToken)
+[[ $got == "$TOKEN" && $(postCount) -ge 1 ]] \
+    && note "10a. a valid token file sends fogreporttoken" "" \
+    || note "10a. a valid token file sends fogreporttoken" "got '$got'"
+for spec in "no file|" "a malformed token|export fogreporttoken='xyz'" \
+    "two lines|export fogreporttoken='$TOKEN'"$'\n'"export fogreporttoken='$TOKEN'"; do
+    what=${spec%%|*}
+    runWithTokenFile "${spec#*|}"
+    got=$(postReportToken)
+    [[ -z $got && $(postCount) -ge 1 ]] \
+        && note "10b. $what sends progress without fogreporttoken" "" \
+        || note "10b. $what sends progress without fogreporttoken" "token='$got' posts=$(postCount)"
+done
 
 echo
 echo "passed: $PASS, failed: $FAIL"

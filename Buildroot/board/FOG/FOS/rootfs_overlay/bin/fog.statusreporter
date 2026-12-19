@@ -65,6 +65,7 @@ web="$2"
 fogtoken="$3"
 
 statusfile="/tmp/status.fog"
+reportfile="/tmp/fogreport.vars"
 pollsecs=1
 minpostsecs=3
 keepalivesecs=30
@@ -127,6 +128,26 @@ validStatus() {
     [[ ${#fields[@]} -ge 6 ]]
 }
 
+# The report token of the task (fogproject#2549), or nothing. progress.php
+# needs it only to record a capture's partition size in the image; the
+# progress itself goes in without it. Read as text at each post, as
+# reportTokenField() in funcs.sh does, which this script does not source: a
+# regular file holding exactly one line export fogreporttoken='<64 hex>'.
+# Never from the environment.
+reportToken() {
+    local LC_ALL=C
+    local re="^export fogreporttoken='[0-9a-f]{64}'\$"
+    local line="" val="" n=0
+    [[ -f $reportfile && ! -L $reportfile ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        n=$((n + 1))
+        val="$line"
+    done < "$reportfile"
+    [[ $n -eq 1 && $val =~ $re ]] || return 0
+    val="${val#*\'}"
+    printf '%s' "${val%\'}"
+}
+
 postStatus() {
     local line="$1"
     local out="$1"
@@ -135,6 +156,9 @@ postStatus() {
     local IFS='@'
     [[ -z $mac || -z $web ]] && return 0
     [[ -n $fogtoken ]] && tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+    local reporttoken
+    reporttoken=$(reportToken)
+    [[ -n $reporttoken ]] && tokenArg+=(--data-urlencode "fogreporttoken=$reporttoken")
     # Append the link speed as an eighth field, but only to a line that has
     # exactly the seven partclone writes. A line in any other format is sent as
     # it is. The server reads fields 1-6 and, when present, field 8; an older
