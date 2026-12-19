@@ -317,6 +317,7 @@ if [[ $FUNCS_OK -eq 0 ]]; then
     skip "funcs.sh extended-partition cases (funcs.sh not found)"
 else
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#/tmp/pigz1#$SANDBOX/pigz1#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 

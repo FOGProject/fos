@@ -189,13 +189,20 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refusal/reformat behav
 tests/checks/fill-engine.sh   # sfdisk fill engine: 4Kn rescaling, GPT clamp, abort-on-unusable-table
 tests/checks/resize-engine.sh # capture-time shrink: 4Kn units, last-lba passthrough, round-up (ADR-0016)
 tests/checks/move-partition.sh # capture-time gap close: exact device-name lookup, sda1 vs sda14 (fos#189)
+tests/checks/overlap-and-tiny-partitions.sh # two-way overlap test, 1-sector partitions in filldisk, refused move kept in place (fos#286)
 tests/checks/mbr-extended.sh  # MBR extended/logical layouts: emission order, EBR gaps, container sizing
+tests/checks/hybrid-mbr.sh    # GPT hybrid MBR: capture records d<N>.hybrid, d<N>.mbr stays protective, a resizable capture puts the source table back; deploy rebuild (fos#283)
+tests/checks/capture-fixparts-guard.sh # a capture (type=up) never runs fixparts on the source; GPT-MBR refuses; deploy and mode tasks still repair (fos#283)
 tests/checks/wipe.sh          # wipeDisk() erase-primitive-per-device-class correctness
 tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
+tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
+tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
 tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK staging, Setup Mode db writes
 tests/checks/empty-mac-fallback.sh  # $mac resolved from the NICs when the server sent none (fogproject#1767)
 tests/checks/status-reporting.sh    # fog.statusreporter: what reaches service/progress.php, and what must not
 tests/checks/boot-token-reporting.sh  # fogtoken= rides on check-in, progress, completion, errors and blame for an unregistered host (forum 18086)
+tests/checks/replace-host.sh        # bin/fog.replacehost (fogproject#3049): preview before commit, expectmacs, a refusal runs no inventory, a hostile reply is never run, retry only on return 1 or 2
+tests/checks/man-reg-login.sh       # fogLogin() in lib/reg-funcs.sh: password sent byte for byte, asked once, three rejections leave no credential
 tests/checks/register-continue.sh   # continueIntoTask: deploy-now after registration without a reboot, and when it must reboot instead; loadTaskInfo: taskinfo=1 reads the task settings from hostinfo.php (ADR-0023)
 tests/checks/tls-trust.sh           # fog.curl: fogpin= pinning, CA-bundle verification, warn-once -k fallback (fos#102)
 tests/checks/partclone-status-patch.sh  # FOG's partclone patch: fogLogStatusFile() never ends the restore, and the hunks are countable

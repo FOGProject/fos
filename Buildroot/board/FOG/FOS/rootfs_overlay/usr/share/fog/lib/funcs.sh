@@ -335,6 +335,32 @@ dots() {
     local n=$((50-${#str}))
     [[ $n -lt 1 ]] && n=1
     printf " * %s%*.*s" "$str" 0 $n "$pad"
+    # Record which stream the line went to (device:inode of stdout), so echo can
+    # tell a redirected echo from one that ends the line. Only the identity is
+    # kept: a duplicated fd would be inherited by every child started later
+    # (partclone, a FIFO stage, a background job) and hold a pipe open.
+    local p=$BASHPID
+    dotsOut=$(stat -L -c %d:%i "/proc/$p/fd/1" 2>/dev/null)
+    # The line stays open until the next echo to that stream ends it (see echo below).
+    dotsOpen=1
+}
+# echo, wrapped: an echo without -n ends the current console line, so it also ends
+# an open dots() line, whatever it prints (Done, Failed, a value). An echo that
+# is redirected to a file (echo x > file) does not end it: it does not write to
+# the line's stream. handleError and handleWarning read dotsOpen to close a line
+# that no caller closed, so their banner starts on its own line. Callers keep
+# using plain echo. Without a recorded stream (dotsOut empty), every echo ends
+# the line.
+#
+# $@ are the arguments of the builtin echo
+echo() {
+    if [[ ${dotsOpen:-0} -eq 1 && ! ${1-} =~ ^-[eE]*n[neE]*$ ]]; then
+        local p=$BASHPID
+        if [[ -z ${dotsOut-} || $(stat -L -c %d:%i "/proc/$p/fd/1" 2>/dev/null) == "$dotsOut" ]]; then
+            dotsOpen=0
+        fi
+    fi
+    builtin echo "$@"
 }
 # Enables write caching on the disk passed
 # If the disk does not support write caching this does nothing
@@ -394,36 +420,12 @@ expandPartition() {
             ;;
         extfs)
             dots "Resizing $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "silent" "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             resize2fs $part >/tmp/resize2fs.txt 2>&1
             checkStatus $? "silent" "Could not resize $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             ;;
         btrfs)
             # Based on info from @mstabrin on forums.fogproject.org
@@ -603,6 +605,24 @@ getPartType() {
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
     parttype=$(blkid -po udev $part | awk -F= '/PART_ENTRY_TYPE=/{print $2}')
 }
+# Succeeds when the partition has the ChromeOS kernel or rootfs GPT type GUID
+# (fos#288). Both hold a dm-verity hash tree after the end of the filesystem,
+# which a filesystem-aware partclone does not copy and a resize would break, so
+# they are fixed size and captured raw. The GUID compare ignores case.
+#
+# $1 is the partition
+isChromeOSPart() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local parttype=""
+    getPartType "$part"
+    case ${parttype,,} in
+        fe3a2a5d-4f32-41a7-b725-accc3285a309|3cb8e202-3b7e-47dd-8a3c-7ff2a13cfcec)
+            return 0
+            ;;
+    esac
+    return 1
+}
 # Gets the entry schemed (dos, gpt, etc...)
 #
 # $1 is the partition
@@ -730,6 +750,14 @@ movePartition() {
         echo " * Moving $part forward to close gap between end of $prevPart and start of $part."
         debugPause
         processSfdisk "$tmp_file1" move "$part" "$newStart" > "$tmp_file2"
+        # procsfdisk.awk refuses a move that would overlap another partition. It
+        # prints an ERROR line into the table and leaves the partition where it
+        # was, so a table with that line must not reach sfdisk. Keep the
+        # partition in place and carry on with the capture.
+        if grep -q '^ERROR' "$tmp_file2"; then
+            echo " * Not moving $part: it would overlap another partition. Leaving it in place."
+            return
+        fi
         if [[ $ismajordebug -gt 0 ]]; then
             majorDebugEcho "Partition table *before* moving $part:"
             cat $tmp_file1
@@ -757,6 +785,12 @@ shrinkPartition() {
     getDiskFromPartition "$part"
     getPartitionNumber "$part"
     local is_fixed=$(echo $fixed | awk "/(^$part_number:|:$part_number:|:$part_number$|^$part_number$)/{print 1}")
+    # A ChromeOS kernel/root partition is never shrunk, listed as fixed or not (fos#288)
+    if isChromeOSPart "$part"; then
+        echo " * Not shrinking ($part) as it is a ChromeOS kernel/root partition (captured raw)"
+        debugPause
+        return
+    fi
     if [[ $is_fixed -eq 1 ]]; then
         echo " * Not shrinking ($part) as it is detected as fixed size"
         debugPause
@@ -919,7 +953,7 @@ shrinkPartition() {
             ;;
         extfs)
             dots "Checking $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
+            checkExtfs "$part"
             checkStatus $? "done" "e2fsck failed to check $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             extminsize=$(resize2fs -P $part 2>/dev/null | awk -F': ' '{print $2}')
@@ -937,21 +971,8 @@ shrinkPartition() {
             echo "Done"
             debugPause
             dots "Checking $fstype volume ($part)"
-            e2fsck -fp $part >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $part >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check expanded volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$part"
+            checkStatus $? "done" "Could not check expanded volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             ;;
         btrfs)
             # Based on info from @mstabrin on forums.fogproject.org
@@ -1227,111 +1248,143 @@ contentNamePlain() {
     [[ $2 == allowx && $flags == -x ]] && return 0
     return 1
 }
-# Sets the four ct* variables empty and not exported. A name with an attribute
-# from outside is left alone: assigning to a readonly one ends the shell, and
-# assigning to a nameref changes another variable.
-clearContentVars() {
+# Clear only plain variables, including exported ones. Never assign to a
+# nameref or to a variable with another attribute such as readonly.
+contentClearValues() {
     local n=""
-    for n in ctUrl ctPin ctToken ctManifest; do
+    for n in "$@"; do
         contentNamePlain "$n" allowx || continue
         declare -g "$n=" 2>/dev/null
         export -n "$n" 2>/dev/null
     done
 }
-# True when HTTPS content is on for this deploy: the builtin guard holds, all
-# four values are set, and each name is a plain global (no readonly, nameref,
-# integer or exported attribute).
-contentOn() {
+clearContentVars() {
+    contentClearValues ctUrl ctPin ctToken ctManifest
+}
+# The builtin guard must hold, and each name must be plain before any of the
+# values are read. In particular, do not dereference a nameref.
+contentValuesOn() {
     local n=""
     contentShellSafe || return 1
-    for n in ctUrl ctPin ctToken ctManifest; do
+    for n in "$@"; do
         contentNamePlain "$n" || return 1
     done
-    [[ -n $ctUrl && -n $ctPin && -n $ctToken && -n $ctManifest ]]
+    for n in "$@"; do
+        [[ -n ${!n} ]] || return 1
+    done
 }
-# Reads /tmp/fogcontent.vars as text and sets ctUrl, ctPin, ctToken and
-# ctManifest. The file is accepted only when it holds exactly one line for each
-# of the four names and each line matches its grammar. Anything else, a missing
-# file, a USB boot, or a ct* name with an attribute from outside (readonly,
-# nameref, integer; a kernel argument can make one), leaves all four empty and
-# returns 1, and the deploy uses NFS. When the builtin guard does not hold, it
-# returns 1 before it reads anything: the builtins it would clear with may not
-# run, and contentOn() stays false.
+contentOn() {
+    contentValuesOn ctUrl ctPin ctToken ctManifest
+}
+# Read the deploy offer as text. Missing or invalid values leave HTTPS off
+# and allow the caller to use NFS.
 readContentVars() {
+    readContentValues deploy /tmp/fogcontent.vars fogcontent ctUrl ctPin ctToken ctManifest
+}
+# Shared reader. The wrappers supply the reply prefix and destination names.
+# Only a capture must stop if the server may already hold an upload token.
+readContentValues() {
     local LC_ALL=C
-    local file="/tmp/fogcontent.vars"
-    local reLine="^export (fogcontent[a-z]+)='([^']*)'\$"
+    local mode="$1" file="$2" prefix="$3"
+    shift 3
+    local reLine="^export (${prefix}[a-z]+)='([^']*)'\$"
     local reUrl='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/([A-Za-z0-9._~-]+/)*service/content\.php$'
     local rePin='^[A-Za-z0-9+/]{43}=$'
     local reHex='^[0-9a-f]{64}$'
-    local line="" name="" val="" n=""
-    local q="'"
+    local line="" name="" val="" n="" q="'"
     local url="" pin="" token="" digest=""
-    local nurl=0 npin=0 ntoken=0 ndigest=0 bad=0
-    contentShellSafe || return 1
-    for n in ctUrl ctPin ctToken ctManifest; do
+    local nurl=0 npin=0 ntoken=0 ndigest=0 nempty=0 bad=0 present=0
+    local expectedDigest=$(($# - 3))
+    local shellError="The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
+    if [[ $mode == upload && $boottype != usb ]]; then
+        if [[ -e /tmp/fogcontentup.asked ]]; then
+            contentClearValues "$@"
+            handleError "Could not read the capture upload settings from the server. The server may hold an upload token for this task, so the capture does not fall back to NFS. Start the task again."
+        fi
+        [[ -e $file ]] && present=1
+    fi
+    if ! contentShellSafe; then
+        [[ $mode == upload && $present -eq 1 ]] && handleError "$shellError"
+        return 1
+    fi
+    for n in "$@"; do
         if ! contentNamePlain "$n" allowx; then
-            clearContentVars
+            contentClearValues "$@"
+            [[ $mode == upload && $present -eq 1 ]] && handleError "$shellError"
             return 1
         fi
     done
-    if [[ $boottype != usb && -f $file && ! -L $file ]]; then
+    if [[ $mode == deploy && $boottype != usb && -f $file ]]; then
+        present=1
+    fi
+    if [[ $present -eq 1 && ! -L $file ]]; then
         while IFS= read -r line || [[ -n $line ]]; do
-            # The match only says yes or no. The name and the value come from
-            # parameter expansion, never from BASH_REMATCH, which a kernel
-            # argument can make readonly.
-            if [[ $line =~ $reLine ]]; then
-                name="${line#export }"
-                name="${name%%=*}"
-                val="${line#*=$q}"
-                val="${val%$q}"
-            else
+            if [[ ! $line =~ $reLine ]]; then
                 bad=1
                 continue
             fi
+            # Use parameter expansion for the captures: a kernel argument
+            # can make BASH_REMATCH readonly.
+            name="${line#export }"
+            name="${name%%=*}"
+            val="${line#*=$q}"
+            val="${val%$q}"
+            [[ -z $val ]] && nempty=$((nempty + 1))
             case $name in
-                fogcontenturl)
+                "${prefix}url")
                     nurl=$((nurl + 1))
                     # The server never builds a . or .. component.
-                    [[ $val =~ $reUrl && $val != */./* && $val != */../* ]] && url="$val" || bad=1
+                    [[ -z $val || ( $val =~ $reUrl && $val != */./* && $val != */../* ) ]] && url="$val" || bad=1
                     ;;
-                fogcontentpin)
+                "${prefix}pin")
                     npin=$((npin + 1))
-                    [[ $val =~ $rePin ]] && pin="$val" || bad=1
+                    [[ -z $val || $val =~ $rePin ]] && pin="$val" || bad=1
                     ;;
-                fogcontenttoken)
+                "${prefix}token")
                     ntoken=$((ntoken + 1))
-                    [[ $val =~ $reHex ]] && token="$val" || bad=1
+                    [[ -z $val || $val =~ $reHex ]] && token="$val" || bad=1
                     ;;
                 fogcontentmanifest)
                     ndigest=$((ndigest + 1))
-                    [[ $val =~ $reHex ]] && digest="$val" || bad=1
+                    [[ -z $val || $val =~ $reHex ]] && digest="$val" || bad=1
                     ;;
                 *)
                     bad=1
                     ;;
             esac
         done < "$file"
-    else
+    fi
+    if [[ $bad -ne 0 || $nurl -ne 1 || $npin -ne 1 || $ntoken -ne 1 || $ndigest -ne $expectedDigest ]]; then
         bad=1
     fi
-    if [[ $bad -ne 0 || $nurl -ne 1 || $npin -ne 1 || $ntoken -ne 1 || $ndigest -ne 1 ]]; then
+    if [[ $mode == upload && $present -eq 1 &&
+        ( $bad -ne 0 || ( $nempty -ne 0 && $nempty -ne 3 ) ) ]]; then
+        contentClearValues "$@"
+        handleError "The server's HTTPS upload values are not usable, and the server may hold an upload token. The capture stops."
+    fi
+    if [[ $bad -ne 0 || $nempty -ne 0 ]]; then
         url="" pin="" token="" digest=""
     fi
-    # An assignment that fails (a readonly name the attribute check did not
-    # see) must not leave the other values set: clear all four and use NFS.
-    if ! declare -g ctUrl="$url" 2>/dev/null ||
-        ! declare -g ctPin="$pin" 2>/dev/null ||
-        ! declare -g ctToken="$token" 2>/dev/null ||
-        ! declare -g ctManifest="$digest" 2>/dev/null; then
-        clearContentVars
+    # A failed assignment must not leave the other values set.
+    if ! {
+        if [[ $mode == upload ]]; then
+            declare -g cuUrl="$url" &&
+                declare -g cuPin="$pin" &&
+                declare -g cuToken="$token"
+        else
+            declare -g ctUrl="$url" &&
+                declare -g ctPin="$pin" &&
+                declare -g ctToken="$token" &&
+                declare -g ctManifest="$digest"
+        fi
+    } 2>/dev/null; then
+        contentClearValues "$@"
         return 1
     fi
-    # A bare "declare +x" inside a function makes a local and leaves the global
-    # exported, so use export -n. curl, partclone and every child process must
-    # never inherit these.
-    export -n ctUrl ctPin ctToken ctManifest 2>/dev/null
-    contentOn
+    # A bare declare +x would make a local and leave the global exported.
+    # curl, partclone and every child process must never inherit these.
+    export -n "$@" 2>/dev/null
+    contentValuesOn "$@"
 }
 # Removes everything HTTPS content left in /tmp, empties and unsets the ct*
 # variables, and puts imagePath back to its NFS form. Runs before the
@@ -1353,12 +1406,14 @@ contentCleanup() {
 }
 # Empties and unsets the four ct* variables. contentCleanup() runs it.
 contentUnsetVars() {
-    clearContentVars
+    contentClearValues ctUrl ctPin ctToken ctManifest
     # -n: if a kernel argument made a name a nameref, unset the nameref and not
     # the variable it points at. Per name, probed in a subshell, as in
     # clearCmdlineContentNames(): a readonly name makes unset fail, and under
     # set -e or in POSIX mode that ends the shell. A readonly nameref keeps its
     # name, so -v is skipped while the name is still a nameref.
+    # The unset lines are unrolled: a kernel-line "readonly n" breaks the for n
+    # loop in contentClearValues(), so the values may stay set until these run.
     ( \unset -n ctUrl ) 2>/dev/null && \unset -n ctUrl
     [[ -R ctUrl ]] || { ( \unset -v ctUrl ) 2>/dev/null && \unset -v ctUrl; }
     ( \unset -n ctPin ) 2>/dev/null && \unset -n ctPin
@@ -1373,7 +1428,7 @@ contentUnsetVars() {
 #
 # When the hostinfo reply to the one contentup=1 request names an upload URL, a
 # pin and a token, a capture writes to the storage node over pinned HTTPS and
-# never mounts NFS. Any value empty means NFS, as before.
+# never mounts NFS. An empty offer can use NFS.
 #
 # The three values follow the pattern of the deploy values above, in their own
 # file. hostInfoStatements() puts them in /tmp/fogcontentup.vars, which no
@@ -1394,133 +1449,22 @@ export -n contentUpDir
 contentUpWanted() {
     [[ $type == up && $boottype != usb && ${web,,} == https://* && -n $fogpin ]]
 }
-# Sets the three cu* variables empty and not exported (see clearContentVars()).
 clearContentUpVars() {
-    local n=""
-    for n in cuUrl cuPin cuToken; do
-        contentNamePlain "$n" allowx || continue
-        declare -g "$n=" 2>/dev/null
-        export -n "$n" 2>/dev/null
-    done
+    contentClearValues cuUrl cuPin cuToken
 }
-# True when the capture goes over HTTPS: the builtin guard holds, all three
-# values are set, and each name is a plain global.
 contentUpOn() {
-    local n=""
-    contentShellSafe || return 1
-    for n in cuUrl cuPin cuToken; do
-        contentNamePlain "$n" || return 1
-    done
-    [[ -n $cuUrl && -n $cuPin && -n $cuToken ]]
+    contentValuesOn cuUrl cuPin cuToken
 }
-# Reads /tmp/fogcontentup.vars as text and sets cuUrl, cuPin and cuToken, with
-# the rules of readContentVars(). All three empty (the server offers nothing),
-# no file, or a USB boot is "not offered" and says nothing: the capture uses
-# NFS. Any one invalid, a stray or duplicate line, only some values set, or a
-# shell that cannot hold the values stops the task: the server may hold a
-# token, and then it moves the capture only from the HTTPS staging folder.
+# A missing reply, USB boot or a complete empty offer permits NFS. Malformed
+# settings or evidence of an unanswered request stop capture, because the
+# server might expect to move the capture from the HTTPS staging folder.
 readContentUpVars() {
-    local LC_ALL=C
-    local file="/tmp/fogcontentup.vars"
-    local reLine="^export (fogcontentup[a-z]+)='([^']*)'\$"
-    local reUrl='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/([A-Za-z0-9._~-]+/)*service/content\.php$'
-    local rePin='^[A-Za-z0-9+/]{43}=$'
-    local reHex='^[0-9a-f]{64}$'
-    local line="" name="" val="" n=""
-    local q="'"
-    local url="" pin="" token=""
-    local nurl=0 npin=0 ntoken=0 nempty=0 bad=0 present=0 offered=0
-    if [[ $boottype != usb && -e /tmp/fogcontentup.asked ]]; then
-        clearContentUpVars
-        handleError "Could not read the capture upload settings from the server. The server may hold an upload token for this task, so the capture does not fall back to NFS. Start the task again."
-    fi
-    [[ $boottype != usb && -e $file ]] && present=1
-    if ! contentShellSafe; then
-        [[ $present -eq 1 ]] && handleError "The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
-        return 1
-    fi
-    for n in cuUrl cuPin cuToken; do
-        if ! contentNamePlain "$n" allowx; then
-            clearContentUpVars
-            [[ $present -eq 1 ]] && handleError "The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
-            return 1
-        fi
-    done
-    [[ -L $file ]] && bad=1
-    if [[ $present -eq 1 && ! -L $file ]]; then
-        while IFS= read -r line || [[ -n $line ]]; do
-            # The name and the value come from parameter expansion, never from
-            # BASH_REMATCH, which a kernel argument can make readonly.
-            if [[ $line =~ $reLine ]]; then
-                name="${line#export }"
-                name="${name%%=*}"
-                val="${line#*=$q}"
-                val="${val%$q}"
-            else
-                bad=1
-                continue
-            fi
-            case $name in
-                fogcontentupurl)
-                    nurl=$((nurl + 1))
-                    if [[ -z $val ]]; then
-                        nempty=$((nempty + 1))
-                    elif [[ $val =~ $reUrl && $val != */./* && $val != */../* ]]; then
-                        url="$val"
-                    else
-                        bad=1
-                    fi
-                    ;;
-                fogcontentuppin)
-                    npin=$((npin + 1))
-                    if [[ -z $val ]]; then
-                        nempty=$((nempty + 1))
-                    elif [[ $val =~ $rePin ]]; then
-                        pin="$val"
-                    else
-                        bad=1
-                    fi
-                    ;;
-                fogcontentuptoken)
-                    ntoken=$((ntoken + 1))
-                    if [[ -z $val ]]; then
-                        nempty=$((nempty + 1))
-                    elif [[ $val =~ $reHex ]]; then
-                        token="$val"
-                    else
-                        bad=1
-                    fi
-                    ;;
-                *)
-                    bad=1
-                    ;;
-            esac
-        done < "$file"
-    fi
-    if [[ $present -eq 1 ]]; then
-        if [[ $bad -eq 0 && $nurl -eq 1 && $npin -eq 1 && $ntoken -eq 1 && $nempty -eq 0 ]]; then
-            offered=1
-        elif [[ $bad -ne 0 || $nurl -ne 1 || $npin -ne 1 || $ntoken -ne 1 || $nempty -ne 3 ]]; then
-            clearContentUpVars
-            handleError "The server's HTTPS upload values are not usable, and the server may hold an upload token. The capture stops."
-        fi
-    fi
-    [[ $offered -eq 1 ]] || { url="" pin="" token=""; }
-    # An assignment that fails must not leave the other values set.
-    if ! declare -g cuUrl="$url" 2>/dev/null ||
-        ! declare -g cuPin="$pin" 2>/dev/null ||
-        ! declare -g cuToken="$token" 2>/dev/null; then
-        clearContentUpVars
-        return 1
-    fi
-    # export -n, as in readContentVars(): no child process inherits these.
-    export -n cuUrl cuPin cuToken 2>/dev/null
-    contentUpOn
+    readContentValues upload /tmp/fogcontentup.vars fogcontentup cuUrl cuPin cuToken
 }
 # Empties and unsets the three cu* variables. contentCleanup() runs it. The
 # unrolled form is the one of contentUnsetVars().
 contentUnsetUpVars() {
-    clearContentUpVars
+    contentClearValues cuUrl cuPin cuToken
     ( \unset -n cuUrl ) 2>/dev/null && \unset -n cuUrl
     [[ -R cuUrl ]] || { ( \unset -v cuUrl ) 2>/dev/null && \unset -v cuUrl; }
     ( \unset -n cuPin ) 2>/dev/null && \unset -n cuPin
@@ -4739,6 +4683,10 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    # A dots() line is still open: close it so the banner starts on its own line.
+    [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
+    # fos#283: put back a hybrid MBR that a resizable capture made protective
+    restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
     contentCleanup
     # The report token (fogproject#2549) ends with the task too.
@@ -4790,6 +4738,9 @@ handleError() {
 # $1 The string to inform the user what the problem is
 handleWarning() {
     local str="$1"
+    # A dots() line is still open: close it so the banner starts on its own line.
+    # The task goes on after a warning, so the line reads Warning, not Failed.
+    [[ ${dotsOpen:-0} -eq 1 ]] && echo "Warning"
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                        A warning has been detected!                        #"
@@ -5024,6 +4975,26 @@ debugPause() {
             ;;
     esac
 }
+# Check an ext2/3/4 volume.
+#
+# $1 is the partition
+# e2fsck's exit code is a bitmask: 0 = clean, 1 = errors corrected, 2 = errors
+# corrected and a reboot is advised (moot on an unmounted volume), 4 and up =
+# errors left uncorrected or an operational error. So under 4 is a pass. Exit 1
+# after -p or -y means the volume is now good, for example quota usage that e2fsck
+# repaired after an unclean shutdown. Treating any non-zero code as a failure
+# stopped a capture of a volume that e2fsck had just fixed. Preen first; if that
+# leaves errors, run once more with -y. Output goes to /tmp/e2fsck.txt for the
+# caller's error message. Returns 0 when the volume is clean, 1 when it is not.
+checkExtfs() {
+    local dev="$1"
+    [[ -z $dev ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    e2fsck -fp "$dev" >/tmp/e2fsck.txt 2>&1
+    [[ $? -lt 4 ]] && return 0
+    e2fsck -fy "$dev" >>/tmp/e2fsck.txt 2>&1
+    [[ $? -lt 4 ]] && return 0
+    return 1
+}
 # Handle the exit status of the immediately-preceding command using the shared
 # Done/Failed idiom. Usage:
 #   checkStatus <status> <success-mode> <error-message> [extra handleError args...]
@@ -5093,6 +5064,7 @@ sfdiskPartitionFileName() { partitionFileName "$1" "$2" "partitions" sfdiskorigi
 sfdiskLegacyOriginalPartitionFileName() { partitionFileName "$1" "$2" "original.partitions" sfdisklegacyoriginalpartitionfilename; }
 sfdiskMinimumPartitionFileName() { partitionFileName "$1" "$2" "minimum.partitions" sfdiskminimumpartitionfilename; }
 fixedSizePartitionsFileName() { partitionFileName "$1" "$2" "fixed_size_partitions" fixed_size_file; }
+hybridMBRFileName() { partitionFileName "$1" "$2" "hybrid" hybridmbrfilename; }
 sfdiskOriginalPartitionFileName() {
     local imagePath="$1"  # e.g. /net/dev/foo
     local disk_number="$2"    # e.g. 1
@@ -5234,6 +5206,15 @@ savePartitionTablesAndBootLoaders() {
                 debugPause
                 handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
             fi
+            # fos#283: a hybrid MBR is recorded in d<N>.hybrid, and d<N>.mbr
+            # keeps a protective one so a deploy never writes the source's
+            # hybrid LBAs. A resizable capture recorded it already.
+            local table_type=""
+            local hybridmbrfilename=""
+            getPartitionTableType "$disk"
+            hybridMBRFileName "$imagePath" "$disk_number"
+            [[ ! -f $hybridmbrfilename && $table_type == GPT-HYBRID ]] && saveHybridMBR "$disk" "$imagePath" "$disk_number"
+            [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
             flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
             echo "Done"
             ;;
@@ -5808,6 +5789,12 @@ savePartition() {
     debugPause
     fsTypeSetting "$part"
     getPartType "$part"
+    # ChromeOS KERN-x/ROOT-x are captured raw so the dm-verity hash tree after
+    # the filesystem end is kept (fos#288). Deploy restores them like any
+    # partclone.imager image.
+    if isChromeOSPart "$part"; then
+        fstype="imager"
+    fi
     local ebrfilename=""
     local swapuuidfilename=""
     # An extended partition is a container, not a filesystem. Its whole content
@@ -6011,15 +5998,37 @@ restorePartition() {
     runPartprobe "$disk"
     resetFlag "$part"
 }
+# True unless the kernel argument captureautorepair is exactly 0 (fos#283).
+captureAutoRepairEnabled() {
+    [[ $captureautorepair != 0 ]]
+}
+# $1 is the disk. $2 is optional: why the table needs repair, for the Task Log
+# warning on a capture. The default is the sgdisk -v check that most callers make.
 runFixparts() {
     local disk="$1"
+    local reason="${2:-sgdisk -v failed}"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local repairedcapture=0
+    if [[ $type == up ]]; then
+        # fos#283 follow-up: repairing the source disk during a capture is the
+        # default again, as it was before fos#284. The FOG server setting
+        # FOG_CAPTURE_AUTO_REPAIR sends captureautorepair=0 to turn it off. An
+        # older FOG server sends no argument, so FOS repairs.
+        if ! captureAutoRepairEnabled; then
+            handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
+            return 1
+        fi
+        repairedcapture=1
+    fi
     echo
     dots "Attempting fixparts"
     fixparts $disk </usr/share/fog/lib/EOFFIXPARTS >/dev/null 2>&1
     checkStatus $? "done" "Could not fix partition layout (${FUNCNAME[0]})\n   Args Passed: $*" "yes"
     debugPause
     runPartprobe "$disk"
+    # The repair changed the source disk. handleWarning reports it to the server,
+    # so it lands in the Task Log.
+    [[ $repairedcapture -eq 1 ]] && handleWarning "FOS repaired the partition table on $disk with fixparts before the capture ($reason). The source disk was changed. Set captureautorepair=0 to stop the capture instead."
 }
 killStatusReporter() {
     dots "Stopping FOG Status Reporter"
@@ -6103,6 +6112,8 @@ performRestore() {
         echo " * Resetting swap systems"
         debugPause
         makeAllSwapSystems "$disk" "$disk_number" "$imagePath" "$imgPartitionType"
+        # fos#283: after the sgdisk writes above, rebuild a recorded hybrid MBR
+        restoreHybridMBR "$disk" "$disk_number" "$imagePath"
         let disk_number+=1
     done
 }
@@ -6295,7 +6306,7 @@ shrinkLVMPartition() {
         minsectors=$lvsize
         if [[ $fstype == extfs ]]; then
             dots "Checking $fstype volume ($lvdev)"
-            e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
+            checkExtfs "$lvdev"
             checkStatus $? "done" "e2fsck failed to check $lvdev (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             local extminsize=$(resize2fs -P $lvdev 2>/dev/null | awk -F': ' '{print $2}')
@@ -6309,21 +6320,8 @@ shrinkLVMPartition() {
             checkStatus $? "done" "Could not shrink $fstype volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
             debugPause
             dots "Checking $fstype volume ($lvdev)"
-            e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-            case $? in
-                0)
-                    echo "Done"
-                    ;;
-                *)
-                    e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not check shrunken volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                    ;;
-            esac
+            checkExtfs "$lvdev"
+            checkStatus $? "done" "Could not check shrunken volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
             debugPause
             # ceil to sectors; calculate() rounds, which could go under
             minsectors=$(( (sizeextresize + 511) / 512 ))
@@ -6370,36 +6368,12 @@ expandLVMPartition() {
         fsTypeSetting "$lvdev"
         [[ $fstype != extfs ]] && continue
         dots "Resizing $fstype volume ($lvdev)"
-        e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-        case $? in
-            0)
-                ;;
-            *)
-                e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                if [[ $? -gt 0 ]]; then
-                    echo "Failed"
-                    debugPause
-                    handleError "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                fi
-                ;;
-        esac
+        checkExtfs "$lvdev"
+        checkStatus $? "silent" "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
         resize2fs $lvdev >/tmp/resize2fs.txt 2>&1
         checkStatus $? "silent" "Could not resize $lvdev (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
-        e2fsck -fp $lvdev >/tmp/e2fsck.txt 2>&1
-        case $? in
-            0)
-                echo "Done"
-                ;;
-            *)
-                e2fsck -fy $lvdev >>/tmp/e2fsck.txt 2>&1
-                if [[ $? -gt 0 ]]; then
-                    echo "Failed"
-                    debugPause
-                    handleError "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-                fi
-                echo "Done"
-                ;;
-        esac
+        checkExtfs "$lvdev"
+        checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
         debugPause
     done < <(lvs --noheadings -o lv_name "$vggroup" 2>/dev/null | awk '{print $1}')
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"

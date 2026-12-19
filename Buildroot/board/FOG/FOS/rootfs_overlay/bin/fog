@@ -52,6 +52,9 @@ if [[ -n $mode && $mode != +(*debug*) && -z $type ]]; then
         manreg)
             fog.man.reg
             ;;
+        replacehost)
+            fog.replacehost
+            ;;
         inventory)
             fog.inventory
             ;;

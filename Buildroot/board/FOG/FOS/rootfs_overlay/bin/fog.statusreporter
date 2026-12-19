@@ -65,6 +65,11 @@ web="$2"
 fogtoken="$3"
 
 statusfile="/tmp/status.fog"
+reportfile="/tmp/fogreport.vars"
+rawfile="/tmp/status.fog.raw"
+# 1 while the server may have POST /fos/v1/task/progress. A 404 or 405 says
+# it is older than the route, and the rest of the task posts to progress.php.
+useapi=1
 pollsecs=1
 minpostsecs=3
 keepalivesecs=30
@@ -127,6 +132,97 @@ validStatus() {
     [[ ${#fields[@]} -ge 6 ]]
 }
 
+# The report token of the task (fogproject#2549), or nothing. progress.php
+# needs it only to record a capture's partition size in the image; the
+# progress itself goes in without it. Read as text at each post, as
+# reportTokenField() in funcs.sh does, which this script does not source: a
+# regular file holding exactly one line export fogreporttoken='<64 hex>'.
+# Never from the environment.
+reportToken() {
+    local LC_ALL=C
+    local re="^export fogreporttoken='[0-9a-f]{64}'\$"
+    local line="" val="" n=0
+    [[ -f $reportfile && ! -L $reportfile ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        n=$((n + 1))
+        val="$line"
+    done < "$reportfile"
+    [[ $n -eq 1 && $val =~ $re ]] || return 0
+    val="${val#*\'}"
+    printf '%s' "${val%\'}"
+}
+
+# The partclone patch's number line, /tmp/status.fog.raw, as the JSON body of
+# POST /fos/v1/task/progress, or nothing. The patch writes it next to
+# status.fog on every tick:
+#
+#   bytes_done=N bytes_total=N rate_bps=N elapsed_s=N remaining_s=N percent=N.NN
+#
+# Every value is checked as digits before it goes into the body, and any line
+# that is not exactly that set prints nothing, so a partial write or another
+# producer's file falls back to the status.fog post. No body without the
+# report token: the route needs it, and a hostless task has none.
+rawBody() {
+    local LC_ALL=C
+    local IFS=' '
+    local token line pair key val json="" seen=0
+    [[ $mac =~ ^[0-9A-Fa-f:|]+$ ]] || return 0
+    token=$(reportToken)
+    [[ -n $token ]] || return 0
+    line=$(tail -n 1 "$rawfile" 2>/dev/null | tr -d '\000')
+    [[ -n $line ]] || return 0
+    for pair in $line; do
+        key=${pair%%=*}
+        val=${pair#*=}
+        case $key in
+            bytes_done|bytes_total|rate_bps|elapsed_s|remaining_s)
+                [[ $val =~ ^[0-9]{1,16}$ ]] || return 0
+                json+=",\"$key\":$((10#$val))"
+                seen=$((seen + 1))
+                ;;
+            percent)
+                [[ $val =~ ^[0-9]{1,3}\.[0-9]{2}$ ]] || return 0
+                json+=",\"percent\":$val"
+                ;;
+            *)
+                return 0
+                ;;
+        esac
+    done
+    [[ $seen -eq 5 && $json == *'"percent":'* ]] || return 0
+    [[ -n $linkmbps ]] && json+=",\"link_mbps\":$linkmbps"
+    # The size of the partition, as status.fog's seventh field carries it.
+    # The server records it in the image on a capture only.
+    val=${line#*bytes_total=}
+    val=${val%% *}
+    ((10#$val > 0)) && json+=",\"partition_bytes\":$((10#$val))"
+    printf '{"mac":"%s","fogreporttoken":"%s"%s}' "$mac" "$token" "$json"
+}
+
+# Posts a rawBody() body. True when the server stored it: the request ended on
+# the route, answered 200, and the body says so. -L stays, for a server that
+# sends HTTP to HTTPS. A server older than the route can redirect too: one
+# with the API off sends 308 to its login page, which answers 200. A request
+# that ends anywhere else, or a 404 or 405, says the route is not there, and
+# the rest of the task posts to progress.php.
+postApi() {
+    local out body code url
+    out=$(fog.curl -Ls --max-time 5 -w '\n%{http_code} %{url_effective}' \
+        -H 'Content-Type: application/json' \
+        --data-binary "$1" \
+        "${web}fos/v1/task/progress" 2>/dev/null)
+    body=${out%$'\n'*}
+    # postStatus runs this with IFS='@', so the split names its own IFS.
+    IFS=' ' read -r code url <<< "${out##*$'\n'}"
+    # With no answer curl still writes 000 and the URL asked, so a timeout
+    # keeps the route for the next tick. An empty answer is read the same way.
+    if [[ -n $url && $url != *fos/v1/task/progress || $code == 404 || $code == 405 ]]; then
+        useapi=0
+        return 1
+    fi
+    [[ $code == 200 && $body == *'"status":"ok"'* ]]
+}
+
 postStatus() {
     local line="$1"
     local out="$1"
@@ -134,7 +230,19 @@ postStatus() {
     local fields
     local IFS='@'
     [[ -z $mac || -z $web ]] && return 0
+    # The numbers to /fos/v1/task/progress when the server has it, else the
+    # status line to progress.php, as every older server takes it.
+    local body=""
+    ((useapi)) && body=$(rawBody)
+    if [[ -n $body ]] && postApi "$body"; then
+        lastsent="$line"
+        lastpost=$SECONDS
+        return 0
+    fi
     [[ -n $fogtoken ]] && tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+    local reporttoken
+    reporttoken=$(reportToken)
+    [[ -n $reporttoken ]] && tokenArg+=(--data-urlencode "fogreporttoken=$reporttoken")
     # Append the link speed as an eighth field, but only to a line that has
     # exactly the seven partclone writes. A line in any other format is sent as
     # it is. The server reads fields 1-6 and, when present, field 8; an older

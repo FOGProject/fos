@@ -1,0 +1,183 @@
+#!/bin/bash
+# Replace Existing Host (fogproject#3049). Moves an existing FOG host record
+# onto this computer: the server swaps the MAC addresses and the firmware
+# identity and resets what belongs to the old hardware.
+#
+# The server answers service/replacehost.php with a verdict on the first line
+# ('#!ok', '#!no <reason>', '#!il', '#!rl') and 'key=value' lines after it.
+# Every line is read as data and printed. The reply is never eval'd or sourced.
+. /usr/share/fog/lib/funcs.sh
+. /usr/share/fog/lib/secureboot-funcs.sh
+. /usr/share/fog/lib/reg-funcs.sh
+clearScreen
+displayBanner
+# Cleared like fog.man.reg does: funcs.sh exports every kernel argument, so a
+# realdoimage= on the boot line would otherwise start a deploy unasked.
+realdoimage=""
+echo " * Replace the hardware of an existing host"
+mac=$(getMACAddresses | base64)
+sysuuid=$(dmidecode -s system-uuid)
+sysuuid=${sysuuid,,}
+sysuuid=$(echo $sysuuid | base64)
+sysserial=$(dmidecode -s system-serial-number)
+sysserial=${sysserial,,}
+sysserial=$(echo $sysserial | base64)
+mbserial=$(dmidecode -s baseboard-serial-number)
+mbserial=${mbserial,,}
+mbserial=$(echo $mbserial | base64)
+caseasset=$(dmidecode -s chassis-asset-tag)
+caseasset=${caseasset,,}
+caseasset=$(echo $caseasset | base64)
+memserials=$(getMemSerials64)
+# Needs a FOG login that may edit hosts. Exit 0 so the computer reboots and
+# does not stop on handleError.
+fogLogin || {
+    echo " * Replace needs a FOG login that may edit hosts."
+    usleep 5000000
+    exit 0
+}
+# Asks the server. Retries only when callServer fails (1) or gets an empty
+# answer (2), three tries at most. The server answers a repeated commit with
+# "already done" and writes nothing, so a retry is safe. Returns 0 with the
+# reply in serverBody. Any other nonzero return is not retried and is returned
+# at once. Returns 1 after the third failed try.
+replaceHostCall() {
+    local data="$1"
+    local tries=0
+    local rc=0
+    while [[ $tries -lt 3 ]]; do
+        callServer "${web}service/replacehost.php" "$data"
+        rc=$?
+        [[ $rc -eq 0 ]] && return 0
+        [[ $rc -ne 1 && $rc -ne 2 ]] && return "$rc"
+        let tries+=1
+        echo " * ${serverReason:-No answer from the server} ($tries of 3)"
+        [[ $tries -lt 3 ]] && usleep 2000000
+    done
+    return 1
+}
+# Prints the reason of a '#!no <reason>' verdict, or the verdict itself when it
+# is any other answer.
+printRefusal() {
+    local reason=${1#'#!no'}
+    reason=${reason# }
+    printf ' * %s\n' "${reason:-$1}"
+}
+# Same identity fields every call carries.
+identityFields="mac=$mac&sysuuid=${sysuuid}&sysserial=${sysserial}&mbserial=${mbserial}&caseasset=${caseasset}&memserials=${memserials}"
+pHost=""
+pImage=""
+pGroups=""
+pMacs=""
+pModel=""
+pFirmware=""
+pDeploy=""
+pDeployNote=""
+hostname=""
+host=""
+confirmed=""
+while [[ -z $confirmed ]]; do
+    echo -n " * Enter the hostname of the host to replace: "
+    read -r hostname
+    if [[ ${#hostname} -gt 15 ]]; then
+        hostname=${hostname:0:15}
+        echo " | Truncated to 15 characters: $hostname"
+        usleep 2000000
+    fi
+    host=$(printf '%s' "$hostname" | base64 | tr -d '\n')
+    if ! replaceHostCall "action=preview&username=$user64&password=$pass64&host=$host&$identityFields"; then
+        echo " * The server did not answer. Nothing was changed."
+        usleep 5000000
+        exit 0
+    fi
+    verdict=${serverBody%%$'\n'*}
+    case $verdict in
+        '#!ok')
+            # Data only: each line is split on its key and printed.
+            while IFS= read -r line; do
+                case $line in
+                    host=*) pHost=${line#host=} ;;
+                    image=*) pImage=${line#image=} ;;
+                    groups=*) pGroups=${line#groups=} ;;
+                    macs=*) pMacs=${line#macs=} ;;
+                    model=*) pModel=${line#model=} ;;
+                    firmware=*) pFirmware=${line#firmware=} ;;
+                    deploy=*) pDeploy=${line#deploy=} ;;
+                    deploynote=*) pDeployNote=${line#deploynote=} ;;
+                esac
+            done <<<"$serverBody"
+            echo
+            printf ' * Host:         %s\n' "$pHost"
+            printf ' * Image:        %s\n' "$pImage"
+            printf ' * Groups:       %s\n' "$pGroups"
+            printf ' * Current MACs: %s\n' "$pMacs"
+            printf ' * Model:        %s\n' "$pModel"
+            if [[ $pFirmware == present ]]; then
+                echo " * This computer's firmware identity replaces the stored one."
+            else
+                echo " * This computer has no usable firmware identity; the stored one is cleared."
+            fi
+            confirmed=1
+            ;;
+        '#!il')
+            echo " * Error: Invalid Login."
+            usleep 5000000
+            exit 0
+            ;;
+        '#!rl')
+            echo " * Error: Too many failed logins. Wait a few minutes and try again."
+            usleep 5000000
+            exit 0
+            ;;
+        *)
+            # '#!no <reason>', or an answer this FOS does not know.
+            printRefusal "$verdict"
+            echo -n " * Try another hostname? (y/N) "
+            read -r answer
+            if [[ $answer != [Yy]* ]]; then
+                echo " * Nothing was changed."
+                usleep 2000000
+                exit 0
+            fi
+            ;;
+    esac
+done
+echo -n " * Replace the hardware of $pHost with this computer? (y/N) "
+read -r answer
+if [[ $answer != [Yy]* ]]; then
+    echo " * Nothing was changed."
+    usleep 2000000
+    exit 0
+fi
+if [[ $pDeploy == 1 ]]; then
+    echo -n " * Deploy $pImage to this computer now? (y/N) "
+    read -r answer
+    [[ $answer == [Yy]* ]] && realdoimage=$(echo -n 1 | base64)
+else
+    echo " * No image will be deployed: ${pDeployNote:-not available}"
+fi
+expectmacs=$(printf '%s' "$pMacs" | base64 | tr -d '\n')
+if ! replaceHostCall "action=commit&username=$user64&password=$pass64&host=$host&$identityFields&expectmacs=$expectmacs&doimage=$realdoimage"; then
+    echo " * The server did not answer. The replace may not have happened."
+    usleep 5000000
+    exit 0
+fi
+verdict=${serverBody%%$'\n'*}
+if [[ $verdict != '#!ok' ]]; then
+    printRefusal "$verdict"
+    echo " * Nothing was changed."
+    usleep 5000000
+    exit 0
+fi
+if [[ $serverBody == *$'\n'* ]]; then
+    result=${serverBody#*$'\n'}
+    printf ' * %s\n' "${result%%$'\n'*}"
+fi
+. /bin/fog.inventory
+# After the host is replaced and inventoried, so a failed enrollment costs
+# neither. Does nothing unless sbenroll=true; see sbEnrollAtRegistration().
+sbEnrollAtRegistration
+# Deploy now without a reboot when the server says the next boot would be the
+# same as this one. Returns at once otherwise, and the host reboots as before.
+[[ $realdoimage == "$(echo -n 1 | base64)" ]] && continueIntoTask
+usleep 2000000

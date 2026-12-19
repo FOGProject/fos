@@ -298,6 +298,19 @@ putDataBack() {
             ;;
     esac
 }
+# fos#283: a table-only deploy skips putDataBack, so rebuild a recorded hybrid MBR here
+restoreHybridMBROnly() {
+    local hybriddisk=""
+    local hybridnumber=1
+    if [[ $imgType == mpa ]]; then
+        for hybriddisk in $disks; do
+            restoreHybridMBR "$hybriddisk" "$hybridnumber" "$imagePath"
+            let hybridnumber+=1
+        done
+    else
+        restoreHybridMBR "$hd" 1 "$imagePath"
+    fi
+}
 findHDDInfo
 # SMART health before anything is written. Always recorded; warns or stops only when the server sends diskcheck (#2354)
 if [[ $imgType == mpa ]]; then
@@ -308,7 +321,12 @@ fi
 # The disk chosen at the client must still be the disk in $hd before the first write (#2419)
 verifySelectedDisk
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
-[[ $imgPartitionType != mbr ]] && putDataBack || echo " * Skipping partition restore (MBR Only)"
+if [[ $imgPartitionType != mbr ]]; then
+    putDataBack
+else
+    echo " * Skipping partition restore (MBR Only)"
+    restoreHybridMBROnly
+fi
 # completeTasking sources the post-download scripts in this shell. They must not
 # see the token, the ct* variables or the mirror, and they read imagePath.
 contentCleanup

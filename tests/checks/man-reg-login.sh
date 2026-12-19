@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# Assertion harness for fogLogin() in bin/fog.man.reg.
+# Assertion harness for fogLogin() in usr/share/fog/lib/reg-funcs.sh.
 #
-#   tests/checks/man-reg-login.sh [path/to/fog.man.reg]
+#   tests/checks/man-reg-login.sh [path/to/reg-funcs.sh]
 #
 # The registration screen asks for a FOG GUI login before domain join and
 # before imaging. The server copies the domain join account onto a new host
@@ -15,14 +15,15 @@
 #   - three rejections return 1 and leave no credential for the POST;
 #   - the plaintext password does not outlive the function.
 #
-# fog.man.reg is a top-level script, not a library, so the function is cut
-# out of it by its own braces and evaluated alone. callServer is stubbed: it
-# records each body it is given and answers from a queue.
+# fogLogin() lives in lib/reg-funcs.sh (fog.man.reg and fog.replacehost both
+# source it). The function is cut out of the file by its own braces and
+# evaluated alone. callServer is stubbed: it records each body it is given and
+# answers from a queue.
 #
-# Pass an older fog.man.reg to watch this fail on unfixed code.
+# Pass an older copy of the function's file to watch this fail on unfixed code.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT="${1:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/bin/fog.man.reg}"
+SCRIPT="${1:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib/reg-funcs.sh}"
 [[ -f $SCRIPT ]] || { echo "ERROR: cannot find $SCRIPT" >&2; exit 2; }
 
 body=$(awk '/^fogLogin\(\) \{$/ {on=1} on {print} on && /^\}$/ {exit}' "$SCRIPT")

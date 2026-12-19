@@ -57,6 +57,8 @@ export SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 
 STATUSFILE="$SANDBOX/status.fog"
+REPORTFILE="$SANDBOX/fogreport.vars"
+RAWFILE="$SANDBOX/status.fog.raw"
 POSTLOG="$SANDBOX/posts"
 STUBBIN="$SANDBOX/bin"
 mkdir -p "$STUBBIN"
@@ -76,6 +78,31 @@ cat > "$STUBBIN/curl" <<'EOF'
     printf '%s\n' "$@"
     printf -- '--end--\n'
 } >> "$SANDBOX/posts"
+# The answer to a call that asks with -w, as curl writes it: the body unless
+# -o sends it elsewhere, then the -w text with %{http_code} and
+# %{url_effective} filled in. Case 11 sets the body, the status and the URL
+# the request ends on; with no files the server answers 404 on the URL asked,
+# as one older than the route does. With a "fail" file the server never
+# answers: curl writes status 000 on the URL asked and exits 28.
+fmt=""; tofile=0; prev=""
+for arg in "$@"; do
+    [[ $prev == -w ]] && fmt=$arg
+    [[ $arg == -o ]] && tofile=1
+    prev=$arg
+done
+if [[ -n $fmt ]]; then
+    code=$(cat "$SANDBOX/code" 2>/dev/null || printf 404)
+    url=$(cat "$SANDBOX/url" 2>/dev/null || printf '%s' "${@: -1}")
+    if [[ -e $SANDBOX/fail ]]; then
+        code=000
+        url=${@: -1}
+    elif ((!tofile)); then
+        cat "$SANDBOX/body" 2>/dev/null
+    fi
+    out=${fmt//'%{http_code}'/$code}
+    printf '%b' "${out//'%{url_effective}'/$url}"
+    [[ -e $SANDBOX/fail ]] && exit 28
+fi
 exit 0
 EOF
 chmod +x "$STUBBIN/curl"
@@ -111,6 +138,8 @@ VALID2='131.07MB/min@00:02:31@00:03:02@21.80 GiB@44.20 GiB@ 49.32@47458910208'
 # $1 minpostsecs  $2 keepalivesecs
 buildReporter() {
     sed -e "s#^statusfile=.*#statusfile=\"$STATUSFILE\"#" \
+        -e "s#^reportfile=.*#reportfile=\"$REPORTFILE\"#" \
+        -e "s#^rawfile=.*#rawfile=\"$RAWFILE\"#" \
         -e "s#^minpostsecs=.*#minpostsecs=$1#" \
         -e "s#^keepalivesecs=.*#keepalivesecs=$2#" \
         "$REPORTER" > "$SANDBOX/fog.statusreporter"
@@ -257,6 +286,141 @@ grep -q -- '--max-time' "$REPORTER" \
 grep -q -- '--data-urlencode "status=' "$REPORTER" \
     && note "9c. the status field is url-encoded" "" \
     || note "9c. the status field is url-encoded" "status is sent raw"
+
+# ----------------------------------------------------------------- case 10
+# The report token (fogproject#2549). progress.php records a capture's
+# partition size only with it. It comes from the token file as text, never
+# from the environment, and a file that is not exactly one valid line sends
+# no field: the progress still goes.
+TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
+# The value of the fogreporttoken argument of the first post, or nothing.
+postReportToken() {
+    awk '/^fogreporttoken=/ { sub(/^fogreporttoken=/, ""); print; exit }
+         /^--end--$/ { exit }' "$POSTLOG"
+}
+runWithTokenFile() {
+    buildReporter 0 999
+    printf '%s\n' "$VALID1" > "$STATUSFILE"
+    rm -f "$REPORTFILE"
+    [[ -n $1 ]] && printf '%s' "$1" > "$REPORTFILE"
+    fogreporttoken="$TOKEN" startReporter
+    sleep 2
+    stopReporter
+}
+runWithTokenFile "export fogreporttoken='$TOKEN'"$'\n'
+got=$(postReportToken)
+[[ $got == "$TOKEN" && $(postCount) -ge 1 ]] \
+    && note "10a. a valid token file sends fogreporttoken" "" \
+    || note "10a. a valid token file sends fogreporttoken" "got '$got'"
+for spec in "no file|" "a malformed token|export fogreporttoken='xyz'" \
+    "two lines|export fogreporttoken='$TOKEN'"$'\n'"export fogreporttoken='$TOKEN'"; do
+    what=${spec%%|*}
+    runWithTokenFile "${spec#*|}"
+    got=$(postReportToken)
+    [[ -z $got && $(postCount) -ge 1 ]] \
+        && note "10b. $what sends progress without fogreporttoken" "" \
+        || note "10b. $what sends progress without fogreporttoken" "token='$got' posts=$(postCount)"
+done
+
+# ----------------------------------------------------------------- case 11
+# POST /fos/v1/task/progress. With the partclone patch's number line and the
+# report token, the numbers go to the route as JSON. A server older than the
+# route answers 404, and the reporter posts the status line to progress.php
+# from then on. With no token, or a number line that is not exactly the set,
+# only the status line goes.
+RAW='bytes_done=13421772800 bytes_total=47458910208 rate_bps=1808833 elapsed_s=83 remaining_s=257 percent=28.28'
+WANT='{"mac":"00:11:22:33:44:55","fogreporttoken":"'"$TOKEN"'","bytes_done":13421772800,"bytes_total":47458910208,"rate_bps":1808833,"elapsed_s":83,"remaining_s":257,"percent":28.28,"partition_bytes":47458910208}'
+# Posts to a URL ending in $1.
+urlCount() {
+    local n
+    n=$(grep -c -- "$1\$" "$POSTLOG" 2>/dev/null)
+    echo "${n:-0}"
+}
+# runRaw <code> <raw line> [notoken] [body] [url]: the status, the number line,
+# any word to drop the report token, the body (default the route's ok), and
+# the URL the request ends on (default the one asked).
+OKBODY='{"status":"ok"}'
+runRaw() {
+    rm -f "$SANDBOX/fail"
+    buildReporter 0 999
+    printf '%s\n' "$VALID1" > "$STATUSFILE"
+    printf '%s\n' "$2" > "$RAWFILE"
+    printf '%s' "$1" > "$SANDBOX/code"
+    printf '%s' "${4-$OKBODY}" > "$SANDBOX/body"
+    if [[ -n $5 ]]; then printf '%s' "$5" > "$SANDBOX/url"; else rm -f "$SANDBOX/url"; fi
+    printf "export fogreporttoken='%s'\n" "$TOKEN" > "$REPORTFILE"
+    [[ -n $3 ]] && rm -f "$REPORTFILE"
+}
+runRaw 200 "$RAW"
+startReporter
+sleep 2
+stopReporter
+grep -qxF -- "$WANT" "$POSTLOG" \
+    && note "11a. the numbers go to the route as JSON" "" \
+    || note "11a. the numbers go to the route as JSON" "$(grep '^{' "$POSTLOG" | head -1)"
+[[ $(urlCount 'fos/v1/task/progress') -ge 1 && $(urlCount 'service/progress.php') -eq 0 ]] \
+    && note "11b. a stored post sends no status line" "" \
+    || note "11b. a stored post sends no status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+
+runRaw 404 "$RAW"
+startReporter
+sleep 2
+printf '%s\n' "$VALID2" > "$STATUSFILE"
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -eq 1 && $(urlCount 'service/progress.php') -ge 2 ]] \
+    && note "11c. after a 404 the route is not asked again" "" \
+    || note "11c. after a 404 the route is not asked again" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+
+for spec in "no report token|$RAW|notoken" \
+    "a missing field|${RAW/ elapsed_s=83/}|" \
+    "a value that is not digits|${RAW/rate_bps=1808833/rate_bps=1e9}|" \
+    "an unknown key|$RAW extra=1|"; do
+    IFS='|' read -r what raw notoken <<< "$spec"
+    runRaw 200 "$raw" "$notoken"
+    startReporter
+    sleep 2
+    stopReporter
+    [[ $(urlCount 'fos/v1/task/progress') -eq 0 && $(urlCount 'service/progress.php') -ge 1 ]] \
+        && note "11d. $what sends only the status line" "" \
+        || note "11d. $what sends only the status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+done
+
+# A server older than the route with the API off answers 308 to its login
+# page, and -L ends there with a 200. That is not a stored post: the route is
+# not asked again, and every tick posts the status line.
+runRaw 200 "$RAW" "" '<html>login</html>' 'https://fog/fog/management/index.php'
+startReporter
+sleep 2
+printf '%s\n' "$VALID2" > "$STATUSFILE"
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -eq 1 && $(urlCount 'service/progress.php') -ge 2 ]] \
+    && note "11e. a redirect to the login page is not a stored post" "" \
+    || note "11e. a redirect to the login page is not a stored post" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+
+# A 200 on the route with a body that does not say ok is not stored either.
+runRaw 200 "$RAW" "" '{"status":"other"}'
+startReporter
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -ge 1 && $(urlCount 'service/progress.php') -ge 1 ]] \
+    && note "11f. a 200 that does not say ok also sends the status line" "" \
+    || note "11f. a 200 that does not say ok also sends the status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+
+# No answer at all (a timeout) is not "no route": the route is asked again on
+# the next tick, and that tick also posts the status line.
+runRaw 200 "$RAW"
+touch "$SANDBOX/fail"
+startReporter
+sleep 2
+printf '%s\n' "$VALID2" > "$STATUSFILE"
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -ge 2 && $(urlCount 'service/progress.php') -ge 2 ]] \
+    && note "11g. no answer at all asks the route again" "" \
+    || note "11g. no answer at all asks the route again" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+rm -f "$SANDBOX/fail"
 
 echo
 echo "passed: $PASS, failed: $FAIL"

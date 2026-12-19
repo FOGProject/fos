@@ -47,6 +47,7 @@ trap 'rm -rf "$SANDBOX"' EXIT
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#/tmp/tmpoutput\.txt#$SANDBOX/tmpoutput.txt#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"

@@ -1350,6 +1350,23 @@ check "$RC" 0 'contentCleanup with a readonly ctToken in POSIX mode does not end
 has "$OUT" "past=yes" 'contentCleanup with a readonly ctToken in POSIX mode: the shell goes on'
 kl_run "$BASECMD victim=keep a;declare\${IFS}-rn\${IFS}ctToken=victim" '' 'contentCleanup >/dev/null 2>&1'
 has "$OUT" "victim=[keep]" 'contentCleanup with a readonly nameref ctToken: the variable it points at keeps its value'
+# A kernel-line "readonly n" must not stop the unset of the ct* and cu* names:
+# the unset lines are unrolled. contentClearValues() still loops over n, so
+# only the unset removes the values here.
+kl_run "$BASECMD a;readonly\${IFS}n=x" '' '
+    ctUrl=x ctPin=x ctToken=x ctManifest=x
+    cuUrl=x cuPin=x cuToken=x
+    contentCleanup >/dev/null 2>&1
+    for name in ctUrl ctPin ctToken ctManifest cuUrl cuPin cuToken; do
+        if ! declare -p "$name" >/dev/null 2>&1; then
+            echo "$name=unset"
+        fi
+    done
+'
+check "$RC" 0 'contentCleanup with a kernel-line readonly n: the shell goes on'
+for name in ctUrl ctPin ctToken ctManifest cuUrl cuPin cuToken; do
+    has "$OUT" "$name=unset" "contentCleanup with a kernel-line readonly n: $name is unset"
+done
 # A readonly name cannot be unset. Under set -e, or in POSIX mode (a readonly
 # POSIXLY_CORRECT), a failed unset would end the shell: the shell goes on, and
 # the readonly name stays set.
@@ -1558,7 +1575,7 @@ callSites() {
 SRC_MSG="every hostinfo.php call ends the task's content token (ContentToken::forTask()), so a new call kills the deploy's token"
 check "$(callSites "$OVERLAY" service/hostinfo.php)" 'usr/share/fog/lib/funcs.sh fetchHostInfo' "service/hostinfo.php is requested from one line, in fetchHostInfo(): $SRC_MSG"
 check "$(callSites "$OVERLAY" fetchHostInfo)" "$(printf '%s\n' 'bin/fog -' 'usr/share/fog/lib/funcs.sh contentRefetch' 'usr/share/fog/lib/funcs.sh continueIntoTask' 'usr/share/fog/lib/funcs.sh loadTaskInfo')" "fetchHostInfo is called from bin/fog, loadTaskInfo, continueIntoTask and contentRefetch only: $SRC_MSG"
-check "$(callSites "$OVERLAY" continueIntoTask)" "$(printf '%s\n' 'bin/fog.auto.reg -' 'bin/fog.man.reg -')" "continueIntoTask is called from bin/fog.man.reg and bin/fog.auto.reg only: $SRC_MSG"
+check "$(callSites "$OVERLAY" continueIntoTask)" "$(printf '%s\n' 'bin/fog.auto.reg -' 'bin/fog.man.reg -' 'bin/fog.replacehost -')" "continueIntoTask is called from bin/fog.man.reg, bin/fog.auto.reg and bin/fog.replacehost only: $SRC_MSG"
 # The boots, with the real loadTaskInfo(), continueIntoTask(), contentRefetch()
 # and the section 12 copy of fog.download. fetchHostInfo, fog.curl, fog.mount
 # and fog.checkmount are doubles. continueIntoTask runs fog.download from PATH.

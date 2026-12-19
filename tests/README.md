@@ -84,12 +84,57 @@ tests/checks/resize-engine.sh # the capture-time shrink (processSfdisk +
                               # so a partition is never smaller than the
                               # filesystem already shrunk into it, and a valid 4Kn
                               # shrink reaches the sfdisk write (ADR-0016)
+tests/checks/sfdisk-quoted-commas.sh
+                              # a GPT sfdisk -d line with a comma inside a
+                              # quoted value (ChromeOS attrs="GUID:49,56", a
+                              # name with a comma): resize and filldisk keep it
+                              # intact, the table is accepted by sfdisk
+                              # --no-act, and the corrupted-name case still
+                              # yields its attrs. A failed table write grows
+                              # the shrunk filesystem back before the error
+                              # (applySfdiskPartitions third argument)
+tests/checks/dots-line-closed-on-error.sh
+                              # a dots() line still open when handleError or
+                              # handleWarning prints its banner: the line is
+                              # closed with Failed (Warning for handleWarning)
+                              # and the banner starts on the next line; a line
+                              # a caller already closed with echo (a word or a
+                              # value, in any branch) gets no second Failed;
+                              # echo -n keeps it open
 tests/checks/move-partition.sh
                               # movePartition(), which closes the gap a capture-
                               # time shrink leaves on a GPT disk: each partition
                               # is looked up by its exact device name, so sda1
                               # never also matches sda14/sda15 (Debian/Ubuntu
                               # cloud images, fos#189)
+tests/checks/overlap-and-tiny-partitions.sh
+                              # two-way overlap test in procsfdisk.awk
+                              # check_overlap, 1-sector partitions kept by
+                              # filldisk, a refused move left in place, and
+                              # type 5/f/85 extended containers (fos#286)
+tests/checks/capture-fixparts-guard.sh
+                              # runFixparts() on a capture (type=up): the
+                              # source disk is never repaired, so a failed
+                              # sgdisk -v and a GPT-MBR disk raise an error
+                              # naming the disk, and fixparts never runs. A
+                              # deploy and a mode task still run fixparts
+                              # (fos#283)
+tests/checks/hybrid-mbr.sh
+                              # a GPT disk with a hybrid MBR (fos#283): a
+                              # capture records each hybrid entry in
+                              # d<N>.hybrid by matching it to a GPT partition,
+                              # warns about an entry that matches none, keeps
+                              # a protective table in d<N>.mbr, never writes
+                              # the source on mps/mpa, and on a resizable
+                              # capture puts the source's own table bytes
+                              # back. A deploy rebuilds it with sgdisk
+                              # --hybrid (EE first or last), restores each
+                              # entry's boot flag and type byte at its new
+                              # slot, and refuses a malformed d<N>.hybrid, a
+                              # failing sgdisk and a disk that does not read
+                              # hybrid. Disk doubles read and write an LBA0
+                              # image, and the gdisk double reads the MBR
+                              # state from those bytes
 tests/checks/ntfs-shrink-retry.sh
                               # the NTFS branch of shrinkPartition() when the
                               # ntfsresize dry run fails with ENOSPC (ntfs-3g
@@ -99,6 +144,19 @@ tests/checks/ntfs-shrink-retry.sh
                               # other failure still aborts on the first try,
                               # and a volume nothing below its present size
                               # fits is recorded as fixed size instead
+tests/checks/chromeos-fixed-raw.sh
+                              # a partition with the ChromeOS kernel or rootfs
+                              # GPT type GUID (any case) is listed as fixed
+                              # size, shrinkPartition() skips it without e2fsck
+                              # or resize2fs, and savePartition() captures it
+                              # with partclone.imager so the dm-verity hash
+                              # tree is kept; a Linux ext4 is unaffected (fos#288)
+tests/checks/e2fsck-exit-codes.sh
+                              # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
+                              # one -fp call, 4 or more gets one -fy pass, and
+                              # only two passes at 4 or more fail; the
+                              # shrinkPartition() ext pre-check no longer aborts
+                              # on exit 1 (errors corrected, e.g. quota usage)
 tests/checks/mbr-extended.sh  # MBR tables carrying an extended partition with
                               # logicals inside it (issue #150): the emitted
                               # table is ordered by partition number so sfdisk
@@ -473,6 +531,17 @@ tests/checks/boot-token-reporting.sh
                               # with capone=1; with no token every post is
                               # unchanged and capone still skips check-in and
                               # completion; handleError never prints the token
+tests/checks/replace-host.sh
+                              # bin/fog.replacehost (fogproject#3049): preview
+                              # before commit, expectmacs echoes the preview's
+                              # macs=, a No sends nothing, a refusal runs no
+                              # inventory, a hostile reply is printed and never
+                              # run, retry only on return 1 or 2
+tests/checks/man-reg-login.sh
+                              # fogLogin() in lib/reg-funcs.sh: the password
+                              # reaches the server byte for byte, one accepted
+                              # login is asked once, three rejections leave no
+                              # credential
 tests/checks/register-continue.sh
                               # continueIntoTask: after registering with deploy
                               # now, FOS deploys in the same boot when the server

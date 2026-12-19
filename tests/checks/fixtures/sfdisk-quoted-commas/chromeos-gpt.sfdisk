@@ -1,0 +1,20 @@
+label: gpt
+label-id: 1304E251-0860-4845-A910-BD41E553C7C0
+device: /dev/vda
+unit: sectors
+first-lba: 34
+last-lba: 500118158
+sector-size: 512
+
+/dev/vda1 : start=    17862656, size=   482255488, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=BD68BA0F-05D6-44AE-B210-66276805E3AD, name="STATE"
+/dev/vda2 : start=          69, size=      131072, type=FE3A2A5D-4F32-41A7-B725-ACCC3285A309, uuid=0D6888A3-64A2-441C-9A74-45F58E48451D, name="KERN-A", attrs="GUID:49,56"
+/dev/vda3 : start=     9211904, size=     8388608, type=3CB8E202-3B7E-47DD-8A3C-7FF2A13CFCEC, uuid=5F982FBD-53DB-4B84-975D-53DF4497E1DD, name="ROOT-A"
+/dev/vda4 : start=      131141, size=      131072, type=FE3A2A5D-4F32-41A7-B725-ACCC3285A309, uuid=9E41EBB2-F704-4D49-B7DE-9BCBA0AEAB91, name="KERN-B", attrs="GUID:48"
+/dev/vda5 : start=      823296, size=     8388608, type=3CB8E202-3B7E-47DD-8A3C-7FF2A13CFCEC, uuid=329D174A-D922-4E8C-8A7C-2936C169221C, name="ROOT-B"
+/dev/vda6 : start=          65, size=           1, type=FE3A2A5D-4F32-41A7-B725-ACCC3285A309, uuid=2937D8F5-289D-4DB0-965A-A1AD7787991D, name="KERN-C"
+/dev/vda7 : start=          66, size=           1, type=3CB8E202-3B7E-47DD-8A3C-7FF2A13CFCEC, uuid=D8525541-2C88-4586-A534-A975464AF9BD, name="ROOT-C"
+/dev/vda8 : start=      266240, size=       32768, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=2CE42831-1D9A-4B65-B9DB-87C87A7E3104, name="OEM"
+/dev/vda9 : start=          67, size=           1, type=2E0A753D-9E48-43B0-8337-B15192CB1B5E, uuid=A6D2AE60-B872-459E-A040-757AD6CC5BDE, name="reserved"
+/dev/vda10 : start=          68, size=           1, type=2E0A753D-9E48-43B0-8337-B15192CB1B5E, uuid=86ED633B-2946-4E78-A5BC-683FE384BFA8, name="reserved"
+/dev/vda11 : start=          64, size=           1, type=CAB6E88E-ABF3-4102-A07A-D4BB9BE3C1D3, uuid=743800B0-A37E-416B-9BEA-06DE774857BF, name="RWFW"
+/dev/vda12 : start=      299008, size=      524288, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=221D7D88-EAED-48B7-9F78-0FB5414C61FC, name="EFI-SYSTEM", attrs="LegacyBIOSBootable"
