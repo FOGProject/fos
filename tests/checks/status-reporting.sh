@@ -58,6 +58,7 @@ trap 'rm -rf "$SANDBOX"' EXIT
 
 STATUSFILE="$SANDBOX/status.fog"
 REPORTFILE="$SANDBOX/fogreport.vars"
+RAWFILE="$SANDBOX/status.fog.raw"
 POSTLOG="$SANDBOX/posts"
 STUBBIN="$SANDBOX/bin"
 mkdir -p "$STUBBIN"
@@ -77,6 +78,11 @@ cat > "$STUBBIN/curl" <<'EOF'
     printf '%s\n' "$@"
     printf -- '--end--\n'
 } >> "$SANDBOX/posts"
+# The status the server answers, for a call that asks with -w. Case 11 sets
+# it; with no file the server answers 404, as one older than the route does.
+for arg in "$@"; do
+    [[ $arg == '%{http_code}' ]] && { cat "$SANDBOX/code" 2>/dev/null || printf 404; }
+done
 exit 0
 EOF
 chmod +x "$STUBBIN/curl"
@@ -113,6 +119,7 @@ VALID2='131.07MB/min@00:02:31@00:03:02@21.80 GiB@44.20 GiB@ 49.32@47458910208'
 buildReporter() {
     sed -e "s#^statusfile=.*#statusfile=\"$STATUSFILE\"#" \
         -e "s#^reportfile=.*#reportfile=\"$REPORTFILE\"#" \
+        -e "s#^rawfile=.*#rawfile=\"$RAWFILE\"#" \
         -e "s#^minpostsecs=.*#minpostsecs=$1#" \
         -e "s#^keepalivesecs=.*#keepalivesecs=$2#" \
         "$REPORTER" > "$SANDBOX/fog.statusreporter"
@@ -293,6 +300,63 @@ for spec in "no file|" "a malformed token|export fogreporttoken='xyz'" \
     [[ -z $got && $(postCount) -ge 1 ]] \
         && note "10b. $what sends progress without fogreporttoken" "" \
         || note "10b. $what sends progress without fogreporttoken" "token='$got' posts=$(postCount)"
+done
+
+# ----------------------------------------------------------------- case 11
+# POST /fos/v1/task/progress. With the partclone patch's number line and the
+# report token, the numbers go to the route as JSON. A server older than the
+# route answers 404, and the reporter posts the status line to progress.php
+# from then on. With no token, or a number line that is not exactly the set,
+# only the status line goes.
+RAW='bytes_done=13421772800 bytes_total=47458910208 rate_bps=1808833 elapsed_s=83 remaining_s=257 percent=28.28'
+WANT='{"mac":"00:11:22:33:44:55","fogreporttoken":"'"$TOKEN"'","bytes_done":13421772800,"bytes_total":47458910208,"rate_bps":1808833,"elapsed_s":83,"remaining_s":257,"percent":28.28,"partition_bytes":47458910208}'
+# Posts to a URL ending in $1.
+urlCount() {
+    local n
+    n=$(grep -c -- "$1\$" "$POSTLOG" 2>/dev/null)
+    echo "${n:-0}"
+}
+runRaw() {
+    buildReporter 0 999
+    printf '%s\n' "$VALID1" > "$STATUSFILE"
+    printf '%s\n' "$2" > "$RAWFILE"
+    printf '%s' "$1" > "$SANDBOX/code"
+    printf "export fogreporttoken='%s'\n" "$TOKEN" > "$REPORTFILE"
+    [[ -n $3 ]] && rm -f "$REPORTFILE"
+}
+runRaw 200 "$RAW"
+startReporter
+sleep 2
+stopReporter
+grep -qxF -- "$WANT" "$POSTLOG" \
+    && note "11a. the numbers go to the route as JSON" "" \
+    || note "11a. the numbers go to the route as JSON" "$(grep '^{' "$POSTLOG" | head -1)"
+[[ $(urlCount 'fos/v1/task/progress') -ge 1 && $(urlCount 'service/progress.php') -eq 0 ]] \
+    && note "11b. a stored post sends no status line" "" \
+    || note "11b. a stored post sends no status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+
+runRaw 404 "$RAW"
+startReporter
+sleep 2
+printf '%s\n' "$VALID2" > "$STATUSFILE"
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -eq 1 && $(urlCount 'service/progress.php') -ge 2 ]] \
+    && note "11c. after a 404 the route is not asked again" "" \
+    || note "11c. after a 404 the route is not asked again" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+
+for spec in "no report token|$RAW|notoken" \
+    "a missing field|${RAW/ elapsed_s=83/}|" \
+    "a value that is not digits|${RAW/rate_bps=1808833/rate_bps=1e9}|" \
+    "an unknown key|$RAW extra=1|"; do
+    IFS='|' read -r what raw notoken <<< "$spec"
+    runRaw 200 "$raw" "$notoken"
+    startReporter
+    sleep 2
+    stopReporter
+    [[ $(urlCount 'fos/v1/task/progress') -eq 0 && $(urlCount 'service/progress.php') -ge 1 ]] \
+        && note "11d. $what sends only the status line" "" \
+        || note "11d. $what sends only the status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
 done
 
 echo
