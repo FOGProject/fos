@@ -78,11 +78,31 @@ cat > "$STUBBIN/curl" <<'EOF'
     printf '%s\n' "$@"
     printf -- '--end--\n'
 } >> "$SANDBOX/posts"
-# The status the server answers, for a call that asks with -w. Case 11 sets
-# it; with no file the server answers 404, as one older than the route does.
+# The answer to a call that asks with -w, as curl writes it: the body unless
+# -o sends it elsewhere, then the -w text with %{http_code} and
+# %{url_effective} filled in. Case 11 sets the body, the status and the URL
+# the request ends on; with no files the server answers 404 on the URL asked,
+# as one older than the route does. With a "fail" file the server never
+# answers: curl writes status 000 on the URL asked and exits 28.
+fmt=""; tofile=0; prev=""
 for arg in "$@"; do
-    [[ $arg == '%{http_code}' ]] && { cat "$SANDBOX/code" 2>/dev/null || printf 404; }
+    [[ $prev == -w ]] && fmt=$arg
+    [[ $arg == -o ]] && tofile=1
+    prev=$arg
 done
+if [[ -n $fmt ]]; then
+    code=$(cat "$SANDBOX/code" 2>/dev/null || printf 404)
+    url=$(cat "$SANDBOX/url" 2>/dev/null || printf '%s' "${@: -1}")
+    if [[ -e $SANDBOX/fail ]]; then
+        code=000
+        url=${@: -1}
+    elif ((!tofile)); then
+        cat "$SANDBOX/body" 2>/dev/null
+    fi
+    out=${fmt//'%{http_code}'/$code}
+    printf '%b' "${out//'%{url_effective}'/$url}"
+    [[ -e $SANDBOX/fail ]] && exit 28
+fi
 exit 0
 EOF
 chmod +x "$STUBBIN/curl"
@@ -316,11 +336,18 @@ urlCount() {
     n=$(grep -c -- "$1\$" "$POSTLOG" 2>/dev/null)
     echo "${n:-0}"
 }
+# runRaw <code> <raw line> [notoken] [body] [url]: the status, the number line,
+# any word to drop the report token, the body (default the route's ok), and
+# the URL the request ends on (default the one asked).
+OKBODY='{"status":"ok"}'
 runRaw() {
+    rm -f "$SANDBOX/fail"
     buildReporter 0 999
     printf '%s\n' "$VALID1" > "$STATUSFILE"
     printf '%s\n' "$2" > "$RAWFILE"
     printf '%s' "$1" > "$SANDBOX/code"
+    printf '%s' "${4-$OKBODY}" > "$SANDBOX/body"
+    if [[ -n $5 ]]; then printf '%s' "$5" > "$SANDBOX/url"; else rm -f "$SANDBOX/url"; fi
     printf "export fogreporttoken='%s'\n" "$TOKEN" > "$REPORTFILE"
     [[ -n $3 ]] && rm -f "$REPORTFILE"
 }
@@ -358,6 +385,42 @@ for spec in "no report token|$RAW|notoken" \
         && note "11d. $what sends only the status line" "" \
         || note "11d. $what sends only the status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
 done
+
+# A server older than the route with the API off answers 308 to its login
+# page, and -L ends there with a 200. That is not a stored post: the route is
+# not asked again, and every tick posts the status line.
+runRaw 200 "$RAW" "" '<html>login</html>' 'https://fog/fog/management/index.php'
+startReporter
+sleep 2
+printf '%s\n' "$VALID2" > "$STATUSFILE"
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -eq 1 && $(urlCount 'service/progress.php') -ge 2 ]] \
+    && note "11e. a redirect to the login page is not a stored post" "" \
+    || note "11e. a redirect to the login page is not a stored post" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+
+# A 200 on the route with a body that does not say ok is not stored either.
+runRaw 200 "$RAW" "" '{"status":"other"}'
+startReporter
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -ge 1 && $(urlCount 'service/progress.php') -ge 1 ]] \
+    && note "11f. a 200 that does not say ok also sends the status line" "" \
+    || note "11f. a 200 that does not say ok also sends the status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+
+# No answer at all (a timeout) is not "no route": the route is asked again on
+# the next tick, and that tick also posts the status line.
+runRaw 200 "$RAW"
+touch "$SANDBOX/fail"
+startReporter
+sleep 2
+printf '%s\n' "$VALID2" > "$STATUSFILE"
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -ge 2 && $(urlCount 'service/progress.php') -ge 2 ]] \
+    && note "11g. no answer at all asks the route again" "" \
+    || note "11g. no answer at all asks the route again" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
+rm -f "$SANDBOX/fail"
 
 echo
 echo "passed: $PASS, failed: $FAIL"
