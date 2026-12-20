@@ -4318,6 +4318,28 @@ moveReportToken() {
     rm -f /tmp/hinfo.txt /tmp/hinfo.txt.new /tmp/fogreport.vars /tmp/fogcontentup.vars
     return 1
 }
+# Prints "&sbstate=<word>" for a check-in or inventory post, or nothing
+# (fogproject#3176). The word is sbState()'s, so the host's reported Secure
+# Boot state updates on every FOS run, not only on the enrollment task. Every
+# check-in and the inventory post carry it: fog.checkin, fog.inventory,
+# fwCheckIn() (fwupdate, fwdbx), and the five tasks that check in to
+# Pre_Stage1.php themselves (diskdiag, firmware, netdiscovery, perftest,
+# surfacetest). tests/checks/sbstate-reporting.sh sweeps for a post without it.
+#
+# secureboot-funcs.sh is loaded here, on first use, and not at the top of this
+# file: every test harness that loads funcs.sh copies that source list into
+# its sandbox. Call it in $( ), as every caller does, so the load stays in the
+# subshell. If the file cannot be loaded, it prints nothing, and the server
+# treats a post without the field as "not reported". The word goes plain, not
+# base64: the server reads it raw. sbState() reads two flags from efivarfs,
+# which /etc/fstab already mounts, so it adds no firmware call.
+sbStateField() {
+    declare -F sbState >/dev/null 2>&1 \
+        || . /usr/share/fog/lib/secureboot-funcs.sh 2>/dev/null \
+        || return 0
+    declare -F sbState >/dev/null 2>&1 || return 0
+    echo "&sbstate=$(sbState)"
+}
 # Prints "&fogreporttoken=<token>" for a report post, or nothing
 # (fogproject#2549). The six report endpoints write only when the post carries
 # the token hostinfo.php minted for the task. It reads /tmp/fogreport.vars as

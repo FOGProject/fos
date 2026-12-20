@@ -49,7 +49,7 @@ fwCheckIn() {
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $res != "##@GO" ]]; do
-        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac"
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)"
         res="$serverBody"
         if [[ $res == "##@WAIT "* ]]; then
             fwHold "$res" waittime
