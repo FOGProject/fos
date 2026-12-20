@@ -83,6 +83,10 @@ sbState() {
     esac
     setup=$(sbEfiFlag SetupMode)
     sb=$(sbEfiFlag SecureBoot)
+    if [[ ${1-} == strict && ( $setup != [01] || $sb != [01] ) ]]; then
+        echo "noefivars"
+        return 0
+    fi
     [[ $setup == 1 ]] && { echo "setup"; return 0; }
     [[ $sb == 1 ]] && { echo "enforcing"; return 0; }
     echo "disabled"
@@ -508,22 +512,49 @@ sbPkReadback() {
 #   platform may have left Setup Mode, so the caller must not say it did not.
 # The caller reports; this does not print, so it stays testable.
 sbEnrollDb() {
-    local var guid authfile
+    local var guid authfile actual
+    local -a hashes=("$@")
+    sbEnrollDbFailure=""
+    sbEnrollDbWriteStarted=0
     # Fetch all three BEFORE writing any. A download that fails halfway would
     # otherwise leave the platform mid-enrollment for no better reason than a
     # web server hiccup, and the fetch is free to retry while a partial write
     # is not.
     for var in db KEK PK; do
         authfile="/tmp/${var}.auth"
-        sbFetchAuthVar "$var" "$authfile" || return 1
+        if ! sbFetchAuthVar "$var" "$authfile"; then
+            sbEnrollDbFailure="Missing or invalid $var.auth"
+            return 1
+        fi
+        if [[ $# -ne 0 ]]; then
+            actual=$(sha256sum "$authfile") || actual=""
+            if [[ ${actual%% *} != "${hashes[0]}" ]]; then
+                sbEnrollDbFailure="$var.auth does not match the registration response"
+                return 1
+            fi
+            hashes=("${hashes[@]:1}")
+        fi
     done
+    if [[ $# -ne 0 && $(sbState strict) != setup ]]; then
+        sbEnrollDbFailure="Firmware no longer reports Setup Mode"
+        return 1
+    fi
+    sbEnrollDbWriteStarted=1
     for var in db KEK; do
         [[ $var == db ]] && guid="$sbEfiSecurityGuid" || guid="$sbEfiGlobalGuid"
-        sbWriteEfiAuthVar "$var" "$guid" "/tmp/${var}.auth" || return 1
+        if ! sbWriteEfiAuthVar "$var" "$guid" "/tmp/${var}.auth"; then
+            sbEnrollDbFailure="Firmware refused the $var write"
+            return 1
+        fi
     done
     # The dd status is deliberately not acted on; see the header.
     sbWriteEfiAuthVar PK "$sbEfiGlobalGuid" "/tmp/PK.auth"
     sbPkReadback "/tmp/PK.auth"
+    case $? in
+        0) return 0 ;;
+        1) sbEnrollDbFailure="Platform Key is absent or unreadable after the write"; return 1 ;;
+        *) sbEnrollDbFailure="Platform Key does not match the published PK"; return 2 ;;
+    esac
 }
 # Add Microsoft's 2023 CAs to db on a machine that is NOT in Setup Mode.
 #
@@ -604,7 +635,8 @@ sbMsDbUpdate() {
 sbEnroll() {
     local fail="$1"
     local cert="/tmp/MOK.der"
-    local state added ca password msrc msWrote
+    local state added ca password msrc msWrote hash
+    local registrationMode="${2-}" checkRegistrationFiles=0
     [[ -z $fail ]] && handleError "No failure handler passed (${FUNCNAME[0]})\n   Args Passed: $*"
     sbOutcome=""
     sbFingerprint=""
@@ -614,9 +646,26 @@ sbEnroll() {
     sbEnrollWrote=0
 
     dots "Checking firmware state"
-    state=$(sbState)
+    if [[ $registrationMode == setup ]]; then
+        state=$(sbState strict)
+    else
+        state=$(sbState)
+    fi
     echo "$state"
     debugPause
+
+    if [[ $registrationMode == setup && $state != setup ]]; then
+        echo " * Skipped: firmware does not report Setup Mode."
+        return 0
+    fi
+
+    if [[ $state == setup && -n $registrationMode ]]; then
+        if [[ $registrationMode == setup-unavailable || ( $registrationMode == registration && $(sbState strict) != setup ) ]]; then
+            "$fail" "Registration could not verify the enrollment files or Setup Mode."
+            return 1
+        fi
+        checkRegistrationFiles=1
+    fi
 
     case $state in
         nonefi)
@@ -703,14 +752,15 @@ sbEnroll() {
     echo "Done"
     debugPause
 
-    # Shown and reported for the record, not as a security gate: FOS is already
-    # running a kernel this same server signed and served, so a server that
-    # could hand us the wrong certificate could equally have handed us the
-    # wrong kernel. The value of it is that it matches what the Secure Boot page
-    # displays and what sbReport stores against the host, so an enrollment can
-    # be audited after the fact -- "enrolled in March" says nothing about
-    # whether this machine trusts what the server is serving today, and a
-    # fingerprint does.
+    # Only the Route C path using a registration manifest checks this digest.
+    # User Mode under the legacy argument keeps its existing behavior.
+    if [[ $checkRegistrationFiles -eq 1 ]]; then
+        hash=$(sha256sum "$cert") || hash=""
+        if [[ ${hash%% *} != "$3" ]]; then
+            "$fail" "MOK.der does not match the registration response."
+            return 1
+        fi
+    fi
     sbFingerprint=$(sbCertFingerprint "$cert")
     echo " * Certificate SHA-256:"
     echo "     $sbFingerprint"
@@ -744,35 +794,51 @@ sbEnroll() {
         echo "   needed."
         echo
         dots "Enrolling Secure Boot keys"
-        # Set before the write, not after it: a write that failed part way (rc 2
-        # below) may still have changed firmware state. A wrong 1 costs one
-        # reboot; a wrong 0 deploys on firmware that changed this boot.
-        sbEnrollWrote=1
-        sbEnrollDb
-        case $? in
-            0) ;;
-            1)
-                echo "Failed"
-                debugPause
-                # Deliberately spells out the state the machine is left in.
-                # rc 1 means PK reads back absent, so the platform is still in
-                # Setup Mode and still boots exactly what it booted before --
-                # that is worth saying, because "Secure Boot enrollment failed"
-                # otherwise reads like the machine may now be unbootable, and
-                # someone will make an unnecessary trip to the firmware screen.
-                "$fail" "Automatic Secure Boot enrollment failed. ($0)\n   This machine is still in Setup Mode and still boots as it did before;\n   nothing has been made unbootable.\n   Check that ${web}service/secureboot/ serves PK.auth, KEK.auth and db.auth --\n   the FOG server needs efitools installed to produce them."
-                return 1
-                ;;
-            *)
-                echo "Failed"
-                debugPause
-                # rc 2: a PK is present, and it is not this server's. The
-                # platform may have left Setup Mode, so the message must not
-                # say otherwise.
-                "$fail" "Automatic Secure Boot enrollment could not be confirmed. ($0)\n   After the write, the platform key is not the one this FOG server publishes.\n   This machine may no longer be in Setup Mode.\n   Check the Secure Boot key pages in the firmware setup before you turn\n   Secure Boot enforcement on."
-                return 1
-                ;;
-        esac
+        local dbResult
+        if [[ $checkRegistrationFiles -eq 1 ]]; then
+            sbEnrollDb "$4" "$5" "$6"
+            dbResult=$?
+        else
+            sbEnrollDb
+            dbResult=$?
+        fi
+        # A failed write may have changed firmware. Fetch or validation
+        # failures before the first write can keep the normal boot flow.
+        sbEnrollWrote=$sbEnrollDbWriteStarted
+        if [[ $checkRegistrationFiles -eq 0 ]]; then
+            sbEnrollWrote=1
+        fi
+        if [[ $checkRegistrationFiles -eq 0 ]]; then
+            case $dbResult in
+                0) ;;
+                1)
+                    echo "Failed"
+                    debugPause
+                    # Deliberately spells out the state the machine is left in.
+                    # rc 1 means PK reads back absent, so the platform is still in
+                    # Setup Mode and still boots exactly what it booted before --
+                    # that is worth saying, because "Secure Boot enrollment failed"
+                    # otherwise reads like the machine may now be unbootable, and
+                    # someone will make an unnecessary trip to the firmware screen.
+                    "$fail" "Automatic Secure Boot enrollment failed. ($0)\n   This machine is still in Setup Mode and still boots as it did before;\n   nothing has been made unbootable.\n   Check that ${web}service/secureboot/ serves PK.auth, KEK.auth and db.auth --\n   the FOG server needs efitools installed to produce them."
+                    return 1
+                    ;;
+                *)
+                    echo "Failed"
+                    debugPause
+                    # rc 2: a PK is present, and it is not this server's. The
+                    # platform may have left Setup Mode, so the message must not
+                    # say otherwise.
+                    "$fail" "Automatic Secure Boot enrollment could not be confirmed. ($0)\n   After the write, the platform key is not the one this FOG server publishes.\n   This machine may no longer be in Setup Mode.\n   Check the Secure Boot key pages in the firmware setup before you turn\n   Secure Boot enforcement on."
+                    return 1
+                    ;;
+            esac
+        elif [[ $dbResult -ne 0 ]]; then
+            echo "Failed"
+            debugPause
+            "$fail" "Automatic Secure Boot enrollment failed: $sbEnrollDbFailure. Check the firmware state and the server's Secure Boot files."
+            return 1
+        fi
         echo "Done"
         debugPause
         # Some firmware stores the PK but reports SetupMode=1 until the next
@@ -791,8 +857,13 @@ sbEnroll() {
         echo "   certificates were enrolled alongside it, so Windows and FOG's own"
         echo "   signed PXE chain both still boot."
         echo
-        echo " The machine has left Setup Mode. Secure Boot enforcement takes effect on"
-        echo " the next boot; turn it on in the firmware if it is not already."
+        if [[ $checkRegistrationFiles -eq 0 ]]; then
+            echo " The machine has left Setup Mode. Secure Boot enforcement takes effect on"
+            echo " the next boot; turn it on in the firmware if it is not already."
+        else
+            echo " Reboot and verify User Mode, Secure Boot enforcement and a trusted boot."
+            echo " Enable Secure Boot in the firmware if the platform requires it."
+        fi
         echo "=============================================================================="
         echo
         sbOutcome="db"
@@ -857,38 +928,101 @@ sbEnroll() {
     sbOutcome="mok"
     return 0
 }
-# Enroll at the end of registration, when the administrator asked for it.
-#
-# Opt-in through sbenroll=true on the kernel command line -- set it fleet-wide
-# in FOG's global kernel arguments. Exactly "true", like mdraid=true, so that
-# sbenroll=0 does not switch it on. Without it registration behaves exactly as before. It is
-# opt-in because, on a machine that is not in Setup Mode, it stages a MOK
-# request -- and an unattended Quick Registration would otherwise send every
-# new machine to a MOK Manager screen nobody is there to answer.
-#
-# Runs while Secure Boot is still off, which is what lets one boot do both:
-# FOS could not have booted to register this machine otherwise, unless it
-# already trusts the certificate, which sbEnroll then reports and leaves alone.
-#
-# Nothing is reported to the server. secureboot.report.php only accepts a
-# report while an Enroll Secure Boot task is in flight for the host, and there
-# is none here, so a report would only print a "could not be recorded" note.
-#
-# BIOS and 32-bit UEFI machines are skipped with one line rather than warned
-# about: with sbenroll set fleet-wide, every such machine that registers would
-# otherwise sit through a one-minute warning for something it was never going
-# to be able to do.
-sbEnrollAtRegistration() {
-    [[ $sbenroll == true ]] || return 0
-    echo
-    echo " * Secure Boot enrollment requested (sbenroll=true)"
-    if [[ $(sbState) == nonefi ]]; then
-        echo "   Skipped: this machine booted in BIOS/CSM mode."
+# Only clients ready to use Route C open a server-side completion window.
+sbRegistrationRequest() {
+    if [[ $(sbState strict) == setup && $(sbPlatformBits) != 32 ]]; then
+        echo '&regsb=1&regsbnonce=1'
+    else
+        echo '&regsb=0&regsbnonce=1'
+    fi
+}
+
+# Save the versioned success line before fog.inventory replaces serverBody.
+sbRegistrationReply() {
+    sbRegistrationID=""
+    sbRegistrationMode=""
+    sbRegistrationNonce=""
+    sbRegistrationMessage=""
+    sbRegistrationHashes=()
+    local line ack="" count=0 refused=0
+    local pattern='^#!register-ok-v1 ([1-9][0-9]*)( (setup-unavailable|setup ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})))?$'
+    # Never print a protocol line, even if malformed or supplied with an error.
+    while IFS= read -r line; do
+        case $line in
+            '#!register-refused-v1') refused=1 ;;
+            '#!register-ok-v1'*) (( ++count )); ack="$line" ;;
+            *) sbRegistrationMessage+="${sbRegistrationMessage:+$'\n'}$line" ;;
+        esac
+    done <<< "$serverBody"
+
+    if [[ $serverStatus != 200 ]]; then
+        [[ $count -eq 0 && $refused -eq 0 ]] || sbRegistrationMode=refused
         return 0
+    fi
+    if [[ $refused -eq 1 ]]; then
+        sbRegistrationMode=refused
+    elif [[ $count -eq 1 && $ack =~ $pattern ]]; then
+        sbRegistrationID="${BASH_REMATCH[1]}"
+        if [[ -n ${BASH_REMATCH[8]} ]]; then
+            sbRegistrationMode=setup
+            sbRegistrationHashes=("${BASH_REMATCH[@]:4:4}")
+            sbRegistrationNonce="${BASH_REMATCH[8]}"
+        elif [[ ${BASH_REMATCH[3]} == setup-unavailable ]]; then
+            sbRegistrationMode=setup-unavailable
+        fi
+    elif [[ $count -gt 0 ]]; then
+        sbRegistrationMode=setup-unavailable
+    fi
+}
+
+# Run enrollment at most once. The explicit kernel argument still permits
+# User Mode enrollment. In Setup Mode a web opt-in always uses its manifest.
+sbRunRegistrationEnrollment() {
+    [[ $sbRegistrationMode != refused ]] || return 0
+    if [[ $sbenroll == true ]]; then
+        echo " * Secure Boot enrollment requested (sbenroll=true)"
+        if [[ $(sbState) == nonefi ]]; then
+            echo "   Skipped: this machine booted in BIOS/CSM mode."
+            return 0
+        fi
+    else
+        [[ $sbRegistrationMode == setup && $(sbState strict) == setup ]] || return 0
     fi
     if [[ $(sbPlatformBits) == 32 ]]; then
-        echo "   Skipped: 32-bit UEFI firmware cannot boot FOG under Secure Boot."
+        echo " * Skipped: 32-bit UEFI firmware cannot boot FOG under Secure Boot."
         return 0
     fi
-    sbEnroll handleWarning
+    local enrollmentMode="$sbRegistrationMode"
+    if [[ $sbenroll == true && $enrollmentMode == setup ]]; then
+        enrollmentMode=registration
+    fi
+    sbEnroll handleWarning "$enrollmentMode" "${sbRegistrationHashes[@]}"
+}
+
+sbEnrollAtRegistration() {
+    local registrationIdentity="${1-}"
+    local outcome=none report rc
+    sbOutcome=""
+    sbRunRegistrationEnrollment
+    rc=$?
+    if [[ $sbOutcome == db ]]; then
+        echo " * Secure Boot keys enrolled"
+        outcome=db
+    fi
+    if [[ -z $registrationIdentity || $sbRegistrationMode != setup ]]; then
+        return "$rc"
+    fi
+
+    report="${registrationIdentity}&regcomplete=sb-v1&registeredid=$sbRegistrationID&result=$outcome&nonce=$sbRegistrationNonce"
+    [[ $outcome == db ]] && report+="&cert=$sbFingerprint"
+    # Retry only the POST after a failed request. The server may already have
+    # committed; completing twice is harmless and never repeats firmware I/O.
+    if { callServer "${web}service/auto.register.php" "$report" 5 stdin ||
+        callServer "${web}service/auto.register.php" "$report" 5 stdin; } && [[ $serverBody == '##ok' ]]; then
+        [[ $outcome != db ]] || echo " * Secure Boot enrollment recorded by FOG."
+    elif [[ $outcome == db ]]; then
+        echo " * Secure Boot keys were installed locally, but FOG did not confirm the report: ${serverReason:-unrecognized reply}."
+    fi
+    sbRegistrationNonce=""
+    return "$rc"
 }

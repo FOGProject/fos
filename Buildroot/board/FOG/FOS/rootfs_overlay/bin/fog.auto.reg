@@ -86,8 +86,10 @@ if [[ -f /sys/firmware/acpi/tables/MSDM ]]; then
 fi
 # regprofile comes from the kernel command line (funcs.sh exports name=value
 # tokens). Empty means the server's global quick registration settings.
+registrationIdentity="sysserial=${sysserial}&sysuuid=${sysuuid}&mbserial=${mbserial}&caseasset=${caseasset}&memserials=${memserials}&mac=$mac"
+registrationSB=$(sbRegistrationRequest)
 while [[ -z $res ]]; do
-    callServer "${web}service/auto.register.php" "sysserial=${sysserial}&sysuuid=${sysuuid}&mbserial=${mbserial}&caseasset=${caseasset}&memserials=${memserials}&mac=$mac&productKey=${productKey}&regprofile=${regprofile}"
+    callServer "${web}service/auto.register.php" "$registrationIdentity$registrationSB&productKey=${productKey}&regprofile=${regprofile}"
     res="$serverBody"
     case $count in
         [0-8])
@@ -103,12 +105,11 @@ while [[ -z $res ]]; do
             ;;
     esac
 done
-echo "$res"
+sbRegistrationReply
+echo "$sbRegistrationMessage"
 debugPause
 . /bin/fog.inventory
-# After the host is registered and inventoried, so a failed enrollment costs
-# neither. Does nothing unless sbenroll=true; see sbEnrollAtRegistration().
-sbEnrollAtRegistration
+sbEnrollAtRegistration "$registrationIdentity"
 # Deploy now without a reboot when the server says the next boot would be the
 # same as this one. Returns at once otherwise, and the host reboots as before.
 continueIntoTask
