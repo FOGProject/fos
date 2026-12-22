@@ -71,6 +71,97 @@ attemptFamily() {
     fi
 }
 
+# The fixed IPv4 address (fos#297). The kernel command line sets it:
+#   staticip=192.168.1.50/24   the address and its prefix length
+#   staticgw=192.168.1.1       the gateway (optional)
+#   staticdns=192.168.1.1,1.1.1.1   the DNS servers (optional)
+# With staticip= set, FOS sends no DHCP request and makes no IPv6 attempt.
+resolvConf=/etc/resolv.conf
+
+# Read the static options from the kernel command line as they were typed. The
+# loop above drops a word the shell cannot evaluate, such as a quoted value or
+# one with a stray ")". Without this, that word would mean DHCP, or a missing
+# gateway, with no message.
+readStaticOptions() {
+    local words word
+    read -ra words < /proc/cmdline
+    for word in "${words[@]}"; do
+        # A quote before the name is not part of the name. The quote after the
+        # value stays, so staticConfigError refuses the value.
+        word=${word#[\"\']}
+        # An empty value counts as not set, so it never replaces a real one.
+        case $word in
+            staticip=?*) staticip=${word#*=} ;;
+            staticgw=?*) staticgw=${word#*=} ;;
+            staticdns=?*) staticdns=${word#*=} ;;
+        esac
+    done
+}
+
+# True when $1 is a dotted IPv4 address. A leading zero is refused, because
+# some tools read it as octal.
+isIPv4Address() {
+    local octet='(0|[1-9][0-9]{0,2})' part
+    [[ $1 =~ ^$octet(\.$octet){3}$ ]] || return 1
+    for part in ${1//./ }; do
+        [[ $part -le 255 ]] || return 1
+    done
+}
+
+# Prints what is wrong with the static options. Prints nothing when they are
+# good or not set. A bad value stops the boot, because a guess (a /24, or DHCP
+# instead) hides the typing error.
+staticConfigError() {
+    local prefix=${staticip#*/} server
+    if [[ -z $staticip ]]; then
+        [[ -n $staticgw || -n $staticdns ]] && echo "staticgw= and staticdns= need staticip=, such as staticip=192.168.1.50/24."
+        return 0
+    fi
+    if [[ $staticip != */* ]] || ! isIPv4Address "${staticip%%/*}" || [[ ! $prefix =~ ^([1-9]|[12][0-9]|3[0-2])$ ]]; then
+        echo "staticip=$staticip is not an IPv4 address with a prefix length, such as staticip=192.168.1.50/24."
+        return 0
+    fi
+    if [[ -n $staticgw ]] && ! isIPv4Address "$staticgw"; then
+        echo "staticgw=$staticgw is not an IPv4 address."
+        return 0
+    fi
+    [[ -z $staticdns ]] && return 0
+    if [[ ! $staticdns =~ ^[0-9.]+(,[0-9.]+)*$ ]]; then
+        echo "staticdns=$staticdns is not a list of IPv4 addresses with commas between them."
+        return 0
+    fi
+    for server in ${staticdns//,/ }; do
+        isIPv4Address "$server" && continue
+        echo "staticdns=$staticdns: $server is not an IPv4 address."
+        return 0
+    done
+}
+
+# Set the fixed address, the gateway and the DNS servers on interface $1.
+# It starts from an empty interface, so a repeat gives the same result. A link
+# that went down (setmacto=) lost its default route, and a repeat restores it.
+setStaticAddress() {
+    local iface=$1 server
+    /sbin/ip -4 addr flush dev $iface
+    /sbin/ip addr add "$staticip" broadcast + dev $iface || return 1
+    if [[ -n $staticgw ]]; then
+        /sbin/ip route replace default via "$staticgw" dev $iface || return 1
+    fi
+    if [[ -n $staticdns ]]; then
+        for server in ${staticdns//,/ }; do
+            echo "nameserver $server"
+        done > "$resolvConf"
+    fi
+    return 0
+}
+
+# Ask the FOG server for a page. Sets cstat to the curl exit code and
+# httpStatus to the HTTP status, 000 when no answer came.
+checkWeb() {
+    httpStatus=$(fog.curl -Ifso /dev/null -w '%{http_code}' "${web}"/index.php --connect-timeout 5)
+    cstat="$?"
+}
+
 # Get an address and the DNS servers on one interface.
 # $1 = interface, $2 = the attempt number. attemptFamily picks the family.
 # An IPv4 attempt is the IPv4 DHCP request, as it always was.
@@ -78,6 +169,10 @@ attemptFamily() {
 # ensureStorageFamily in funcs.sh uses it too.
 getAddress() {
     local iface=$1 attempt=$2
+    if [[ -n $staticip ]]; then
+        setStaticAddress $iface
+        return $?
+    fi
     if [[ $(attemptFamily $attempt) == 4 ]]; then
         # After failed IPv6 attempts, stop their client first. Its exit
         # releases the lease and removes its address and its DNS servers.
@@ -117,13 +212,19 @@ fi
 
 sleep 10
 
+readStaticOptions
+staticError=$(staticConfigError)
 skipUnreachableIPv6
+# The fixed address is IPv4, so only the IPv4 attempts run.
+[[ -n $staticip ]] && ipv6Attempts=0
 
 # Generated a sorted list with primary interfaces first
 read p_ifaces <<< $(/sbin/ip -0 addr show | awk 'ORS=NR%2?FS:RS' | awk -F'[: ]+' 'tolower($0) ~ /link[/]?ether/ && tolower($0) ~ /'$mac'/ {print $2}' | tr '\n' ' ')
 read o_ifaces <<< $(/sbin/ip -0 addr show | awk 'ORS=NR%2?FS:RS' | awk -F'[: ]+' 'tolower($0) ~ /link[/]?ether/ && tolower($0) !~ /'$mac'/ {print $2}' | tr '\n' ' ')
 ifaces="$p_ifaces $o_ifaces"
 for iface in $ifaces; do
+    # A bad static option: touch no interface, and report it below.
+    [[ -n $staticError ]] && break
     echo "Starting $iface interface and waiting for the link to come up"
     echo -e "auto $iface\niface $iface inet dhcp\n\n" >> /etc/network/interfaces
     /sbin/ip link set $iface up
@@ -151,8 +252,7 @@ for iface in $ifaces; do
         fi
         getAddress $iface $attempt
         ustat="$?"
-        fog.curl -Ifso /dev/null "${web}"/index.php --connect-timeout 5
-        cstat="$?"
+        checkWeb
         # If the udhcp is okay AND we can curl our web
         # we know we have link so no need to continue on.
         # NOTE: the link to web is kind of important, just
@@ -167,14 +267,18 @@ for iface in $ifaces; do
                     ip link set dev $iface up
                     getAddress $iface $attempt
                     ustat="$?"
-                    fog.curl -Ifso /dev/null "${web}"/index.php --connect-timeout 5
-                    cstat="$?"
+                    checkWeb
                     [[ $ustat -eq 0 && $cstat -eq 0 ]] && exit 0
                 fi
             fi
             [[ $ustat -eq 0 && $cstat -eq 0 ]] && exit 0
         fi
-        echo "Either DHCP failed or we were unable to access ${web}/index.php for connection testing."
+        if [[ -n $staticip ]]; then
+            echo "Either the static address $staticip failed or we were unable to access ${web}/index.php for connection testing."
+        else
+            echo "Either DHCP failed or we were unable to access ${web}/index.php for connection testing."
+        fi
+        echo "   Address setup exit code: $ustat, HTTP status: $httpStatus, curl exit code: $cstat"
         # Geo-If we are on the 2nd loop, lets check to see if
         # spanning tree is blocking dhcp
         if [[ $retry -eq 2 ]]; then
@@ -184,12 +288,24 @@ for iface in $ifaces; do
             sleep 1
         fi
     done
-    echo "No DHCP response on interface $iface, skipping it."
+    if [[ -n $staticip ]]; then
+        # Two interfaces with the same address and gateway would send the
+        # traffic of the next one out of this one.
+        /sbin/ip -4 addr flush dev $iface
+        echo "The static address $staticip did not reach the FOG server on interface $iface, skipping it."
+    else
+        echo "No DHCP response on interface $iface, skipping it."
+    fi
 done
 
 # If we end up here something went wrong as we do exit the script as soon as we get an IP!
-if [[ -z "$(echo $ifaces | tr -d ' ')" ]]; then  # because ifaces is constructed with a space, we must strip it
+if [[ -n $staticError ]]; then
+    echo "The static network settings on the kernel command line are wrong."
+    echo "$staticError"
+elif [[ -z "$(echo $ifaces | tr -d ' ')" ]]; then  # because ifaces is constructed with a space, we must strip it
     echo "No network interfaces found, your kernel is most probably missing the correct driver!"
+elif [[ -n $staticip ]]; then
+    echo "Failed to reach the FOG server with the static address $staticip! Tried on interface(s): $ifaces"
 else
     echo "Failed to get an IP via DHCP! Tried on interface(s): $ifaces"
 fi

@@ -353,6 +353,14 @@ tests/checks/network-ipv6-fallback.sh
                               # each count as success. An IPv4 attempt stops
                               # udhcpc6 first, so its DNS lines go. ip, udhcpc
                               # and udhcpc6 are stubs, so no network is touched
+tests/checks/network-static-ip.sh
+                              # staticip=, staticgw= and staticdns= in S40network
+                              # (fos#297). The whole script runs with stubs. The
+                              # address is set before the server check, with no
+                              # DHCP request of either family. A card that fails
+                              # loses the address before the next card gets it.
+                              # A bad value touches no card and stops. Without
+                              # staticip= the boot is DHCP, as before
 tests/checks/network-ipv6-storage-v4boot.sh
                               # ensureStorageFamily() in funcs.sh, called before
                               # each NFS mount. A PC that booted over IPv4 has

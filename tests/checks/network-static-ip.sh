@@ -1,0 +1,244 @@
+#!/bin/bash
+#
+# Assertion harness for the fixed IPv4 address in S40network (fos#297).
+#
+#   tests/checks/network-static-ip.sh
+#
+# staticip=, staticgw= and staticdns= on the kernel command line set the
+# address without DHCP. The order matters here (address before the server
+# check, a failed card cleared before the next one), so this harness runs the
+# whole script and not one function.
+#
+# Mechanism: a copy of S40network with its paths moved into a sandbox. ip,
+# udhcpc, udhcpc6 and fog.curl are stubs that log every call to one file. The
+# kernel command line is a file, so the real parser runs too.
+#
+# S40NETWORK=<path> reads another copy of the script. It is how this harness
+# was made to fail with a deliberately broken script.
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OVERLAY="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
+SCRIPT="${S40NETWORK:-$OVERLAY/etc/init.d/S40network}"
+LIB="$OVERLAY/usr/share/fog/lib/ipv6-funcs.sh"
+[[ -f $SCRIPT && -f $LIB ]] || { echo "ERROR: cannot find S40network or ipv6-funcs.sh" >&2; exit 2; }
+
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+mkdir -p "$SANDBOX/bin" "$SANDBOX/etc/network" "$SANDBOX/net/eth0" "$SANDBOX/net/eth1"
+echo 1 > "$SANDBOX/net/eth0/carrier"
+echo 1 > "$SANDBOX/net/eth1/carrier"
+
+sed -e "s#^ipv6Conf=.*#ipv6Conf=$SANDBOX/noipv6#" "$LIB" > "$SANDBOX/ipv6-funcs.sh"
+sed -e "s#/usr/share/fog/lib/ipv6-funcs.sh#$SANDBOX/ipv6-funcs.sh#g" \
+    -e "s#/proc/cmdline#$SANDBOX/cmdline#g" \
+    -e "s#/etc/network/interfaces#$SANDBOX/etc/network/interfaces#g" \
+    -e "s#/etc/resolv.conf#$SANDBOX/etc/resolv.conf#g" \
+    -e "s#/sys/class/net/#$SANDBOX/net/#g" \
+    -e "s#/bin/cat #cat #g" \
+    "$SCRIPT" > "$SANDBOX/S40network"
+sed -i -e "s#/sbin/ip #ip #g" -e "s#/sbin/udhcpc #udhcpc #g" -e "s#/usr/bin/udhcpc6 #udhcpc6 #g" \
+    "$SANDBOX/S40network" "$SANDBOX/ipv6-funcs.sh"
+
+# Every rewrite has to land, or a case would change the host's own network.
+for path in /sbin/ip /sbin/udhcpc /usr/bin/udhcpc6 /proc/cmdline /proc/sys/net /sys/class/net; do
+    if grep -vE '^[[:space:]]*#' "$SANDBOX/S40network" "$SANDBOX/ipv6-funcs.sh" | grep -Fq -- "$path"; then
+        echo "ERROR: $path survived the sandbox rewrite" >&2
+        exit 2
+    fi
+done
+
+# ip stub. The link list is the two-line form of "ip -0 addr show".
+cat > "$SANDBOX/bin/ip" <<STUB
+#!/bin/bash
+echo "ip \$*" >> "$SANDBOX/calls"
+case "\$*" in
+    "-0 addr show")
+        echo '2: eth0: <BROADCAST> mtu 1500 state UP qlen 1000'
+        echo '    link/ether 00:11:22:33:44:00 brd ff:ff:ff:ff:ff:ff'
+        echo '3: eth1: <BROADCAST> mtu 1500 state UP qlen 1000'
+        echo '    link/ether 00:11:22:33:44:01 brd ff:ff:ff:ff:ff:ff' ;;
+    "link show "*) echo '    link/ether 00:11:22:33:44:00 brd ff:ff:ff:ff:ff:ff' ;;
+    "route replace"*) [[ -f "$SANDBOX/badgw" ]] && exit 2 ;;
+esac
+exit 0
+STUB
+# fog.curl stub. The server answers on the card named in the file "answers",
+# which is the card that got the last address. A failed call prints 000 and
+# exits 28, as curl does on a connect timeout.
+cat > "$SANDBOX/bin/fog.curl" <<STUB
+#!/bin/bash
+echo "fog.curl \$*" >> "$SANDBOX/calls"
+last=\$(grep -E '^(ip addr add .* dev eth|udhcpc -i)' "$SANDBOX/calls" | tail -n 1)
+if [[ \$last == *"\$(cat "$SANDBOX/answers")"* ]]; then
+    # An HTTP error is exit 22 with curl -f, and exit 0 without it.
+    if [[ -f "$SANDBOX/http404" ]]; then
+        [[ \$* == *http_code* ]] && printf 404
+        [[ \$1 == -*f* ]] && exit 22
+        exit 0
+    fi
+    [[ \$* == *http_code* ]] && printf 200
+    exit 0
+fi
+[[ \$* == *http_code* ]] && printf 000
+exit 28
+STUB
+for name in udhcpc udhcpc6 lspci lshw reboot sleep killall pidof; do
+    printf '#!/bin/bash\necho "%s $*" >> "%s"\nexit 0\n' "$name" "$SANDBOX/calls" > "$SANDBOX/bin/$name"
+done
+printf '#!/bin/bash\nexit 1\n' > "$SANDBOX/bin/pidof"
+chmod +x "$SANDBOX/bin/"*
+
+PASS=0
+FAIL=0
+note() {
+    if [[ -z $2 ]]; then
+        echo "PASS: $1"
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL: $1 ($2)"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+# boot <card that reaches the server> <kernel words...> -- runs the script.
+# Sets rc, out (the screen) and calls (the logged commands).
+boot() {
+    echo "$1" > "$SANDBOX/answers"
+    shift
+    rm -f "$SANDBOX/calls" "$SANDBOX/etc/resolv.conf"
+    echo "web=http://192.168.1.2/fog/ $*" > "$SANDBOX/cmdline"
+    out=$(env -i PATH="$SANDBOX/bin:$PATH" bash "$SANDBOX/S40network" </dev/null 2>&1)
+    rc=$?
+    calls=$(cat "$SANDBOX/calls")
+}
+count() { grep -cE -- "$1" <<<"$calls"; }
+line() { grep -nE -m1 -- "$1" <<<"$calls" | cut -d: -f1; }
+
+# 1. The full set of options. No DHCP request of either family.
+boot eth0 staticip=192.168.1.50/24 staticgw=192.168.1.1 staticdns=192.168.1.1,1.1.1.1
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc: $out"
+[[ $(count '^udhcpc') -ne 0 ]] && why="sent a DHCP request"
+[[ $(count '^ip addr add 192\.168\.1\.50/24 .*dev eth0$') -ne 1 ]] && why="the address was not set once"
+[[ $(count '^ip route replace default via 192\.168\.1\.1 dev eth0$') -ne 1 ]] && why="no default route"
+[[ $(line '^ip addr add 192') -lt $(line '^fog.curl') ]] || why="the server check ran before the address"
+[[ $(cat "$SANDBOX/etc/resolv.conf") == $'nameserver 192.168.1.1\nnameserver 1.1.1.1' ]] || why="wrong resolv.conf"
+note "staticip=, staticgw= and staticdns= set the network with no DHCP" "$why"
+
+# 2. The gateway and the DNS servers are optional.
+boot eth0 staticip=192.168.1.50/24
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc"
+[[ $(count '^ip route replace') -ne 0 ]] && why="set a route"
+[[ -e $SANDBOX/etc/resolv.conf ]] && why="wrote resolv.conf"
+note "staticip= works alone" "$why"
+
+# 2b. A later empty word does not erase a value.
+boot eth0 staticip=192.168.1.50/24 staticgw=192.168.1.1 staticdns=1.1.1.1 staticip= staticgw= staticdns=
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc"
+[[ $(count '^udhcpc') -ne 0 ]] && why="sent a DHCP request"
+[[ $(count '^ip route replace default via 192\.168\.1\.1 dev eth0$') -ne 1 ]] && why="lost the gateway"
+[[ $(cat "$SANDBOX/etc/resolv.conf" 2>/dev/null) == "nameserver 1.1.1.1" ]] || why="lost the DNS server"
+note "a later empty word does not erase a value" "$why"
+
+# 3. The second card reaches the server. The first one loses the address first.
+boot eth1 staticip=192.168.1.50/24 staticgw=192.168.1.1
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc"
+add1=$(line '^ip addr add 192.*dev eth1$')
+flush0=$(grep -nE '^ip -4 addr flush dev eth0$' <<<"$calls" | tail -n 1 | cut -d: -f1)
+last0=$(grep -nE '^ip addr add 192.*dev eth0$' <<<"$calls" | tail -n 1 | cut -d: -f1)
+[[ -n $add1 && $flush0 -gt $last0 && $flush0 -lt $add1 ]] || why="eth0 kept the address"
+note "a card that fails loses the address before the next card gets it" "$why"
+
+# 4. The card that mac= names goes first.
+boot eth1 mac=00:11:22:33:44:01 staticip=192.168.1.50/24
+why=""
+[[ $rc -ne 0 || $(count '^ip addr add 192.*dev eth0$') -ne 0 ]] && why="eth0 was tried"
+note "the card that mac= names goes first" "$why"
+
+# 5. No card reaches the server: no DHCP, three attempts a card, a diagnosis.
+for words in "" "ipv6boot=1"; do
+    boot none staticip=192.168.1.50/24 $words
+    why=""
+    [[ $rc -ne 1 ]] && why="exit $rc"
+    [[ $(count '^udhcpc') -ne 0 ]] && why="fell back to DHCP"
+    [[ $(count '^ip addr add 192') -ne 6 ]] && why="$(count '^ip addr add 192') attempts, expected 6"
+    [[ $out != *"HTTP status: 000, curl exit code: 28"* ]] && why="no HTTP status and curl exit code"
+    [[ $out != *"with the static address 192.168.1.50/24! Tried on interface(s)"* ]] && why="no static failure text"
+    [[ $out == *DHCP* ]] && why="the text names DHCP"
+    [[ $(count '^sleep 27$') -ne 2 ]] && why="no spanning tree wait on each card"
+    note "a static address that fails never falls back to DHCP ${words:+($words)}" "$why"
+done
+
+# 6. A gateway the kernel refuses is a failure, though the server answers.
+touch "$SANDBOX/badgw"
+boot eth0 staticip=192.168.1.50/24 staticgw=10.0.0.1
+rm -f "$SANDBOX/badgw"
+why=""
+[[ $rc -ne 1 ]] && why="exit $rc"
+[[ $out != *"Address setup exit code: 1"* ]] && why="the failed address setup is not shown"
+note "a refused gateway fails the boot" "$why"
+
+# 6b. An HTTP error is a failure, and the screen shows the status.
+touch "$SANDBOX/http404"
+boot eth0 staticip=192.168.1.50/24
+rm -f "$SANDBOX/http404"
+why=""
+[[ $rc -ne 1 ]] && why="exit $rc"
+[[ $out != *"HTTP status: 404, curl exit code: 22"* ]] && why="the HTTP status is not shown"
+note "an HTTP error fails the boot and shows its status" "$why"
+
+# 6c. setmacto= takes the link down, which drops the default route. The address
+# and the route are set again after the link is up.
+boot eth0 staticip=192.168.1.50/24 staticgw=192.168.1.1 setmacto=00:11:22:33:44:99
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc"
+up=$(line '^ip link set dev eth0 up$')
+again=$(grep -nE '^ip route replace default' <<<"$calls" | tail -n 1 | cut -d: -f1)
+[[ -n $up && $again -gt $up ]] || why="the route was not set again after the link came up"
+note "setmacto= keeps the gateway" "$why"
+
+# 7. Bad values stop before any card is touched.
+for words in staticip=192.168.1.50 staticip=192.168.1.50/ staticip=192.168.1.50/0 \
+    staticip=192.168.1.50/33 staticip=192.168.1.500/24 staticip=192.168.01.5/24 \
+    staticip=192.168.1/24 staticip=dhcp staticip=2001:db8::5/64 \
+    staticip=192.168.1.50/255.255.255.0 \
+    "staticip=192.168.1.50/24 staticgw=192.168.1" \
+    "staticip=192.168.1.50/24 staticgw=192.168.1.1/24" \
+    "staticip=192.168.1.50/24 staticdns=192.168.1.1," \
+    "staticip=192.168.1.50/24 staticdns=192.168.1.1,300.1.1.1" \
+    "staticip=192.168.1.50/24 staticdns=dns.example" \
+    staticgw=192.168.1.1 staticdns=192.168.1.1 \
+    'staticip="192.168.1.50/24"' '"staticip=192.168.1.50/24"' \
+    'staticip=192.168.1.50/24)' 'staticip=192.168.1.50/24&' \
+    'staticip=192.168.1.50/24 staticgw=192.168.1.1)' \
+    'staticip=192.168.1.50/24 staticdns=1.1.1.1;8.8.8.8' \
+    'staticip=192.168.1.50/24 staticdns="1.1.1.1 8.8.8.8"'; do
+    boot eth0 "$words"
+    why=""
+    [[ $rc -ne 1 ]] && why="exit $rc"
+    [[ $(count '^(udhcpc|ip addr add 192|ip link set eth)') -ne 0 ]] && why="touched a card"
+    [[ $out != *"static network settings on the kernel command line are wrong"* ]] && why="no message"
+    note "refused: $words" "$why"
+done
+
+# 8. Without staticip= the boot is DHCP, as it always was. An empty staticip=
+# is the same, as for every other empty kernel word.
+for words in "" "staticip="; do
+    boot eth0 $words
+    why=""
+    [[ $rc -ne 0 ]] && why="exit $rc"
+    [[ $(count '^udhcpc -i eth0 --now$') -ne 1 ]] && why="no DHCP request"
+    [[ $(count '^ip (addr add 192|-4 addr flush|route)') -ne 0 ]] && why="touched the address"
+    note "DHCP is the default ${words:+($words)}" "$why"
+done
+boot none
+why=""
+[[ $out != *"Either DHCP failed or we were unable to access"* || $out != *"Failed to get an IP via DHCP!"* ]] && why="the DHCP failure text changed"
+note "the DHCP failure text is as before" "$why"
+
+echo
+echo "$PASS passed, $FAIL failed"
+[[ $FAIL -eq 0 ]]
