@@ -102,7 +102,7 @@ readAttr "$DMIDIR/bios_version"; bios="$value"
 records | jq -Rs \
     --arg vendor "$vendor" --arg model "$model" \
     --arg version "$version" --arg bios "$bios" '
-    def private: test("serial ?_?-?(number|no\\b|num\\b)|uuid|universally unique|asset|owner|service ?_?-?tag|svc ?_?-?tag"; "i");
+    def private: test("serial ?_?-?(number|no\\b|num\\b)|\\bct ?(number|no\\b)|uuid|universally unique|asset|owner|service ?_?-?tag|svc ?_?-?tag"; "i");
     def hide($n): if . != "" and ($n | private) then "(hidden)" else . end;
     def list: if . == "" then [] else split(";") | map(select(. != "")) end;
     [split("\u001e")[] | select(. != "") | split("\u001f")] as $r

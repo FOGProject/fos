@@ -74,12 +74,14 @@ echo 1 > "$BOX/fwattr/hp-bioscfg/attributes/Sure_Start/audit_log_entry_count"
 setting hp-bioscfg "Serial Number" type=string current_value=SERIAL123
 setting hp-bioscfg "Universally Unique Identifier (UUID)" type=string current_value=UUID123
 setting hp-bioscfg "Asset Tracking Number" type=string current_value=ASSET123
+# The CT number is the serial number HP gives a part.
+setting hp-bioscfg "System Board CT Number" type=string current_value=CT123
 setting hp-bioscfg "Serial Port A" type=enumeration current_value=Enable "possible_values=Disable;Enable"
 
 echo "json:"
 out=$(bash "$BOX/tool" --json); check "exit 0" 0 $?
 q() { jq -c "$1" <<< "$out"; }
-check "ten settings; pending_reboot and Sure_Start are not" 10 "$(q '.settings | length')"
+check "ten settings; pending_reboot and Sure_Start are not" 11 "$(q '.settings | length')"
 check "choices" '["Disable","Enable"]' "$(q '.settings[] | select(.name == "WakeOnLAN").possible')"
 check "odd characters survive" '"a \"b\",\tc"' "$(q '.settings[] | select(.name == "Custom Text").value')"
 check "a missing value does not shift the fields" '["enumeration","",[]]' \
@@ -91,9 +93,9 @@ check "HP integer range" '["0","60"]' \
     "$(q '.settings[] | select(.driver == "hp-bioscfg" and .name == "Delay") | [.min, .max]')"
 check "password state, unknown when the read fails" \
     '[["System","unknown"],["Admin","set"],["Power","not set"]]' "$(q '[.passwords[] | [.name, .state]]')"
-check "identifiers are hidden" 3 "$(q '[.settings[] | select(.value == "(hidden)")] | length')"
+check "identifiers are hidden" 4 "$(q '[.settings[] | select(.value == "(hidden)")] | length')"
 check "a serial port is not" '"Enable"' "$(q '.settings[] | select(.name == "Serial Port A").value')"
-check "no password, serial number or UUID" 0 "$(grep -cE 'HUNTER2|SERIAL123|UUID123|ASSET123' <<< "$out")"
+check "no password, serial number or UUID" 0 "$(grep -cE 'HUNTER2|SERIAL123|UUID123|ASSET123|CT123' <<< "$out")"
 check "the file holds the same JSON" "$out" "$(cat "$BOX/out.json")"
 
 echo "text:"
