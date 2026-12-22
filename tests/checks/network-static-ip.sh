@@ -70,6 +70,12 @@ cat > "$SANDBOX/bin/fog.curl" <<STUB
 echo "fog.curl \$*" >> "$SANDBOX/calls"
 last=\$(grep -E '^(ip addr add .* dev eth|udhcpc -i)' "$SANDBOX/calls" | tail -n 1)
 if [[ \$last == *"\$(cat "$SANDBOX/answers")"* ]]; then
+    # An HTTP error is exit 22 with curl -f, and exit 0 without it.
+    if [[ -f "$SANDBOX/http404" ]]; then
+        [[ \$* == *http_code* ]] && printf 404
+        [[ \$1 == -*f* ]] && exit 22
+        exit 0
+    fi
     [[ \$* == *http_code* ]] && printf 200
     exit 0
 fi
@@ -153,6 +159,7 @@ for words in "" "ipv6boot=1"; do
     [[ $out != *"HTTP status: 000, curl exit code: 28"* ]] && why="no HTTP status and curl exit code"
     [[ $out != *"with the static address 192.168.1.50/24! Tried on interface(s)"* ]] && why="no static failure text"
     [[ $out == *DHCP* ]] && why="the text names DHCP"
+    [[ $(count '^sleep 27$') -ne 2 ]] && why="no spanning tree wait on each card"
     note "a static address that fails never falls back to DHCP ${words:+($words)}" "$why"
 done
 
@@ -165,6 +172,25 @@ why=""
 [[ $out != *"Address setup exit code: 1"* ]] && why="the failed address setup is not shown"
 note "a refused gateway fails the boot" "$why"
 
+# 6b. An HTTP error is a failure, and the screen shows the status.
+touch "$SANDBOX/http404"
+boot eth0 staticip=192.168.1.50/24
+rm -f "$SANDBOX/http404"
+why=""
+[[ $rc -ne 1 ]] && why="exit $rc"
+[[ $out != *"HTTP status: 404, curl exit code: 22"* ]] && why="the HTTP status is not shown"
+note "an HTTP error fails the boot and shows its status" "$why"
+
+# 6c. setmacto= takes the link down, which drops the default route. The address
+# and the route are set again after the link is up.
+boot eth0 staticip=192.168.1.50/24 staticgw=192.168.1.1 setmacto=00:11:22:33:44:99
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc"
+up=$(line '^ip link set dev eth0 up$')
+again=$(grep -nE '^ip route replace default' <<<"$calls" | tail -n 1 | cut -d: -f1)
+[[ -n $up && $again -gt $up ]] || why="the route was not set again after the link came up"
+note "setmacto= keeps the gateway" "$why"
+
 # 7. Bad values stop before any card is touched.
 for words in staticip=192.168.1.50 staticip=192.168.1.50/ staticip=192.168.1.50/0 \
     staticip=192.168.1.50/33 staticip=192.168.1.500/24 staticip=192.168.01.5/24 \
@@ -175,7 +201,12 @@ for words in staticip=192.168.1.50 staticip=192.168.1.50/ staticip=192.168.1.50/
     "staticip=192.168.1.50/24 staticdns=192.168.1.1," \
     "staticip=192.168.1.50/24 staticdns=192.168.1.1,300.1.1.1" \
     "staticip=192.168.1.50/24 staticdns=dns.example" \
-    staticgw=192.168.1.1 staticdns=192.168.1.1; do
+    staticgw=192.168.1.1 staticdns=192.168.1.1 \
+    'staticip="192.168.1.50/24"' '"staticip=192.168.1.50/24"' \
+    'staticip=192.168.1.50/24)' 'staticip=192.168.1.50/24&' \
+    'staticip=192.168.1.50/24 staticgw=192.168.1.1)' \
+    'staticip=192.168.1.50/24 staticdns=1.1.1.1;8.8.8.8' \
+    'staticip=192.168.1.50/24 staticdns="1.1.1.1 8.8.8.8"'; do
     boot eth0 "$words"
     why=""
     [[ $rc -ne 1 ]] && why="exit $rc"

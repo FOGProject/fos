@@ -78,6 +78,25 @@ attemptFamily() {
 # With staticip= set, FOS sends no DHCP request and makes no IPv6 attempt.
 resolvConf=/etc/resolv.conf
 
+# Read the static options from the kernel command line as they were typed. The
+# loop above drops a word the shell cannot evaluate, such as a quoted value or
+# one with a stray ")". Without this, that word would mean DHCP, or a missing
+# gateway, with no message.
+readStaticOptions() {
+    local words word
+    read -ra words < /proc/cmdline
+    for word in "${words[@]}"; do
+        # A quote before the name is not part of the name. The quote after the
+        # value stays, so staticConfigError refuses the value.
+        word=${word#[\"\']}
+        case $word in
+            staticip=*) staticip=${word#*=} ;;
+            staticgw=*) staticgw=${word#*=} ;;
+            staticdns=*) staticdns=${word#*=} ;;
+        esac
+    done
+}
+
 # True when $1 is a dotted IPv4 address. A leading zero is refused, because
 # some tools read it as octal.
 isIPv4Address() {
@@ -192,6 +211,7 @@ fi
 
 sleep 10
 
+readStaticOptions
 staticError=$(staticConfigError)
 skipUnreachableIPv6
 # The fixed address is IPv4, so only the IPv4 attempts run.
