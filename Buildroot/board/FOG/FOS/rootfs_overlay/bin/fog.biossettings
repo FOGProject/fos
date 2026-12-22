@@ -1,0 +1,142 @@
+#!/bin/bash
+#
+# Lists the BIOS settings of this computer (fogproject#3137). Run it by hand
+# from a debug task:
+#
+#   fog.biossettings           # one line per setting
+#   fog.biossettings --json    # the same as JSON on stdout
+#
+# Both forms also write the JSON to /tmp/fog.biossettings.json.
+#
+# The kernel drivers think-lmi (Lenovo), hp-bioscfg (HP) and dell-wmi-sysman
+# (Dell) publish the settings under /sys/class/firmware-attributes in one
+# common layout, so no vendor tool is needed. This script only reads. It never
+# opens a password file. To change a setting by hand, fwupd is already in the
+# x64 init: fwupdtool set-bios-setting <name> <value>.
+#
+# What fwupdtool get-bios-settings does not show is why this script exists:
+# which passwords are set, and the model and BIOS version the list came from.
+# It also runs on the x86 init, which has no fwupd.
+ATTRDIR="/sys/class/firmware-attributes"
+DMIDIR="/sys/class/dmi/id"
+OUT="/tmp/fog.biossettings.json"
+
+usage() {
+    echo "Usage: fog.biossettings [--json]" >&2
+    exit 2
+}
+json=""
+case "$#:$1" in
+    0:) ;;
+    1:--json) json=1 ;;
+    *) usage ;;
+esac
+
+# readAttr <file>... puts the first line of the first readable file in $value.
+# $value is empty when a driver refuses the read: one setting must not end the
+# list. It sets a variable instead of printing, because a subshell per field
+# takes seconds on a BIOS with hundreds of settings.
+value=""
+readAttr() {
+    local file
+    value=""
+    for file in "$@"; do
+        [[ -r $file ]] || continue
+        IFS= read -r value 2>/dev/null < "$file"
+        break
+    done
+    # The two separators below can not be part of a value.
+    value="${value//[$'\x1e\x1f']/}"
+}
+
+# One record per setting and per password, for the single jq call below.
+# 0x1f ends a field and 0x1e ends a record.
+records() {
+    local drv driver dir name field
+    for drv in "$ATTRDIR"/*/; do
+        driver="${drv%/}"
+        driver="${driver##*/}"
+        for dir in "$drv"attributes/*/; do
+            # Every setting has a type. HP's Sure_Start directory has none: it
+            # holds an audit log, not a setting.
+            [[ -e ${dir}type ]] || continue
+            name="${dir%/}"
+            printf 'setting\x1f%s\x1f%s' "$driver" "${name##*/}"
+            for field in type display_name current_value default_value \
+                possible_values elements; do
+                readAttr "$dir$field"
+                printf '\x1f%s' "$value"
+            done
+            # HP names the range of an integer lower_bound and upper_bound.
+            readAttr "${dir}min_value" "${dir}lower_bound"
+            printf '\x1f%s' "$value"
+            readAttr "${dir}max_value" "${dir}upper_bound"
+            printf '\x1f%s\x1e' "$value"
+        done
+        for dir in "$drv"authentication/*/; do
+            [[ -d $dir ]] || continue
+            name="${dir%/}"
+            printf 'password\x1f%s\x1f%s' "$driver" "${name##*/}"
+            for field in role mechanism is_enabled; do
+                readAttr "$dir$field"
+                printf '\x1f%s' "$value"
+            done
+            printf '\x1e'
+        done
+    done
+}
+
+if ! compgen -G "$ATTRDIR/*/attributes" >/dev/null; then
+    echo "No BIOS settings interface was found on this computer." >&2
+    echo "The BIOS must offer it, on a Lenovo Think, HP or Dell business model." >&2
+    exit 1
+fi
+
+readAttr "$DMIDIR/sys_vendor"; vendor="$value"
+readAttr "$DMIDIR/product_name"; model="$value"
+readAttr "$DMIDIR/product_version"; version="$value"
+readAttr "$DMIDIR/bios_version"; bios="$value"
+
+# A tester posts this file in public, and some BIOSes publish the serial number
+# and the UUID as settings. Their values are hidden, by setting name.
+records | jq -Rs \
+    --arg vendor "$vendor" --arg model "$model" \
+    --arg version "$version" --arg bios "$bios" '
+    def private: test("serial ?_?-?(number|no\\b|num\\b)|uuid|universally unique|asset|owner|service ?_?-?tag|svc ?_?-?tag"; "i");
+    def hide($n): if . != "" and ($n | private) then "(hidden)" else . end;
+    def list: if . == "" then [] else split(";") | map(select(. != "")) end;
+    [split("\u001e")[] | select(. != "") | split("\u001f")] as $r
+    | {
+        vendor: $vendor, model: $model, version: $version, biosVersion: $bios,
+        passwords: [$r[] | select(.[0] == "password")
+            | {driver: .[1], name: .[2], role: .[3], mechanism: .[4], state: (if .[5] == "1" then "set" elif .[5] == "0" then "not set" else "unknown" end)}],
+        settings: [$r[] | select(.[0] == "setting")
+            | {driver: .[1], name: .[2], type: .[3], displayName: .[4],
+               value: (.[2] as $n | .[5] | hide($n)), default: (.[2] as $n | .[6] | hide($n)),
+               possible: ((.[7] | list) + (.[8] | list)),
+               min: .[9], max: .[10]}]
+      }' > "$OUT" || {
+    echo "The list of BIOS settings could not be written to $OUT." >&2
+    exit 1
+}
+
+if [[ -n $json ]]; then
+    cat "$OUT"
+    exit 0
+fi
+
+jq -r '
+    "Computer: \(.vendor) \(.model) \(.version)",
+    "BIOS:     \(.biosVersion)",
+    "",
+    "Passwords:",
+    (.passwords[] | "  \(.name) (\(.role)): \(.state)"),
+    "",
+    "Settings: \(.settings | length)",
+    (.settings[] | "  \(.name) = \(.value)"
+        + (if (.possible | length) > 0 then "  [\(.possible | join(", "))]" else "" end))
+' "$OUT"
+echo
+echo " * JSON: $OUT"
+echo " * Serial numbers, UUIDs, asset tags and owner names are hidden by setting name."
+echo " * Read the list before you post it."

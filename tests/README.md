@@ -668,6 +668,15 @@ tests/checks/acpi-battery-config.sh
                               # supply/ (fogproject#2802). Also asserts that
                               # CONFIG_PM, SUSPEND, HIBERNATION and INTEL_IDLE
                               # stay off on x64/x86 (arm64 needs CONFIG_PM)
+tests/checks/bios-settings-config.sh
+                              # configs/kernel{x64,x86}.config build in the BIOS
+                              # settings drivers of Lenovo, Dell and HP, and
+                              # write their "default m" neighbors as not set
+                              # (FOS has no modules, so m becomes y)
+                              # (fogproject#3137)
+tests/checks/bios-settings.sh
+                              # bin/fog.biossettings on a fake /sys tree
+                              # (fogproject#3137)
 tests/checks/initrd-format.sh
                               # the init image build.sh publishes for each arch
                               # (rootfs.ext2.xz on x64/x86, rootfs.cpio.gz on
