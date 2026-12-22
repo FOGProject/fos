@@ -10,3 +10,20 @@
 #
 # $1 is the target directory. Buildroot also sets $TARGET_DIR.
 rm -f "$TARGET_DIR/etc/init.d/S60lldpd"
+
+# fos#301: Buildroot's lvm2 installs udev rule 69-dm-lvm.rules. Its RUN line
+# starts "lvm vgchange -aay" through /usr/bin/systemd-run. FOS has no systemd,
+# so eudev logs "failed to execute '/usr/bin/systemd-run'" for every complete
+# VG. FOS also must not autoactivate: funcs.sh runs vgchange -ay and -an
+# itself during capture and deploy. So the RUN line is deleted. The IMPORT
+# line (pvscan) stays. The build fails if the RUN line is absent but
+# systemd-run is still named, so an lvm2 upgrade cannot bring it back.
+# tests/checks/lvm-udev-no-systemd-run.sh checks it.
+LVM_RULE="$TARGET_DIR/usr/lib/udev/rules.d/69-dm-lvm.rules"
+if [ -f "$LVM_RULE" ]; then
+    sed -i '/RUN+="[^"]*systemd-run/d' "$LVM_RULE"
+    if grep -q 'systemd-run' "$LVM_RULE"; then
+        echo "post-build.sh: $LVM_RULE still names systemd-run" >&2
+        exit 1
+    fi
+fi
