@@ -210,12 +210,15 @@ tests/checks/partclone-status-patch.sh  # FOG's partclone patch: fogLogStatusFil
 tests/checks/secureboot-config.sh   # kernel configs carry the Secure Boot hardening symbols (ADR-0010)
 tests/checks/pcie-aspm-config.sh    # kernel configs can control PCIe ASPM (ADR-0013)
 tests/checks/acpi-battery-config.sh # kernel configs build in ACPI AC/battery; x64/x86 keep PM, suspend, hibernation, intel_idle off (fogproject#2802)
+tests/checks/bios-settings-config.sh # x64 builds in think-lmi, dell-wmi-sysman and hp-bioscfg, x86 all but the Dell one, and none of the laptop drivers their menus default to; linux.patch starts the class before the drivers and silences the non-Dell/non-HP lines (fogproject#3137)
+tests/checks/bios-settings.sh       # fog.biossettings on a fake /sys: values, choices, password state, no serial number or password in the output (fogproject#3137)
 tests/checks/initrd-format.sh       # each arch's kernel can unpack the init build.sh ships
 tests/checks/arm64-platform-config.sh  # arm64 kernel describes a real ARM platform (ADR-0015)
 
 tests/checks/nfs-mount-type.sh       # FOS's NFS mounts name -t nfs instead of relying on busybox inference
 tests/checks/nfs-mount-ipv6.sh       # no NFS mount sets proto=; busybox does not prefer IPv4, so a mount by an A+AAAA name works over IPv6 (fogproject#2152)
 tests/checks/network-ipv6-fallback.sh  # S40network: boot family first, then the other, then error; IPv6 off until an IPv6 attempt; an IPv4 attempt stops udhcpc6 first (fogproject#2152)
+tests/checks/network-static-ip.sh    # S40network: staticip=/staticgw=/staticdns= set the address with no DHCP and no fallback; a bad value stops (fos#297)
 tests/checks/udhcpc6-resolv.sh       # default6.script: untagged nameserver/search lines; removes only its own lines; IPv4-tagged lines survive (fogproject#2152)
 tests/checks/udpcast-ipv6.sh         # udpcast comes from the FOGProject/udpcast release, hash pinned, old patches 0002-0004 gone; built udp-receiver has the IPv6 text (UDP_RECEIVER=); writeImage() strips [] from the rendezvous address
 tests/checks/mdraid-gate.sh          # md arrays auto-assemble only with mdraid=true (forums 18202)

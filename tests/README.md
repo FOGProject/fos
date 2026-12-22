@@ -353,6 +353,14 @@ tests/checks/network-ipv6-fallback.sh
                               # each count as success. An IPv4 attempt stops
                               # udhcpc6 first, so its DNS lines go. ip, udhcpc
                               # and udhcpc6 are stubs, so no network is touched
+tests/checks/network-static-ip.sh
+                              # staticip=, staticgw= and staticdns= in S40network
+                              # (fos#297). The whole script runs with stubs. The
+                              # address is set before the server check, with no
+                              # DHCP request of either family. A card that fails
+                              # loses the address before the next card gets it.
+                              # A bad value touches no card and stops. Without
+                              # staticip= the boot is DHCP, as before
 tests/checks/network-ipv6-storage-v4boot.sh
                               # ensureStorageFamily() in funcs.sh, called before
                               # each NFS mount. A PC that booted over IPv4 has
@@ -668,6 +676,15 @@ tests/checks/acpi-battery-config.sh
                               # supply/ (fogproject#2802). Also asserts that
                               # CONFIG_PM, SUSPEND, HIBERNATION and INTEL_IDLE
                               # stay off on x64/x86 (arm64 needs CONFIG_PM)
+tests/checks/bios-settings-config.sh
+                              # configs/kernel{x64,x86}.config build in the BIOS
+                              # settings drivers of Lenovo, HP and (x64) Dell,
+                              # and write their "default m" neighbors as not set
+                              # (FOS has no modules, so m becomes y)
+                              # (fogproject#3137)
+tests/checks/bios-settings.sh
+                              # bin/fog.biossettings on a fake /sys tree
+                              # (fogproject#3137)
 tests/checks/initrd-format.sh
                               # the init image build.sh publishes for each arch
                               # (rootfs.ext2.xz on x64/x86, rootfs.cpio.gz on

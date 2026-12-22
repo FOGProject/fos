@@ -1271,3 +1271,38 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
 +
 +MODULE_AUTHOR("Daniel Drake <drake@endlessm.com>");
 +MODULE_LICENSE("GPL v2");
+--- a/drivers/platform/x86/dell/dell-wmi-sysman/sysman.c
++++ b/drivers/platform/x86/dell/dell-wmi-sysman/sysman.c
+@@ -522,7 +522,7 @@ static int __init sysman_init(void)
+ 	if (!dmi_find_device(DMI_DEV_TYPE_OEM_STRING, "Dell System", NULL) &&
+ 	    !dmi_find_device(DMI_DEV_TYPE_OEM_STRING, "Alienware", NULL) &&
+ 	    !dmi_find_device(DMI_DEV_TYPE_OEM_STRING, "www.dell.com", NULL)) {
+-		pr_err("Unable to run on non-Dell system\n");
++		pr_debug("Unable to run on non-Dell system\n");
+ 		return -ENODEV;
+ 	}
+ 
+--- a/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
++++ b/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
+@@ -947,7 +947,7 @@ static int __init hp_init(void)
+ 	int set_bios_settings = wmi_has_guid(HP_WMI_SET_BIOS_SETTING_GUID);
+ 
+ 	if (!hp_bios_capable) {
+-		pr_err("Unable to run on non-HP system\n");
++		pr_debug("Unable to run on non-HP system\n");
+ 		return -ENODEV;
+ 	}
+ 
+--- a/drivers/platform/x86/firmware_attributes_class.c
++++ b/drivers/platform/x86/firmware_attributes_class.c
+@@ -14,7 +14,9 @@ static __init int fw_attributes_class_init(void)
+ {
+ 	return class_register(&firmware_attributes_class);
+ }
+-module_init(fw_attributes_class_init);
++/* FOG: built in, dell/ and hp/ link before this file, so module_init runs
++ * after both drivers and their device_create() fails. */
++subsys_initcall(fw_attributes_class_init);
+ 
+ static __exit void fw_attributes_class_exit(void)
+ {
