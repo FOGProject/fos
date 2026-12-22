@@ -9,7 +9,7 @@
 #   tests/checks/bios-settings-config.sh --configs <dir>  # check <dir>/kernel<arch>.config
 #
 # think-lmi, dell-wmi-sysman and hp-bioscfg publish the BIOS settings under
-# /sys/class/firmware-attributes. Three traps:
+# /sys/class/firmware-attributes. Four traps:
 #
 #   - The Dell and HP drivers sit behind their own menu symbols. Without
 #     X86_PLATFORM_DRIVERS_DELL and _HP, oldconfig drops them with no message.
@@ -18,6 +18,14 @@
 #   - On any other computer, the Dell and HP drivers print "Unable to run on
 #     non-Dell system" at error level, on the console of every client.
 #     linux.patch turns both lines into pr_debug.
+#
+#   - firmware_attributes_class links after dell/ and hp/. Built in, link order
+#     is start order, so both drivers fail with no message. linux.patch
+#     registers the class earlier.
+#
+# x86 leaves the Dell driver out. It reads integers through a string pointer
+# (populate_enum_data), which is wrong on 32-bit: every choice is lost. A Dell
+# that has this BIOS interface is a 64-bit computer.
 #
 # arm64 is not checked: the drivers depend on x86.
 
@@ -37,47 +45,62 @@ done
 REQUIRED=(
     CONFIG_X86_PLATFORM_DEVICES=y
     CONFIG_ACPI_WMI=y
-    CONFIG_X86_PLATFORM_DRIVERS_DELL=y
     CONFIG_X86_PLATFORM_DRIVERS_HP=y
     CONFIG_THINKPAD_LMI=y
-    CONFIG_DELL_WMI_SYSMAN=y
     CONFIG_HP_BIOSCFG=y
     CONFIG_FW_ATTR_CLASS=y
 )
 # The "default m" drivers whose prompt oldconfig would answer with y.
 OFF=(
     CONFIG_WMI_BMOF
+    CONFIG_HP_ACCEL
+    CONFIG_HP_WMI
+)
+
+REQUIRED_X64=(
+    CONFIG_X86_PLATFORM_DRIVERS_DELL=y
+    CONFIG_DELL_WMI_SYSMAN=y
+)
+OFF_X64=(
     CONFIG_DCDBAS
     CONFIG_DELL_RBU
     CONFIG_DELL_SMBIOS
     CONFIG_DELL_SMO8800
     CONFIG_DELL_WMI_AIO
     CONFIG_DELL_WMI_DDV
-    CONFIG_HP_ACCEL
-    CONFIG_HP_WMI
+)
+OFF_X86=(
+    CONFIG_X86_PLATFORM_DRIVERS_DELL
 )
 
 fails=0
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 
 checkConfig() {
-    local file="$1" sym
+    local file="$1" arch="$2" sym
+    local required=("${REQUIRED[@]}") off=("${OFF[@]}")
+    if [[ $arch == x64 ]]; then
+        required+=("${REQUIRED_X64[@]}")
+        off+=("${OFF_X64[@]}")
+    else
+        off+=("${OFF_X86[@]}")
+    fi
     [[ -f $file ]] || { bad "[$file] file not found"; return; }
-    for sym in "${REQUIRED[@]}"; do
+    for sym in "${required[@]}"; do
         grep -qxF "$sym" "$file" || bad "[$file] missing: $sym"
     done
-    for sym in "${OFF[@]}"; do
+    for sym in "${off[@]}"; do
         grep -qxF "# $sym is not set" "$file" || bad "[$file] must be written as not set: $sym"
     done
     echo "  checked $file"
 }
 
 for arch in x64 x86; do
-    checkConfig "$dir/kernel$arch.config"
+    checkConfig "$dir/kernel$arch.config" "$arch"
     built="$REPO/kernelsource$arch/.config"
     if [[ $checkBuilt -eq 1 ]]; then
         if [[ -f $built ]]; then
-            checkConfig "$built"
+            checkConfig "$built" "$arch"
         else
             echo "NOTE: no $built, build first"
         fi
@@ -88,6 +111,8 @@ for vendor in Dell HP; do
     grep -qF "+		pr_debug(\"Unable to run on non-$vendor system" "$REPO/patch/kernel/linux.patch" \
         || bad "[linux.patch] the non-$vendor line still prints on every client"
 done
+grep -qxF '+subsys_initcall(fw_attributes_class_init);' "$REPO/patch/kernel/linux.patch" \
+    || bad "[linux.patch] the class starts after the Dell and HP drivers"
 
 echo
 if [[ $fails -eq 0 ]]; then

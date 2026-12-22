@@ -210,7 +210,7 @@ tests/checks/partclone-status-patch.sh  # FOG's partclone patch: fogLogStatusFil
 tests/checks/secureboot-config.sh   # kernel configs carry the Secure Boot hardening symbols (ADR-0010)
 tests/checks/pcie-aspm-config.sh    # kernel configs can control PCIe ASPM (ADR-0013)
 tests/checks/acpi-battery-config.sh # kernel configs build in ACPI AC/battery; x64/x86 keep PM, suspend, hibernation, intel_idle off (fogproject#2802)
-tests/checks/bios-settings-config.sh # x64/x86 build in think-lmi, dell-wmi-sysman and hp-bioscfg, and none of the laptop drivers their menus default to; linux.patch silences the non-Dell/non-HP lines (fogproject#3137)
+tests/checks/bios-settings-config.sh # x64 builds in think-lmi, dell-wmi-sysman and hp-bioscfg, x86 all but the Dell one, and none of the laptop drivers their menus default to; linux.patch starts the class before the drivers and silences the non-Dell/non-HP lines (fogproject#3137)
 tests/checks/bios-settings.sh       # fog.biossettings on a fake /sys: values, choices, password state, no serial number or password in the output (fogproject#3137)
 tests/checks/initrd-format.sh       # each arch's kernel can unpack the init build.sh ships
 tests/checks/arm64-platform-config.sh  # arm64 kernel describes a real ARM platform (ADR-0015)

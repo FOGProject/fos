@@ -1293,3 +1293,16 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
  		return -ENODEV;
  	}
  
+--- a/drivers/platform/x86/firmware_attributes_class.c
++++ b/drivers/platform/x86/firmware_attributes_class.c
+@@ -14,7 +14,9 @@ static __init int fw_attributes_class_init(void)
+ {
+ 	return class_register(&firmware_attributes_class);
+ }
+-module_init(fw_attributes_class_init);
++/* FOG: built in, dell/ and hp/ link before this file, so module_init runs
++ * after both drivers and their device_create() fails. */
++subsys_initcall(fw_attributes_class_init);
+ 
+ static __exit void fw_attributes_class_exit(void)
+ {

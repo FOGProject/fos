@@ -670,8 +670,8 @@ tests/checks/acpi-battery-config.sh
                               # stay off on x64/x86 (arm64 needs CONFIG_PM)
 tests/checks/bios-settings-config.sh
                               # configs/kernel{x64,x86}.config build in the BIOS
-                              # settings drivers of Lenovo, Dell and HP, and
-                              # write their "default m" neighbors as not set
+                              # settings drivers of Lenovo, HP and (x64) Dell,
+                              # and write their "default m" neighbors as not set
                               # (FOS has no modules, so m becomes y)
                               # (fogproject#3137)
 tests/checks/bios-settings.sh
