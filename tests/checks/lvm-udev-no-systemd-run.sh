@@ -73,6 +73,18 @@ if [[ -n $target ]]; then
     fi
 fi
 
+# 4. Every config that builds lvm2 runs post-build.sh, or its image keeps the
+#    rule unchanged. fsx86 had no post-build script before fos#301.
+for cfg in "$ROOT"/configs/*.config; do
+    grep -qx 'BR2_PACKAGE_LVM2=y' "$cfg" || continue
+    name=$(basename "$cfg")
+    if grep -qx 'BR2_ROOTFS_POST_BUILD_SCRIPT="board/FOG/FOS/post-build.sh"' "$cfg"; then
+        pass "$name builds lvm2 and runs post-build.sh"
+    else
+        fail "$name builds lvm2 but does not run board/FOG/FOS/post-build.sh"
+    fi
+done
+
 echo
 if [[ $fails -eq 0 ]]; then
     echo "PASS: no udev rule calls systemd-run"
