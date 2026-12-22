@@ -133,6 +133,15 @@ why=""
 [[ -e $SANDBOX/etc/resolv.conf ]] && why="wrote resolv.conf"
 note "staticip= works alone" "$why"
 
+# 2b. A later empty word does not erase a value.
+boot eth0 staticip=192.168.1.50/24 staticgw=192.168.1.1 staticdns=1.1.1.1 staticip= staticgw= staticdns=
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc"
+[[ $(count '^udhcpc') -ne 0 ]] && why="sent a DHCP request"
+[[ $(count '^ip route replace default via 192\.168\.1\.1 dev eth0$') -ne 1 ]] && why="lost the gateway"
+[[ $(cat "$SANDBOX/etc/resolv.conf" 2>/dev/null) == "nameserver 1.1.1.1" ]] || why="lost the DNS server"
+note "a later empty word does not erase a value" "$why"
+
 # 3. The second card reaches the server. The first one loses the address first.
 boot eth1 staticip=192.168.1.50/24 staticgw=192.168.1.1
 why=""

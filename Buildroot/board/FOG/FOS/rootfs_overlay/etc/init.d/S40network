@@ -89,10 +89,11 @@ readStaticOptions() {
         # A quote before the name is not part of the name. The quote after the
         # value stays, so staticConfigError refuses the value.
         word=${word#[\"\']}
+        # An empty value counts as not set, so it never replaces a real one.
         case $word in
-            staticip=*) staticip=${word#*=} ;;
-            staticgw=*) staticgw=${word#*=} ;;
-            staticdns=*) staticdns=${word#*=} ;;
+            staticip=?*) staticip=${word#*=} ;;
+            staticgw=?*) staticgw=${word#*=} ;;
+            staticdns=?*) staticdns=${word#*=} ;;
         esac
     done
 }
