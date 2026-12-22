@@ -4338,7 +4338,7 @@ sbStateField() {
         || . /usr/share/fog/lib/secureboot-funcs.sh 2>/dev/null \
         || return 0
     declare -F sbState >/dev/null 2>&1 || return 0
-    echo "&sbstate=$(sbState)"
+    echo "&sbstate=$(sbState strict)"
 }
 # Prints "&fogreporttoken=<token>" for a report post, or nothing
 # (fogproject#2549). The six report endpoints write only when the post carries
