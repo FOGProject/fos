@@ -605,7 +605,7 @@ note "17n. a failed read removes a stale hinfo.continue" "$([[ $out == stale ]] 
 S99BIN="$SANDBOX/s99bin"
 mkdir -p "$S99BIN"
 CMD99="$SANDBOX/cmdline99"
-for c in fog fog.debug reboot poweroff loadkeys mdadm; do
+for c in fog fog.debug fog.fwupdate reboot poweroff loadkeys mdadm; do
     printf '#!/bin/bash\necho "%s $*" >> "$SANDBOX/s99.log"\n' "$c" > "$S99BIN/$c"
     chmod +x "$S99BIN/$c"
 done
@@ -634,6 +634,8 @@ sed -e "s#$CMDLINE#$CMD99#g" \
 sed -e '/^\[\[ ! -h \/dev\//d' \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs99.sh#" \
     -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
+    -e "s#^\( *\)resolveShutdown\$#\1resolveShutdown $SANDBOX/shutdown.fog#" \
+    -e "s#^\( *\)continueIntoFirmware\$#\1continueIntoFirmware $SANDBOX/next.fog#" \
     "$OVERLAY/etc/init.d/S99fog" > "$SANDBOX/S99fog.test"
 # s99 <kernel args> <server reply lines> -- prints the commands S99fog ran.
 s99() {
@@ -682,6 +684,51 @@ err=""
 [[ $got == *"poweroff"* && $got != *"fog.debug"* && ! -e $SANDBOX/s99.hostinfo ]] \
     || err="kernel shutdown=1 without taskinfo did not power off alone: $got"
 note "18e. S99fog without taskinfo: kernel shutdown is used, no request" "$err"
+
+# --- 19. a firmware update queued behind the deploy (fogproject#3147) -------
+# "fog" ends the deploy: fog.imgcomplete left next.fog and shutdown 0. The
+# firmware task runs before the final action and leaves the real answer.
+cat > "$S99BIN/fog" <<'EOF'
+#!/bin/bash
+echo "fog $*" >> "$SANDBOX/s99.log"
+[[ -n $FAKE_NEXT ]] && echo "$FAKE_NEXT" > "$SANDBOX/next.fog"
+echo 0 > "$SANDBOX/shutdown.fog"
+EOF
+cat > "$S99BIN/fog.fwupdate" <<'EOF'
+#!/bin/bash
+echo "fog.fwupdate $*" >> "$SANDBOX/s99.log"
+cp "$SANDBOX/hinfo.continue" "$SANDBOX/fw.vars"
+ls "$SANDBOX/hinfo.txt" "$SANDBOX/next.fog" > "$SANDBOX/fw.left" 2>/dev/null
+echo 1 > "$SANDBOX/shutdown.fog"
+EOF
+# The last statement of a real reply for the firmware task.
+S99_FW="[[ -z \$fwdecisions ]] && export fwdecisions='W10='
+[[ -z \$hostadpass ]] && export hostadpass='sekrit'"
+export FAKE_NEXT=firmware
+rm -f "$SANDBOX/next.fog" "$SANDBOX/fw.vars"
+got=$(s99 "type=down taskinfo=1" "$S99_FW")
+err=""
+[[ $got =~ "fog ,".*"fog.fwupdate ,".*"poweroff ," ]] || err="order is '$got'"
+[[ $(wc -l < "$SANDBOX/s99.hostinfo" 2>/dev/null) == 2 ]] || err="$err; the variables of the new task were not fetched once"
+[[ ! -s $SANDBOX/fw.left ]] || err="$err; left behind: $(tr '\n' ' ' < "$SANDBOX/fw.left")"
+vars=$(type=down; fwafter=""; mode=""; . "$SANDBOX/fw.vars"; echo "$type|$mode|$fwafter|$fwdecisions|$hostadpass")
+[[ $vars == "|fwupdate|1|W10=|" ]] || err="$err; the variables are '$vars'"
+note "19. S99fog: X-FOG-Next runs fog.fwupdate after the deploy, with its own variables, then the final action of that task" "$err"
+
+export FAKE_NEXT=""
+got=$(s99 "type=down taskinfo=1 shutdown=1" "$S99_FW")
+err=""
+[[ $got != *fog.fwupdate* && $got == *"reboot -f"* ]] || err="got '$got'"
+note "19b. S99fog: with no firmware update queued, the deploy ends as before" "$err"
+
+# The host cannot get its variables: no firmware work, and a reboot (never a
+# power-off) so the waiting task runs at the next network boot.
+export FAKE_NEXT=firmware
+sed -i 's#^    printf .*KEY.*#    exit 7#' "$S99BIN/fog.curl"
+got=$(s99 "type=down shutdown=1" "$S99_FW")
+err=""
+[[ $got != *fog.fwupdate* && $got == *"reboot -f"* && $got != *poweroff* ]] || err="got '$got'"
+note "19c. S99fog: the variables do not arrive, so the host reboots into the waiting task" "$err"
 
 echo
 echo "passed: $PASS   failed: $FAIL"

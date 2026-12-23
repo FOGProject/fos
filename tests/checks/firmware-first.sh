@@ -242,7 +242,7 @@ reset() {
         *) cp "$FIXTURE_ORIG" "$FIX/getdevices.json" ;;
     esac
     FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST="" FAKE_UMOUNT_FAIL=""
-    FAKE_META_WHY="" FAKE_GO=""
+    FAKE_META_WHY="" FAKE_GO="" FWAFTER=""
 }
 # The host restarts after a capsule run: /tmp is gone, the logs start again,
 # and the firmware applies each staged capsule. The ESP stays.
@@ -261,7 +261,8 @@ run() {
         export PATH="$FWBIN:$STUBBIN:$PATH"
         export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL FAKE_META_WHY FAKE_GO
         export ORDER_LOG="$SANDBOX/order.log"
-        unset FWUPD_UEFI_ESP_PATH fwfirst
+        unset FWUPD_UEFI_ESP_PATH fwfirst fwafter
+        [[ -n $FWAFTER ]] && export fwafter="$FWAFTER"
         [[ -n $FWFIRST ]] && export fwfirst="$FWFIRST"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" img=testimg
         bash "$SANDBOX/$1" < /dev/null
@@ -506,6 +507,41 @@ run fog.download
 why=""
 grep -q 'fwfirst' "$SANDBOX/curl.log" && why="the check-in sent fwfirst"
 note "a deploy without the firmware step does not send fwfirst" "$why"
+
+# 19. fwafter=1 (fogproject#3147): the update follows a deploy in the same boot.
+# No prompt, and its own answer replaces the one the deploy left for S99fog.
+reset nocap
+host_windows
+FWAFTER=1
+echo 0 > "$SANDBOX/tmp/shutdown.fog"
+echo 'echo "complete" >> "$SANDBOX/order.log"; serverShutdown=1' > "$SANDBOX/nonimgcomplete.stub"
+run fog.fwupdate
+why=$(in_order checkin scan post install scan post complete)
+[[ $OUT != *"Press [Enter]"* ]] || why=$(join_why "$why" "it waits at the prompt")
+[[ $(cat "$SANDBOX/tmp/shutdown.fog") == 1 ]] || why=$(join_why "$why" "shutdown.fog is '$(cat "$SANDBOX/tmp/shutdown.fog")'")
+note "after a deploy: no prompt, and the firmware task decides the final action" "$why"
+
+# 20. The same with a capsule: the reboot comes first, and the task log says
+# that the result is still open.
+reset cod
+host_windows
+FWAFTER=1
+echo 0 > "$SANDBOX/tmp/shutdown.fog"
+run fog.fwupdate
+why=$(in_order checkin report reboot)
+[[ $(count complete) -eq 0 ]] || why=$(join_why "$why" "the task completed before the capsule was judged")
+report_has "type=warning" "The result is not verified" || why=$(join_why "$why" "the report is '$(cat "$SANDBOX/report.log" 2> /dev/null)'")
+note "after a deploy, with a capsule: the task log says the result is open, then the reboot" "$why"
+
+# 21. A Firmware Update task of its own keeps its prompt, sends no such report
+# and leaves shutdown.fog alone.
+reset nocap
+host_windows
+run fog.fwupdate
+why=""
+[[ $OUT == *"Press [Enter]"* ]] || why="no prompt"
+[[ ! -e $SANDBOX/tmp/shutdown.fog && $(count report) -eq 0 ]] || why=$(join_why "$why" "it wrote shutdown.fog or a report")
+note "a Firmware Update task without a deploy is unchanged" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

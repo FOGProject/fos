@@ -7,6 +7,8 @@
 #
 #   curl_writeout <http_code> <x-fog-shutdown value> <curl argv...>
 #
+# FAKE_NEXT is the x-fog-next value, empty when unset (an absent header).
+#
 # Prints the -w string with its variables expanded, and nothing when there is no
 # -w. Returns 99 when the string uses a variable the double does not know. The
 # stub exits with it, callServer sees a transport failure (its curl stderr goes
@@ -20,6 +22,7 @@ curl_writeout() {
         shift
     done
     out="${fmt//'%header{x-fog-shutdown}'/$shut}"
+    out="${out//'%header{x-fog-next}'/${FAKE_NEXT-}}"
     out="${out//'%{http_code}'/$code}"
     if [[ $out == *'%{'* || $out == *'%header{'* ]]; then
         echo "curl double: unknown write-out variable in: $fmt" >&2
