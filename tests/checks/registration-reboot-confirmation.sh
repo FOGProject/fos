@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+overlay="$root/Buildroot/board/FOG/FOS/rootfs_overlay"
+source "$overlay/usr/share/fog/lib/secureboot-funcs.sh"
+
+if sbRegistrationRebootPrompt </dev/null >/dev/null; then
+    echo 'FAIL: a missing console permitted a reboot' >&2
+    exit 1
+fi
+
+for caller in fog.auto.reg fog.man.reg; do
+    grep -Fxq 'sbEnrollAtRegistration "$registrationIdentity" && sbConfirmRegistrationReboot' \
+        "$overlay/bin/$caller"
+done
+
+sbRegistrationRebootPrompt() { return 99; }
+reboot() { exit 90; }
+sleep() { exit 91; }
+
+unset sbregconfirmreboot
+sbOutcome=db
+sbConfirmRegistrationReboot
+sbregconfirmreboot=0
+sbConfirmRegistrationReboot
+sbregconfirmreboot=1
+for sbOutcome in '' trusted mok; do
+    sbConfirmRegistrationReboot
+done
+
+# Simulate Wait, Escape/dialog error, then confirmation. A reboot failure
+# must lead to a new confirmation. Success must never return to registration.
+sbOutcome=db
+attempts=0
+reboots=0
+sbRegistrationRebootPrompt() {
+    attempts=$((attempts + 1))
+    case "$attempts" in
+        1) return 1 ;;
+        2) return 255 ;;
+        3|4) return 0 ;;
+    esac
+    exit 92
+}
+reboot() {
+    [[ "$1" == -f && "$attempts" -ge 3 ]] || exit 93
+    reboots=$((reboots + 1))
+    [[ "$reboots" == 2 ]]
+}
+sleep() {
+    if [[ "$1" == 60 ]]; then
+        [[ "$attempts" == 4 && "$reboots" == 2 ]] || exit 94
+        exit 0
+    fi
+}
+(
+    sbConfirmRegistrationReboot
+    exit 95
+)
+echo 'PASS registration reboot confirmation'

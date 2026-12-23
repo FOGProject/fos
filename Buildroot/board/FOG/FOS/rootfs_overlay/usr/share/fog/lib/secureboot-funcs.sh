@@ -1026,3 +1026,34 @@ sbEnrollAtRegistration() {
     sbRegistrationNonce=""
     return "$rc"
 }
+
+# The client has finished enrollment and reporting before asking to reboot.
+# Never fall through to task continuation or S99fog's automatic reboot here.
+sbConfirmRegistrationReboot() {
+    [[ ${sbregconfirmreboot:-} == 1 && ${sbOutcome:-} == db ]] || return 0
+
+    while :; do
+        if sbRegistrationRebootPrompt; then
+            if reboot -f; then
+                while :; do sleep 60; done
+            fi
+            echo " * Reboot failed. Confirm to try again."
+        fi
+        sleep 1
+    done
+}
+
+sbRegistrationRebootPrompt() {
+    local message answer
+    [[ -t 0 && -t 1 ]] || return 1
+    message="Secure Boot enrollment completed. A reboot is required.
+
+If needed, enable Secure Boot in UEFI Setup. Boot from PXE again to continue."
+    if command -v whiptail >/dev/null 2>&1; then
+        whiptail --title "FOG Registration" --yes-button "Reboot" \
+            --no-button "Wait" --defaultno --yesno "$message" 12 70
+        return $?
+    fi
+    printf '\n%s\nType yes to reboot: ' "$message"
+    IFS= read -r answer && [[ $answer == yes ]]
+}
