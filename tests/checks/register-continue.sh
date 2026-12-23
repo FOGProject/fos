@@ -630,6 +630,7 @@ chmod +x "$S99BIN/fog.curl"
 # answers from $MAC (the real one reads the NICs).
 sed -e "s#$CMDLINE#$CMD99#g" \
     -e 's#^getMACAddresses() {#getMACAddresses() { echo "$MAC"; return 0#' \
+    -e "s#/tmp/shutdown\.fog#$SANDBOX/shutdown.fog#g" \
     "$SANDBOX/funcs.sh" > "$SANDBOX/funcs99.sh"
 sed -e '/^\[\[ ! -h \/dev\//d' \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs99.sh#" \
@@ -699,6 +700,7 @@ cat > "$S99BIN/fog.fwupdate" <<'EOF'
 echo "fog.fwupdate $*" >> "$SANDBOX/s99.log"
 cp "$SANDBOX/hinfo.continue" "$SANDBOX/fw.vars"
 ls "$SANDBOX/hinfo.txt" "$SANDBOX/next.fog" > "$SANDBOX/fw.left" 2>/dev/null
+[[ -n $FAKE_FW_FAIL ]] && exit 1
 echo 1 > "$SANDBOX/shutdown.fog"
 EOF
 # The last statement of a real reply for the firmware task.
@@ -714,6 +716,17 @@ err=""
 vars=$(type=down; fwafter=""; mode=""; . "$SANDBOX/fw.vars"; echo "$type|$mode|$fwafter|$fwdecisions|$hostadpass")
 [[ $vars == "|fwupdate|1|W10=|" ]] || err="$err; the variables are '$vars'"
 note "19. S99fog: X-FOG-Next runs fog.fwupdate after the deploy, with its own variables, then the final action of that task" "$err"
+
+# handleError ends the firmware task: no answer of its own. The 0 of the deploy
+# must not reboot a host that has to power off.
+export FAKE_FW_FAIL=1
+got=$(s99 "type=down shutdown=1" "$S99_FW")
+err=""
+[[ $got == *"fog.fwupdate ,"*"poweroff ,"* && $got != *reboot* ]] || err="with shutdown on: '$got'"
+got=$(s99 "type=down" "$S99_FW")
+[[ $got == *"fog.fwupdate ,"*"reboot -f,"* && $got != *poweroff* ]] || err="$err; with shutdown off: '$got'"
+note "19a. S99fog: a firmware update that fails keeps the shutdown choice of the task" "$err"
+unset FAKE_FW_FAIL
 
 export FAKE_NEXT=""
 got=$(s99 "type=down taskinfo=1 shutdown=1" "$S99_FW")

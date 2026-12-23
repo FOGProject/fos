@@ -4189,7 +4189,10 @@ continueIntoFirmware() {
     writeHostInfoOverride
     printf 'export type=\nexport mode=fwupdate\nexport fwafter=1\n' >> /tmp/hinfo.continue
     # The reply can hold the join password.
-    rm -f /tmp/hinfo.txt
+    # /tmp/shutdown.fog still holds the 0 of the deploy. fog.fwupdate writes its
+    # own answer when it completes. When it fails, there is none, and the
+    # shutdown=1 of the task counts.
+    rm -f /tmp/hinfo.txt /tmp/shutdown.fog
     fog.fwupdate
     return 0
 }
