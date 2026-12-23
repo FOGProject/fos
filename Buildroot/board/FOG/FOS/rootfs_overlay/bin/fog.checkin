@@ -70,6 +70,13 @@ checkin() {
             dots "Attempting to check in"
             continue
         fi
+        if [[ $res == "##@FAIL "* ]]; then
+            # Waiting cannot help: a multicast session went on while this host
+            # updated its firmware (fogproject#3147). The task fails with the
+            # server's reason, before the disk is written.
+            echo "Failed"
+            handleError "${res#\#\#@FAIL } ($0)\n   Args Passed: $*"
+        fi
         if [[ $res == "##@GO nofirmware" ]]; then
             # The server took the firmware step away after this boot started
             # (fogproject#3147). Its task log has the reason.

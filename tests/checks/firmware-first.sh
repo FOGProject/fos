@@ -147,6 +147,11 @@ case $url in
         else
             echo "checkin" >> "$SANDBOX/order.log"
         fi ;;
+    *service/mc_checkin.php)
+        # The firmware step of a multicast deploy. Anything else is wrong here:
+        # the check-in stub posts to Pre_Stage1.php.
+        [[ $data == *'&fwstage=1' ]] && echo "stage" >> "$SANDBOX/order.log"
+        body="${FAKE_STAGE:-##@GO}" ;;
     *service/taskerror.php)
         printf '%s' "$fields" >> "$SANDBOX/report.log"
         echo "report" >> "$SANDBOX/order.log" ;;
@@ -242,7 +247,7 @@ reset() {
         *) cp "$FIXTURE_ORIG" "$FIX/getdevices.json" ;;
     esac
     FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST="" FAKE_UMOUNT_FAIL=""
-    FAKE_META_WHY="" FAKE_GO="" FWAFTER=""
+    FAKE_META_WHY="" FAKE_GO="" FWAFTER="" FAKE_STAGE=""
 }
 # The host restarts after a capsule run: /tmp is gone, the logs start again,
 # and the firmware applies each staged capsule. The ESP stays.
@@ -259,7 +264,7 @@ run() {
     OUT="$(
         set +u
         export PATH="$FWBIN:$STUBBIN:$PATH"
-        export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL FAKE_META_WHY FAKE_GO
+        export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL FAKE_META_WHY FAKE_GO FAKE_STAGE
         export ORDER_LOG="$SANDBOX/order.log"
         unset FWUPD_UEFI_ESP_PATH fwfirst fwafter
         [[ -n $FWAFTER ]] && export fwafter="$FWAFTER"
@@ -542,6 +547,68 @@ why=""
 [[ $OUT == *"Press [Enter]"* ]] || why="no prompt"
 [[ ! -e $SANDBOX/tmp/shutdown.fog && $(count report) -eq 0 ]] || why=$(join_why "$why" "it wrote shutdown.fog or a report")
 note "a Firmware Update task without a deploy is unchanged" "$why"
+
+# 22. fwfirst=mc (fogproject#3147): a multicast deploy updates before the
+# check-in that joins its session, and that check-in does not ask again.
+reset nocap
+host_windows
+FWFIRST=mc
+run fog.download
+why=$(in_order stage scan post install scan post umount checkin checkimgvar deploy)
+[[ $(count stage) -eq 1 && $(count checkin) -eq 1 && $(count reboot) -eq 0 ]] || why=$(join_why "$why" "counts stage/checkin/reboot: $(count stage)/$(count checkin)/$(count reboot)")
+grep -q 'fwfirst' "$SANDBOX/curl.log" && why=$(join_why "$why" "a check-in sent fwfirst")
+note "multicast: the firmware step, then one check-in that joins, then the deploy" "$why"
+
+# 23. A capsule: the host reboots and has not joined.
+reset cod
+host_windows
+FWFIRST=mc
+run fog.download
+why=$(in_order stage scan post install scan post umount reboot)
+[[ $(count checkin) -eq 0 && $(count deploy) -eq 0 ]] || why=$(join_why "$why" "joined or deployed before the capsule reboot")
+note "multicast, capsule staged: the reboot comes before the host joins" "$why"
+
+# 24. The next boot judges the capsule, then joins.
+next_boot applied
+FWFIRST=mc
+run fog.download
+why=$(in_order stage scan post umount checkin checkimgvar deploy)
+[[ $(count reboot) -eq 0 && $OUT == *"Checking the capsules staged before the reboot"* ]] || why=$(join_why "$why" "no second pass, or a second reboot")
+note "multicast, back from the capsule reboot: second pass, then the host joins" "$why"
+
+# 25. The server leaves the step out.
+reset nocap
+host_windows
+FWFIRST=mc
+FAKE_STAGE="##@GO nofirmware"
+run fog.download
+why=""
+[[ $(order) == "stage checkin checkimgvar deploy mounts=0 " && ! -e $SANDBOX/fwupdtool.calls ]] || why="order is '$(order)'"
+note "multicast, ##@GO nofirmware: no firmware step, the host joins" "$why"
+
+# 26. No usable answer: the host does not wait for firmware for ever.
+reset nocap
+host_windows
+FWFIRST=mc
+FAKE_STAGE="Failed to update Task"
+run fog.download
+why=""
+[[ $(count stage) -eq 10 && $(count checkin) -eq 1 && $(count scan) -eq 0 && $(order) == *"checkin checkimgvar deploy mounts=0 " ]] || why="order is '$(order)'"
+[[ $OUT == *"No firmware updates: "*"Failed to update Task"* ]] || why=$(join_why "$why" "no reason on the screen")
+note "multicast, no usable answer: ten tries, then the host joins" "$why"
+
+# 27. ##@FAIL: the session started without the host. The task fails with the
+# server's reason, and the disk is not touched.
+reset nocap
+host_windows
+FWFIRST=mc
+FAKE_GO="##@FAIL The multicast session started"
+run fog.download
+why=$(in_order stage scan umount checkin report)
+[[ $(count deploy) -eq 0 && $(count checkin) -eq 1 ]] || why=$(join_why "$why" "it deployed or asked again")
+report_has "type=error" "The multicast session started" || why=$(join_why "$why" "the report is '$(cat "$SANDBOX/report.log" 2> /dev/null)'")
+grep -q '##@FAIL' "$SANDBOX/report.log" && why=$(join_why "$why" "the report has the marker")
+note "##@FAIL: the task fails with the reason, before the deploy" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"
