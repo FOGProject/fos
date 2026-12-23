@@ -70,6 +70,12 @@ checkin() {
             dots "Attempting to check in"
             continue
         fi
+        if [[ $res == "##@GO nofirmware" ]]; then
+            # The server took the firmware step away after this boot started
+            # (fogproject#3147). Its task log has the reason.
+            fwfirst=0
+            res="##@GO"
+        fi
         if [[ $res != "##@GO" ]]; then
             echo "Failed"
             debugPause
@@ -97,6 +103,9 @@ sysuuid=${sysuuid,,}
 poststring="sysuuid=${sysuuid}&mac=$mac&type=$type"
 # The Secure Boot state (fogproject#3176). See sbStateField().
 poststring="${poststring}$(sbStateField)"
+# This boot has the firmware step. A server that took it away since then answers
+# "##@GO nofirmware" (fogproject#3147); an older server ignores the field.
+[[ $fwfirst == 1 ]] && poststring="${poststring}&fwfirst=1"
 # The boot token names the hostless task of an unregistered or pending host. The
 # server looks it up before it looks for a host, so it goes on every call.
 [[ -n $fogtoken ]] && poststring="${poststring}&fogtoken=$fogtoken"
