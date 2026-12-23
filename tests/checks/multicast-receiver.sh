@@ -44,7 +44,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 
 # The real functions, with the hardcoded /tmp paths moved into the sandbox.
-for fn in mcStartTimeout checkStreamIdentity writeImage; do
+for fn in mcStartTimeout mcNoSender checkStreamIdentity mcReceiverSettings mcOpenStream mcConnectFirst writeImage; do
     awk "/^$fn\\(\\) *\\{/,/^\\}/" "$FUNCS"
 done | sed "s#/tmp/#$tmp/#g" > "$tmp/fns.sh"
 grep -q 'start-timeout' "$tmp/fns.sh"
@@ -62,7 +62,8 @@ printf '#!/bin/bash\ncat\n' > "$tmp/bin/zstdmt"
 printf '#!/bin/bash\n[[ -n $(cat) ]]\n' > "$tmp/bin/partclone.restore"
 chmod +x "$tmp/bin/"*
 
-# $1 = mcastMaxWait ("-" for unset), $2 = mcstreamidcap
+# $1 = mcastMaxWait ("-" for unset), $2 = mcstreamidcap, $3 = "first" to start
+# the receiver from mcConnectFirst instead of writeImage
 # Leaves the argv in $tmp/argv and the handleError text in $tmp/msg.
 run_case() {
     rm -f "$tmp/argv" "$tmp/msg" "$tmp/pigz1" "$tmp/mcraw"
@@ -73,6 +74,9 @@ run_case() {
         port=9000 storageip=10.0.0.1 imgFormat=5 mcstreamidcap="$2"
         [[ $1 != - ]] && mcastMaxWait="$1"
         . "$tmp/fns.sh"
+        usleep() { :; }
+        mcFindFirstFile() { mcfirstfile='d1p1.img'; }
+        [[ ${3:-} == first ]] && mcConnectFirst "$tmp"
         writeImage 'd1p1.img' /dev/null yes
     ) >/dev/null 2>&1
     # The receiver runs in the background; give it a moment to record.
@@ -121,6 +125,20 @@ for path in yes no; do
     run_case 10 "$path"
     ck "$label: the portbase and rendezvous address are still passed" \
         "$([[ $(argv) == *"--portbase 9000"* && $(argv) == *"--mcast-rdv-address 10.0.0.1"* ]] && echo 1 || echo 0)"
+    ck "$label: a receiver that writeImage starts does not say that the disk is untouched" \
+        "$([[ $(cat "$tmp/msg" 2>/dev/null) != *'wrote nothing'* ]] && echo 1 || echo 0)"
+
+    # The receiver of the first stream, which starts before the disk is
+    # written (fogproject#3538), gets the same command line.
+    want=$(argv)
+    run_case 10 "$path" first
+    ck "$label: the first receiver gets the same command line" \
+        "$([[ -n $want && $(argv) == "$want" ]] && echo 1 || echo 0)"
+    ck "$label: with no data it says no sender answered and that the disk is untouched" \
+        "$([[ $(cat "$tmp/msg" 2>/dev/null) == *"No multicast sender answered on port 9000 within 720 seconds"*'wrote nothing to the disk'* ]] && echo 1 || echo 0)"
+    run_case - "$path" first
+    ck "$label: the first receiver waits without a limit when the server sends no mcastMaxWait" \
+        "$([[ -s $tmp/argv && $(argv) != *start-timeout* ]] && echo 1 || echo 0)"
 done
 
 # --- an empty receiver output ------------------------------------------

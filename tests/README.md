@@ -66,7 +66,10 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refuses on a
                               # reformats an NVMe target to the image's sector
                               # size when it exposes a matching LBA format, and
                               # names the device class (eMMC/UFS/virtual/NVMe)
-                              # in the refusal when the target's size is fixed
+                              # in the refusal when the target's size is fixed.
+                              # With the first multicast stream open, one
+                              # countdown serves all disks, and each disk is
+                              # named before it is formatted (fogproject#3538)
 tests/checks/fill-engine.sh   # the whole-disk fill engine (processSfdisk +
                               # fillSfdiskWithPartitions + fill_disk in the awk):
                               # 4Kn sector-size rescaling keeps a small partition
@@ -800,6 +803,20 @@ tests/checks/multicast-receiver.sh
                               # reported as "no multicast sender answered"
                               # rather than a stream mismatch against ''.
                               # See fos#48
+tests/checks/multicast-connect-first.sh
+                              # A multicast deploy joins the session before the
+                              # disk is written. The end of the shipped
+                              # fog.download runs with stubs: with no data, or
+                              # with the second partition's stream,
+                              # preparePartitions is never reached. With the
+                              # right stream it is, writeImage() starts no
+                              # second receiver, and the stream arrives
+                              # complete. Debug, MBR only and unicast deploys
+                              # keep their order. mcFindFirstFile() is compared
+                              # with the first file of the real restore for
+                              # each image layout. FOS_TEST_FUNCS= and
+                              # FOS_TEST_DOWNLOAD= test other copies.
+                              # See fogproject#3538
 tests/checks/graphics-names.sh
                               # getGraphics() keeps a vendor name that holds a
                               # comma whole, and each product with its vendor.

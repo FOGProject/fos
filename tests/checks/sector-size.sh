@@ -275,6 +275,104 @@ run_case "sata mismatch -> refuse without class hint" 512 abort /dev/sdb "" "UFS
 new_imgdir 22; write_dump "$IMGDIR/d1.minimum.partitions" 4096
 run_case "unclassifiable sd disk -> plain refuse" 512 abort /dev/sdz "" "UFS device"
 
+# --- Several NVMe disks in one mpa deploy (fogproject#3538). With the first
+# --- multicast stream open, the session waits for this computer, so one
+# --- countdown serves every disk. Its warning must name each disk before that
+# --- disk is formatted. Unicast and debug keep one countdown for each disk.
+
+# The shipped preparePartitions() runs the disks in its own order.
+awk '/^preparePartitions\(\) *\{/,/^\}/' "$REPO_LIB/../../../../bin/fog.download" > "$SANDBOX/prepare.sh"
+
+# many_case <name> <mcFirstOpen> <disks> <want events> [mode]
+# A disk is 512 until it is formatted, and only NVMe disks have a 4096 format.
+# The events are FORMAT <disk> <named|UNNAMED>, SLEEPS <seconds> and ABORT.
+# mode "late" hides the format of nvme1n1 until nvme0n1 is formatted.
+many_case() {
+    local name="$1" open="$2" list="$3" want="$4" mode="${5:-}" got="" n=0 d=""
+    MANYOUT="$SANDBOX/many.out"
+    local ev="$SANDBOX/many.events"
+    rm -rf "$SANDBOX"/fmt.*; : > "$ev"; : > "$MANYOUT"
+    (
+        export PATH="$STUBBIN:$PATH"
+        . "$SANDBOX/funcs.sh"
+        . "$SANDBOX/prepare.sh"
+        handleError() { echo "ABORT" >> "$ev"; exit 1; }
+        restorePartitionTablesAndBootLoaders() { validateImageSectorSize "$1" "$2" "$3"; }
+        runPartprobe() { :; }
+        usleep() { echo "$1" >> "$SANDBOX/fmt.sleeps"; }
+        blockdev() { [[ -e $SANDBOX/fmt.${2##*/} ]] && echo 4096 || echo 512; }
+        nvme() {
+            if [[ $1 == id-ns ]]; then
+                echo 'lbaf  0 : ms:0   lbads:9  rp:0x1 (in use)'
+                [[ $mode == late && $2 == */nvme1n1 && ! -e $SANDBOX/fmt.nvme0n1 ]] || echo 'lbaf  1 : ms:0   lbads:12 rp:0x2'
+                return
+            fi
+            # What the screen shows at this moment, without the "dots" line of
+            # the format itself and the countdown.
+            if grep -E '^ \*\*\*|ERASE' "$MANYOUT" | grep -qw "$2"; then d=named; else d=UNNAMED; fi
+            echo "FORMAT ${2##*/} $d" >> "$ev"
+            : > "$SANDBOX/fmt.${2##*/}"
+        }
+        imgType=mpa imgPartitionType=all osid=50 osClass=linux disks="$list"
+        hd="${list%% *}" imagePath="$IMGDIR" mcFirstOpen="$open" nvmeWarned=""
+        preparePartitions
+    ) > "$MANYOUT" 2>/dev/null
+    [[ -e $SANDBOX/fmt.sleeps ]] && n=$(wc -l < "$SANDBOX/fmt.sleeps")
+    got="$(tr '\n' ',' < "$ev")SLEEPS $n"
+    if [[ $got == "$want" ]]; then
+        echo "PASS: $name"
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL: $name (got '$got', want '$want')"
+        FAIL=$((FAIL + 1))
+    fi
+}
+# out_has <name> <text> <count>: the last many_case printed text on count lines.
+out_has() {
+    local n=$(tr '\r' '\n' < "$MANYOUT" | grep -cF -- "$2")
+    if [[ $n -eq $3 ]]; then
+        echo "PASS: $1"
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL: $1 ($n lines with '$2', want $3)"
+        FAIL=$((FAIL + 1))
+    fi
+}
+new_imgdir many
+for n in 1 2 3; do write_dump "$IMGDIR/d$n.partitions" 4096; done
+write_dump "$IMGDIR/d4.partitions" 512
+THREE="/dev/nvme0n1 /dev/nvme1n1 /dev/nvme2n1"
+FORMATS="FORMAT nvme0n1 named,FORMAT nvme1n1 named,FORMAT nvme2n1 named"
+
+# 23. Three disks to reformat, and a fourth that matches its image.
+many_case "stream open: one countdown for three disks, each named first" yes "$THREE /dev/nvme3n1" "$FORMATS,SLEEPS 60"
+out_has "one prompt to power off" "You have 60 seconds to power off" 1
+out_has "the disk that matches its image is not named" "nvme3n1" 0
+
+# 24. No open stream: unicast and debug.
+many_case "no open stream: one countdown for each disk" "" "$THREE" "$FORMATS,SLEEPS 180"
+out_has "one prompt for each disk" "You have 60 seconds to power off" 3
+out_has "no warning names another disk" "FOS will also" 0
+
+# 25. One disk with the stream open: the same screen as without it.
+many_case "stream open, one disk" yes /dev/nvme0n1 "FORMAT nvme0n1 named,SLEEPS 60"
+cp "$MANYOUT" "$SANDBOX/one.open"
+many_case "no open stream, one disk" "" /dev/nvme0n1 "FORMAT nvme0n1 named,SLEEPS 60"
+if cmp -s "$MANYOUT" "$SANDBOX/one.open"; then
+    echo "PASS: one disk prints the same with and without an open stream"; PASS=$((PASS + 1))
+else
+    echo "FAIL: one disk prints a different warning with an open stream"; FAIL=$((FAIL + 1))
+fi
+
+# 26. A disk that could not be named in the first warning (its format list was
+# not readable then) gets its own countdown, never a silent format.
+many_case "stream open: a disk that was not named gets its own countdown" yes "/dev/nvme0n1 /dev/nvme1n1" \
+    "FORMAT nvme0n1 named,FORMAT nvme1n1 named,SLEEPS 120" late
+
+# 27. A mismatched disk that is not NVMe is never named, and still refuses.
+many_case "stream open: a SATA mismatch still refuses" yes "/dev/nvme0n1 /dev/sdb" "FORMAT nvme0n1 named,ABORT,SLEEPS 60"
+out_has "the SATA disk is not named for a reformat" "ERASE /dev/sdb" 0
+
 echo "----"
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]] || exit 1
