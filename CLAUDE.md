@@ -225,6 +225,7 @@ tests/checks/mdraid-gate.sh          # md arrays auto-assemble only with mdraid=
 tests/checks/firmware-raid.sh        # Intel firmware RAID assembles without mdraid=true; getHardDisk skips held members; no disk behind a RAID-mode controller names it and AHCI (fogproject#2269)
 tests/checks/nvme-remap-patch.sh     # linux.patch carries intel-nvme-remap with the Endless fixup and the ahci hunk; -b: linked into vmlinux (ADR-0024)
 tests/checks/multicast-receiver.sh    # udp-receiver gets --start-timeout from mcastMaxWait; an empty stream says no sender answered (fos#48)
+tests/checks/multicast-connect-first.sh  # a multicast deploy joins the session and sees the right first stream before preparePartitions; writeImage() takes the open stream; mcFindFirstFile() agrees with the real restore order for each image layout (fogproject#3538)
 
 tests/checks/fixparts-binary-present.sh  # fs.patch builds fixparts, which runFixparts() calls (fos#194)
 tests/checks/fogzchunk.sh                # fogzchunk (host cc + libzstd): one zstd frame per content-defined chunk, empty input is one frame, -0 works, same bytes for any -T or read() size, one inserted byte keeps >= 95% of frames, error exits (fogproject#2331)

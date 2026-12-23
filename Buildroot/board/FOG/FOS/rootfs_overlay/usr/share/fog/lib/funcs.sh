@@ -1144,8 +1144,14 @@ mcStartTimeout() {
 #
 # $1 = the image file this partition expects (may be a glob)
 # $2 = the receiver's start timeout in seconds, if it was given one (optional)
+# $3 = "first" when mcConnectFirst asks, before the disk is written (optional).
+#      The header then stays in $mcFirstHdr, so writeImage can check it again
+#      against the file it really restores, and an error says that the disk is
+#      untouched.
 checkStreamIdentity() {
     local wanted="$1"
+    local untouched=""
+    [[ ${3:-} == first ]] && untouched="\n   This deploy wrote nothing to the disk."
     [[ -z $wanted ]] && handleError "No expected image file passed (${FUNCNAME[0]})\n   Args Passed: $*"
     # The server names a concatenated stream by the stem its chunks share,
     #    which is what the client's own glob collapses to: d1p4.img* and
@@ -1164,15 +1170,16 @@ checkStreamIdentity() {
     #    MulticastTask::STREAM_HEADER_FORMAT and ::STREAM_HEADER_BYTES.
     local mcHeaderMagic="FOGMC1"
     local mcHeaderBytes=128
-    local hdr=""
-    hdr=$(dd bs=1 count=$mcHeaderBytes status=none <&9)
+    # mcConnectFirst has already taken the first stream's header off fd 9.
+    local hdr="${mcFirstHdr:-}"
+    [[ -z $hdr ]] && hdr=$(dd bs=1 count=$mcHeaderBytes status=none <&9)
     # An empty read means the receiver ended without a single byte: it gave
     #    up waiting (--start-timeout), or no sender answered. Reporting that
     #    as a stream mismatch against '' would point at the wrong problem.
     if [[ -z $hdr ]]; then
         local waited=""
         [[ -n ${2:-} ]] && waited=" within $2 seconds"
-        handleError "No multicast sender answered on port $port${waited}. The session may have started without this host or been canceled (${FUNCNAME[0]})\n   Args Passed: $*"
+        handleError "No multicast sender answered on port $port${waited}. The session may have started without this host or been canceled (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
     fi
     local tag="${hdr%% *}"
     if [[ $tag != "$mcHeaderMagic" ]]; then
@@ -1181,9 +1188,9 @@ checkStreamIdentity() {
         #    failed" into "update FOS". Only a well formed magic is echoed;
         #    an unheadered stream starts with image bytes.
         if [[ $tag =~ ^FOGMC[0-9]+$ ]]; then
-            handleError "Multicast stream for $wanted carries $tag records and this client reads $mcHeaderMagic; update FOS to match the FOG server (${FUNCNAME[0]})\n   Args Passed: $*"
+            handleError "Multicast stream for $wanted carries $tag records and this client reads $mcHeaderMagic; update FOS to match the FOG server (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
         fi
-        handleError "Multicast stream for $wanted did not start with a stream header; the server and this client disagree about the stream format (${FUNCNAME[0]})\n   Args Passed: $*"
+        handleError "Multicast stream for $wanted did not start with a stream header; the server and this client disagree about the stream format (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
     fi
     local got="${hdr#"$mcHeaderMagic" }"
     got="${got%%[[:space:]]*}"
@@ -1192,9 +1199,206 @@ checkStreamIdentity() {
     #    compared against, and the star-strip above would be doing the work
     #    by accident. Names with [ or ? would be worse.
     if [[ $got != "$wanted" ]]; then
-        handleError "Multicast stream mismatch: expected $wanted but the server is sending $got. The receiver is out of step with the sender, which would restore this image onto the wrong partition (${FUNCNAME[0]})\n   Args Passed: $*"
+        handleError "Multicast stream mismatch: expected $wanted but the server is sending $got. The receiver is out of step with the sender, which would restore this image onto the wrong partition (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
     fi
+    [[ ${3:-} == first ]] && mcFirstHdr="$hdr"
     echo " * Multicast stream $got"
+}
+# Sets $rdvaddress and $mcsto, the two values every multicast receiver needs.
+#    The caller declares both local.
+mcReceiverSettings() {
+    rdvaddress="$storageip"
+    [[ -n $mcastrdv ]] && rdvaddress="$mcastrdv"
+    # udpcast needs a bare address: strip the brackets of an IPv6 [addr].
+    [[ $rdvaddress == \[*\] ]] && rdvaddress="${rdvaddress:1:-1}"
+    # Empty unless the server sent mcastMaxWait; see mcStartTimeout.
+    mcsto="$(mcStartTimeout)"
+}
+# Starts a multicast receiver and opens its output on fd 9.
+#
+# $1 = the rendezvous address
+# $2 = the receiver's start timeout in seconds (optional)
+mcOpenStream() {
+    rm -f /tmp/mcraw
+    mkfifo /tmp/mcraw
+    udp-receiver --nokbd --portbase $port --ttl 32 --mcast-rdv-address $1 ${2:+--start-timeout $2} 2>/dev/null >/tmp/mcraw &
+    exec 9</tmp/mcraw
+}
+# Succeeds when the image's saved partition table lists the partition of disk 1
+#    as extended (type 5 or f). restorePartition never restores such a
+#    partition, even when an old image holds a file for it (fos#150). The disk
+#    has no table yet, so the type comes from the saved one.
+#
+# $1 = the image path
+# $2 = the partition number
+mcSavedPartIsExtended() {
+    local sfdiskoriginalpartitionfilename=""
+    local sfdisklegacyoriginalpartitionfilename=""
+    sfdiskPartitionFileName "$1" 1
+    sfdiskLegacyOriginalPartitionFileName "$1" 1
+    local table="$sfdiskoriginalpartitionfilename"
+    [[ ! -r $table ]] && table="$sfdisklegacyoriginalpartitionfilename"
+    [[ ! -r $table ]] && return 1
+    grep -qiE "^[^ ]*[^0-9 ]$2 *:.*(type|Id)= *(5|f) *(,|\$)" "$table"
+}
+# Finds the image file this computer restores first, and sets $mcfirstfile to
+#    it (it may be a glob, as writeImage takes it).
+#
+#    The disk is not written yet, so its partitions say nothing. The answer
+#    comes from the image folder. It follows getValidRestorePartitions,
+#    restorePartition and restoreLVMPartition: disk 1 first, then the lowest
+#    partition number that has a file, then the order of the LVM sidecar. The
+#    server sends in the same order (MulticastTask::getCMD()). A change to the
+#    restore order in those functions must be made here too.
+#
+#    Returns 1 when this deploy restores no stream at all. The caller then
+#    leaves everything to the restore, as before.
+#
+# $1 = the image path
+mcFindFirstFile() {
+    local imagePath="$1"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local untouched="\n   This deploy wrote nothing to the disk."
+    local split=''
+    local numbers=""
+    local number=""
+    local file=""
+    local lvmfilename=""
+    local lvmformat=""
+    local field=0
+    local lvimage=""
+    local nostream=0
+    local -a files=()
+    mcfirstfile=""
+    if [[ $imgFormat -eq 6 || $imgFormat -eq 4 || $imgFormat -eq 2 ]]; then
+        split='*'
+    fi
+    case $imgType in
+        dd)
+            # restorePartition skips a raw image when one partition is chosen.
+            [[ -n $imgPartitionType && $imgPartitionType != all ]] && return 1
+            files=("$imagePath/${img}*")
+            ;;
+        n|mps|mpa)
+            [[ -z $imgPartitionType ]] && return 1
+            if [[ $osClass == @(xp|vista) && $imgType == n && $nombr -ne 1 && -f $imagePath/$img ]]; then
+                # preparePartitions makes this file the image path.
+                files=("$imagePath/$img")
+            elif [[ $osClass == @(xp|vista) && -f $imagePath ]]; then
+                files=("$imagePath")
+            elif [[ $osClass == @(win7|winmodern) && -f $imagePath/sys.img.000 ]]; then
+                # The legacy layout: rec.img.000 and rec.img.001 are one
+                # partition each, and sys.img.* is the last one.
+                [[ -r $imagePath/rec.img.000 || -r $imagePath/rec.img.001 ]] && files+=("$imagePath/rec.img.000")
+                [[ -r $imagePath/rec.img.001 ]] && files+=("$imagePath/rec.img.001")
+                files+=("$imagePath/sys.img.*")
+                [[ $imgPartitionType != all ]] && files=("${files[$((10#$imgPartitionType - 1))]}")
+            else
+                numbers="$imgPartitionType"
+                [[ $numbers == all ]] && numbers=$(ls "$imagePath" 2>/dev/null | sed -nE 's/^d1p([0-9]+)\.(img|lvm).*$/\1/p' | sort -nu)
+                for number in $numbers; do
+                    if mcSavedPartIsExtended "$imagePath" "$number"; then
+                        nostream=1
+                        continue
+                    fi
+                    lvmFileName "$imagePath" 1 "$number"
+                    if [[ ! -r $lvmfilename ]]; then
+                        files+=("$imagePath/d1p${number}.img${split}")
+                        continue
+                    fi
+                    lvmformat=$(head -n 1 "$lvmfilename")
+                    case $lvmformat in
+                        "LVMFORMAT 1")
+                            field=6
+                            ;;
+                        "LVMFORMAT 2")
+                            field=7
+                            ;;
+                        *)
+                            # Only an error when nothing comes before it: the
+                            # restore of this partition reports it otherwise.
+                            for file in "${files[@]}"; do
+                                ls $file >/dev/null 2>&1 && break 2
+                            done
+                            handleError "Image was captured with a newer LVM format ($lvmformat), update FOS (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
+                            ;;
+                    esac
+                    # The same volumes restoreLVMPartition skips: swap, and
+                    # a volume with no image file.
+                    lvimage=$(awk -v f=$field '$1 == "LV" && $(f - 1) != "swap" && $f != "" && $f != "-" { print $f; exit }' "$lvmfilename")
+                    if [[ -z $lvimage ]]; then
+                        nostream=1
+                        continue
+                    fi
+                    files+=("$imagePath/${lvimage}${split}")
+                done
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    for file in "${files[@]}"; do
+        # Unquoted: the name may be a glob. It is empty for a partition number
+        # the legacy layout does not have.
+        if [[ -n $file ]] && ls $file >/dev/null 2>&1; then
+            mcfirstfile="$file"
+            return 0
+        fi
+    done
+    [[ $nostream -eq 1 ]] && return 1
+    handleError "No image file(s) found that would match the partition(s) to be restored (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
+}
+# Joins the multicast session before the disk is written (fogproject#3538).
+#
+#    The receiver used to start in writeImage, after the new partition table was
+#    on the disk. A computer that missed the start of the session had lost its
+#    disk by then. So the first stream is opened here, and this returns only
+#    when its first data is here. No data, or the stream of another file, ends
+#    the task with the disk untouched.
+#
+#    The stream stays open on fd 9 while the partitions are written, and
+#    writeImage takes it from there. The sender waits for a computer that takes
+#    no data, but not without end: measured with udpcast v20250223-fog.1, a wait
+#    of 150 seconds is safe and the sender drops the computer before 260
+#    seconds. Every other computer of the session waits too. So nothing slow,
+#    and no prompt, belongs between this call and the first writeImage.
+#
+#    Every child process started from here to writeImage inherits fd 9. None of
+#    them stays alive or reads it: fog.statusreporter and udevd start earlier.
+#
+# $1 = the image path
+mcConnectFirst() {
+    local rdvaddress=""
+    local mcsto=""
+    local waited=""
+    local mcfirstfile=""
+    mcFirstOpen=""
+    mcFirstHdr=""
+    mcFindFirstFile "$1" || return 0
+    mcReceiverSettings
+    mcStreamIdSupported
+    echo " * Waiting for the multicast session to start"
+    # The wait that putDataBack does before a later connect. It gives the server
+    # time to start the sender, and it must come before the receiver starts: the
+    # receiver asks to join once, and a receiver that asks before the sender
+    # runs never joins (measured with real udpcast).
+    usleep 10000000
+    mcOpenStream "$rdvaddress" "$mcsto"
+    : > /tmp/mcfirst
+    if [[ $mcstreamidcap == yes ]]; then
+        checkStreamIdentity "$mcfirstfile" "$mcsto" first
+    else
+        # An older server sends no header. The first byte proves that the
+        # session runs. It is kept in a file, because a shell variable cannot
+        # hold a NUL byte, and writeImage puts it back in front.
+        dd bs=1 count=1 status=none <&9 > /tmp/mcfirst
+        if [[ ! -s /tmp/mcfirst ]]; then
+            [[ -n $mcsto ]] && waited=" within $mcsto seconds"
+            handleError "No multicast sender answered on port $port${waited}. The session may have started without this host or been canceled (${FUNCNAME[0]})\n   This deploy wrote nothing to the disk.\n   Args Passed: $*"
+        fi
+    fi
+    mcFirstOpen="yes"
 }
 # ---- Image data over HTTPS (fos#126, fogproject ADR 0046 step 1) ----------------
 #
@@ -2165,21 +2369,27 @@ writeImage()  {
     case $mc in
         yes)
             [[ -z $file ]] && handleError "No source file passed (${FUNCNAME[0]})\n   Args Passed: $*"
-            local rdvaddress="$storageip"
-            [[ -n $mcastrdv ]] && rdvaddress="$mcastrdv"
-            # udpcast needs a bare address: strip the brackets of an IPv6 [addr].
-            [[ $rdvaddress == \[*\] ]] && rdvaddress="${rdvaddress:1:-1}"
-            # Empty unless the server sent mcastMaxWait; see mcStartTimeout.
-            local mcsto="$(mcStartTimeout)"
+            local rdvaddress=""
+            local mcsto=""
+            mcReceiverSettings
             mcStreamIdSupported
-            if [[ $mcstreamidcap == yes ]]; then
+            if [[ ${mcFirstOpen:-} == yes ]]; then
+                # The first stream: mcConnectFirst opened it on fd 9 before the
+                #    disk was written. A second receiver would wait for the
+                #    next stream. Check the header again, now against the file
+                #    this partition really restores.
+                [[ $mcstreamidcap == yes ]] && checkStreamIdentity "$file"
+                mcFirstOpen=""
+                mcFirstHdr=""
+                # /tmp/mcfirst holds the byte that was read to see the stream
+                #    start. It is empty when the stream has a header.
+                cat /tmp/mcfirst - <&9 >/tmp/pigz1 &
+                exec 9<&-
+            elif [[ $mcstreamidcap == yes ]]; then
                 # The receiver's own output is read here first, so that the
                 #    header can be checked before anything reaches partclone
                 #    and the target partition is still untouched on a refusal.
-                rm -f /tmp/mcraw
-                mkfifo /tmp/mcraw
-                udp-receiver --nokbd --portbase $port --ttl 32 --mcast-rdv-address $rdvaddress ${mcsto:+--start-timeout $mcsto} 2>/dev/null >/tmp/mcraw &
-                exec 9</tmp/mcraw
+                mcOpenStream "$rdvaddress" "$mcsto"
                 checkStreamIdentity "$file" "$mcsto"
                 cat <&9 >/tmp/pigz1 &
                 exec 9<&-
@@ -2285,7 +2495,7 @@ writeImage()  {
         done
         rm -f /tmp/fogcontent.sum.*
     fi
-    rm -rf /tmp/pigz1 /tmp/mcraw >/dev/null 2>&1
+    rm -rf /tmp/pigz1 /tmp/mcraw /tmp/mcfirst >/dev/null 2>&1
 }
 # Gets the valid restore parts. They're only
 #    valid if the partition data exists for

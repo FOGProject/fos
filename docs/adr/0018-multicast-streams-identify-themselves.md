@@ -137,3 +137,35 @@ restated `printf 'FOGMC1 %-120s\n'` did, and why a server-side change used
 to leave the suite green. Where a fogproject checkout is on the same
 machine, the harness compares the server's constants directly and says when
 it could not.
+
+**2026-12-23 — the first stream is joined before the disk is written
+(fogproject #3538).**
+
+The header protected a partition, not the disk. `fog.download` wrote the
+partition table first and started the first receiver after that. A computer
+that missed the start of the session had lost its disk by then. A stricter
+join check on the server cannot prevent this: a computer can check in just
+before the sender's maximum wait ends.
+
+`mcConnectFirst()` now starts the first receiver before `preparePartitions`,
+and waits for its first data. No data, or the header of another file, ends
+the task with the disk untouched. `writeImage()` takes the open stream, and
+checks the header again against the file it really restores.
+
+- **The first file comes from the image folder**, because the disk has no
+  table yet. `mcFindFirstFile()` repeats the restore order, and
+  `tests/checks/multicast-connect-first.sh` compares it with the real restore
+  for each image layout.
+- **A server without `mcstreamid` sends no header.** The first byte proves
+  that a stream runs, not which one. A late computer can still take the wrong
+  stream from such a server.
+- **The other computers wait while this one writes its table.** Measured with
+  udpcast v20250223-fog.1: a computer that takes no data for 150 seconds
+  still gets the complete stream, and the sender drops it before 260 seconds.
+  One step can take longer: the low-level reformat of NVMe disks (ADR-0002)
+  has a countdown of 60 seconds for each disk.
+- **The wait of ten seconds stays, before the receiver starts.** A receiver
+  asks to join once. If the sender does not run yet, the receiver never
+  joins.
+- **A debug task keeps the old order**, because it stops for a person at each
+  step.
