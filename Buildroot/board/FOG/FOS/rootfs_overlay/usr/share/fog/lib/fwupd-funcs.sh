@@ -69,6 +69,38 @@ fwCheckIn() {
     debugPause
 }
 
+# The check-in for the firmware step of a multicast deploy, before the host
+# joins its session (fogproject#3147). Returns 0 when the step runs. Returns 1
+# when the server leaves it out, or after 10 failed tries: firmware never stops
+# a deploy, and the check-in that joins the session follows either way.
+fwStageCheckIn() {
+    local count=0
+    dots "Asking to update firmware first"
+    sysuuid=$(dmidecode -s system-uuid)
+    sysuuid=${sysuuid,,}
+    while [[ $count -lt 10 ]]; do
+        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1"
+        case $serverBody in
+            "##@GO")
+                echo "Done"
+                debugPause
+                return 0
+                ;;
+            "##@GO nofirmware")
+                echo "Skipped"
+                debugPause
+                return 1
+                ;;
+        esac
+        let count+=1
+        usleep 5000000
+    done
+    echo "Failed"
+    echo " * No firmware updates: ${serverReason:-last reply was \"$serverBody\"}"
+    debugPause
+    return 1
+}
+
 # Downloads $1 from the server's firmware cache into $lvfs. $2 is added to the
 # query. Returns 1 and sets fwGetWhy when curl fails or the reply is not HTTP
 # 200. curl writes the body of an error reply too, so the file is removed then.

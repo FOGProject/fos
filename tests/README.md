@@ -276,7 +276,11 @@ tests/checks/firmware-first.sh
                               # with or without the marker); second pass after
                               # the reboot; failed install, BitLocker and ESP
                               # skips still deploy; an ESP that does not unmount
-                              # stops the deploy; fog.checkin waits on ##@WAIT
+                              # stops the deploy; fog.checkin waits on ##@WAIT;
+                              # fwfirst=mc (fogproject#3147): the step runs
+                              # before the check-in that joins the session, a
+                              # capsule reboots before it, and ##@FAIL fails
+                              # the task before the deploy
 tests/checks/firmware-dbx.sh
                               # the Secure Boot dbx Update task (fos#248), all
                               # of bin/fog.fwdbx with the real funcs.sh and

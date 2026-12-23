@@ -1,6 +1,17 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
-. /bin/fog.checkin
+# A multicast deploy runs the firmware updates before fog.checkin, which joins
+# its session (fogproject#3147): a host that joined cannot reboot for a capsule
+# and join again. Such a deploy has fwfirst=mc, which an older FOS ignores.
+fwStep=""
+if [[ $fwfirst == mc ]]; then
+    . /usr/share/fog/lib/fwupd-funcs.sh
+    fwStageCheckIn && fwStep=1
+else
+    . /bin/fog.checkin
+    # fog.checkin sets fwfirst=0 when the server took the step away.
+    [[ $fwfirst == 1 ]] && fwStep=1
+fi
 # A deploy with fwfirst=1 runs the approved firmware updates first, on this
 # check-in (fogproject#2457 phase 4). It returns with the ESP unmounted, before
 # any disk is written, and whatever the per-device results are the deploy goes
@@ -8,7 +19,7 @@
 # images; the next PXE boot runs the same deploy, and the second pass verifies
 # the capsule. An ESP that stays mounted stops the deploy: it must not write the
 # disk under it.
-if [[ $fwfirst == 1 ]]; then
+if [[ $fwStep == 1 ]]; then
     . /usr/share/fog/lib/fwupd-funcs.sh
     fwRunUpdates
     # The deploy goes on, so this is a warning in the log of its task
@@ -19,6 +30,7 @@ if [[ $fwfirst == 1 ]]; then
     [[ -n $fwCapsuleStaged ]] && fwReboot
     [[ -n $fwEspBusy ]] && handleError "Could not unmount the EFI system partition after the firmware updates, so the deploy does not write the disk ($0)\n   Args Passed: $*"
 fi
+[[ $fwfirst == mc ]] && . /bin/fog.checkin
 . /bin/fog.checkimgvar
 hd=""
 disks=""

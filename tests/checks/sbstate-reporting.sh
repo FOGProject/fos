@@ -13,7 +13,8 @@
 #     inventory task (fog.inventory sources it when deployed=1);
 #   - the other posts to Pre_Stage1.php: five tasks (diskdiag, firmware,
 #     netdiscovery, perftest, surfacetest) and fwCheckIn() in fwupd-funcs.sh
-#     (fwupdate, fwdbx). This is a SWEEP over bin/ and lib/, so a
+#     (fwupdate, fwdbx), and fwStageCheckIn() there, which posts to
+#     mc_checkin.php (a multicast deploy). This is a SWEEP over bin/ and lib/, so a
 #     new task script that checks in without the field fails here;
 #   - fog.inventory, for registration, which makes no check-in.
 #
@@ -87,7 +88,7 @@ while IFS= read -r hit; do
     check "$(basename "$file") sends the field on its own check-in" "$ok" "yes"
 done < <(grep -H -E 'service/(Pre_Stage1|mc_checkin)\.php' "$BIN"/* "$OVERLAY"/usr/share/fog/lib/*.sh \
     | grep -v '^[^:]*/fog\.checkin:' | grep -v -E '^[^:]*:[[:space:]]*#' | grep 'callServer')
-check "the sweep found the six other check-ins (five tasks and fwCheckIn)" "$direct" "6"
+check "the sweep found the seven other check-ins (five tasks, fwCheckIn and fwStageCheckIn)" "$direct" "7"
 
 # The field itself: sbStateField() cut out of funcs.sh by its braces, with the
 # absolute path of secureboot-funcs.sh pointed at this overlay, run on this
