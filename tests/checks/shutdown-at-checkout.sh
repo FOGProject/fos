@@ -29,6 +29,8 @@
 #    12    S99fog calls resolveShutdown before it powers off or reboots
 #    13    S99fog falls back to reboot -f when poweroff fails
 #    14-15 fog.imgcomplete writes the file, or writes nothing
+#    16-17 X-FOG-Next: firmware (fogproject#3147): callServer reads it beside the
+#          shutdown header, and fog.imgcomplete leaves next.fog for a deploy only
 #
 # Mechanism mirrors tests/checks/server-post-reporting.sh: source a sandbox copy
 # of funcs.sh and PATH-shadow curl. The curl double does not hardcode the reply
@@ -88,13 +90,15 @@ drive() {
         export PATH="$STUBBIN:$PATH"
         export FAKE_BODY FAKE_CODE
         [[ -n ${FAKE_SHUTDOWN+x} ]] && export FAKE_SHUTDOWN
+        [[ -n ${FAKE_NEXT+x} ]] && export FAKE_NEXT
         . "$SANDBOX/funcs.sh" >/dev/null 2>&1
         # A stale value from an earlier call must be reset, not inherited.
-        serverShutdown=stale
+        serverShutdown=stale serverNext=stale
         callServer "http://fog.example/service/Post_Stage3.php" "mac=00:11:22:33:44:55"
         printf 'RC=%s\n' "$?"
         printf 'STATUS=%s\n' "$serverStatus"
         printf 'SHUT=%s\n' "$serverShutdown"
+        printf 'NEXT=%s\n' "$serverNext"
         printf 'BODYQ=%q\n' "$serverBody"
     )
 }
@@ -244,7 +248,7 @@ fi
 # stub says it is.
 NO_HEADER=NO_HEADER      # the server sent no X-FOG-Shutdown header
 NO_STALE=NO_STALE        # no leftover /tmp/shutdown.fog from an earlier run
-sed "s#/tmp/shutdown\.fog#$SANDBOX/shutdown.fog#g" "$REPO_BIN/fog.imgcomplete" > "$SANDBOX/imgcomplete.sh"
+sed "s#/tmp/\(shutdown\|next\)\.fog#$SANDBOX/\1.fog#g" "$REPO_BIN/fog.imgcomplete" > "$SANDBOX/imgcomplete.sh"
 printf '#!/bin/bash\necho 0123\n' > "$STUBBIN/dmidecode"
 chmod +x "$STUBBIN/dmidecode"
 imgcomplete() {  # $1 task type  $2 header value or NO_HEADER  $3 leftover file content or NO_STALE
@@ -263,6 +267,7 @@ imgcomplete() {  # $1 task type  $2 header value or NO_HEADER  $3 leftover file 
             serverBody="##"
             serverShutdown=""
             [[ $header != "$NO_HEADER" ]] && serverShutdown="$header"
+            serverNext="${NEXT-}"
             return 0
         }
         . "$SANDBOX/imgcomplete.sh" >/dev/null 2>&1
@@ -280,6 +285,33 @@ err=""
 [[ -z $(imgcomplete down "$NO_HEADER" "$NO_STALE") ]] || err="header absent wrote '$(imgcomplete down "$NO_HEADER" "$NO_STALE")'"
 [[ -z $(imgcomplete down "$NO_HEADER" 1) ]] || err="$err stale file survived an absent header: '$(imgcomplete down "$NO_HEADER" 1)'"
 note "15. fog.imgcomplete writes nothing without a header, and removes a stale file" "$err"
+
+# --- 16. callServer reads X-FOG-Next beside the shutdown header -------------
+out=$(FAKE_BODY=$'line one\nfirmware' FAKE_SHUTDOWN=0 FAKE_NEXT=firmware drive)
+err=""
+[[ $(field NEXT "$out") == firmware && $(field SHUT "$out") == 0 && $(field STATUS "$out") == 200 ]] \
+    || err="next=$(field NEXT "$out") shut=$(field SHUT "$out") status=$(field STATUS "$out")"
+[[ $(field BODYQ "$out") == *'line one'*firmware* ]] || err="$err body=$(field BODYQ "$out")"
+out=$(FAKE_BODY=firmware FAKE_SHUTDOWN=1 drive)
+[[ $(field NEXT "$out") == "" && $(field SHUT "$out") == 1 && $(field BODYQ "$out") == firmware ]] \
+    || err="$err no header: next=$(field NEXT "$out") body=$(field BODYQ "$out")"
+for bad in Firmware 'firmware x' 1 'fog.wipe'; do
+    out=$(FAKE_BODY="##" FAKE_NEXT="$bad" drive)
+    [[ $(field NEXT "$out") == "" ]] || err="$err [$bad] was taken"
+done
+note "16. callServer: X-FOG-Next gives serverNext, only for firmware, and the body and shutdown flag stay intact" "$err"
+
+# --- 17. fog.imgcomplete leaves next.fog, for a deploy only -----------------
+next_of() {  # $1 task type  $2 X-FOG-Next value
+    echo firmware > "$SANDBOX/next.fog"
+    NEXT="$2" imgcomplete "$1" 0 "$NO_STALE" > /dev/null
+    [[ -f $SANDBOX/next.fog ]] && cat "$SANDBOX/next.fog"
+}
+err=""
+[[ $(next_of down firmware) == firmware ]] || err="a deploy with the header left no next.fog"
+[[ -z $(next_of down "") ]] || err="$err a stale next.fog survived"
+[[ -z $(next_of up firmware) ]] || err="$err a capture left next.fog"
+note "17. fog.imgcomplete leaves next.fog for a deploy with X-FOG-Next: firmware, and removes a stale one" "$err"
 
 echo
 echo "passed: $PASS   failed: $FAIL"

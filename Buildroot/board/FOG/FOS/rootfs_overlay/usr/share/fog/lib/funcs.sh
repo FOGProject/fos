@@ -4019,6 +4019,8 @@ reportToServer() {
 #   serverReason  a human-readable description, empty only on return 0
 #   serverShutdown  0 or 1 from the X-FOG-Shutdown response header, "" when the
 #                   header is absent or not 0/1 (fogproject#2286)
+#   serverNext    "firmware" from the X-FOG-Next response header, "" when the
+#                 header is absent or names anything else (fogproject#3147)
 #
 # GET when $2 is omitted or empty, POST otherwise -- the two are the same
 # exchange and splitting them would duplicate all of the parsing below.
@@ -4046,15 +4048,17 @@ callServer() {
     # (fogproject#2286). "" when the server sent none (an old server) or sent
     # anything but 0 or 1. fog.imgcomplete hands it to S99fog.
     serverShutdown=""
-    # The write-out appends two lines after the body: the header value, then the
-    # status. %header{} prints nothing when the header is absent, so the line is
-    # still there, empty, and the status stays the last field.
+    # The task that the server queued behind the one that just completed.
+    serverNext=""
+    # The write-out appends three lines after the body: two header values, then
+    # the status. %header{} prints nothing when the header is absent, so the line
+    # is still there, empty, and the status stays the last field.
     if [[ -n $data && ${4-} == stdin ]]; then
-        raw=$(printf '%s' "$data" | fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
+        raw=$(printf '%s' "$data" | fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     elif [[ -n $data ]]; then
-        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     else
-        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     if [[ $rc -eq 90 ]]; then
@@ -4068,13 +4072,16 @@ callServer() {
     fi
     serverStatus="${raw##*$'\n'}"
     serverBody="${raw%$'\n'*}"
-    # The header value is the last line left of the body; the body itself may
-    # hold newlines, so peel from the end only.
+    # The header values are the last two lines left of the body; the body itself
+    # may hold newlines, so peel from the end only.
     serverShutdown="${serverBody##*$'\n'}"
+    serverBody="${serverBody%$'\n'*}"
+    serverNext="${serverBody##*$'\n'}"
     serverBody="${serverBody%$'\n'*}"
     # Only 0 and 1 mean anything. Whitespace or a CR from the header is dropped
     # by the match failing, which leaves "" (no change to the shutdown choice).
     [[ $serverShutdown == [01] ]] || serverShutdown=""
+    [[ $serverNext == firmware ]] || serverNext=""
     # Trailing newlines are stripped to match what every caller had before, when
     # the body came straight out of `res=$(curl ...)` -- command substitution
     # strips them, and the callers compare the result against a bare sentinel
@@ -4153,6 +4160,42 @@ continueIntoTask() {
     # A registration that runs on into a deploy has a task now, so it fetches
     # the secrets here (fogproject#2607); bin/fog ran before it had one.
     [[ $ok -eq 1 ]] && { fetchFosSecrets; fog.download; }
+    return 0
+}
+# Runs the Firmware Update task that the server queued behind a deploy, in this
+# boot and before the final reboot or shutdown (fogproject#3147).
+#
+# fog.imgcomplete leaves /tmp/next.fog when the completion reply carried
+# X-FOG-Next: firmware. The server sends it only when the firmware task needs no
+# kernel, init or kernel argument of its own. The deploy is complete by now, and
+# fog.fwupdate is a task of its own: its result never changes the deploy's.
+#
+# The host's variables are fetched again, because the approval list and the
+# storage node belong to the new task. The kernel line still says type=down, so
+# type and mode are set over it. fwafter=1 tells fog.fwupdate that nobody waits
+# at its prompt.
+#
+# A failure here changes nothing: the server answered shutdown 0 for the deploy,
+# so the host reboots and network-boots into the waiting task.
+#
+# $1 is the marker file, /tmp/next.fog when omitted
+continueIntoFirmware() {
+    local marker="${1:-/tmp/next.fog}"
+    [[ -f $marker ]] || return 0
+    rm -f "$marker" /tmp/hinfo.continue /tmp/fogcontent.vars
+    if [[ -z $web ]] || ! fetchHostInfo strict; then
+        rm -f /tmp/hinfo.txt
+        echo " * The firmware update runs at the next network boot"
+        return 0
+    fi
+    writeHostInfoOverride
+    printf 'export type=\nexport mode=fwupdate\nexport fwafter=1\n' >> /tmp/hinfo.continue
+    # The reply can hold the join password.
+    # /tmp/shutdown.fog still holds the 0 of the deploy. fog.fwupdate writes its
+    # own answer when it completes. When it fails, there is none, and the
+    # shutdown=1 of the task counts.
+    rm -f /tmp/hinfo.txt /tmp/shutdown.fog
+    fog.fwupdate
     return 0
 }
 # Turns the hostinfo reply in /tmp/hinfo.txt into /tmp/hinfo.continue.

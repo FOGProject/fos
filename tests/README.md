@@ -505,7 +505,8 @@ tests/checks/server-post-reporting.sh
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response
-                              # header into serverShutdown: 0 and 1 are kept,
+                              # header into serverShutdown (and X-FOG-Next into
+                              # serverNext, fogproject#3147): 0 and 1 are kept,
                               # absent or any other value is empty, and a
                               # multi-line body or a body ending in "1" is not
                               # mistaken for it. fog.imgcomplete writes 0 or 1
@@ -557,6 +558,11 @@ tests/checks/register-continue.sh
                               # written; otherwise (or on an old server) it
                               # returns and the host reboots as before. The
                               # host-info reply stays 0600 and is removed. Also
+                              # continueIntoFirmware (fogproject#3147): S99fog
+                              # runs the Firmware Update task that is queued
+                              # behind a deploy, with its own variables, before
+                              # the final action; no variables means a reboot.
+                              # Also
                               # loadTaskInfo (ADR-0023): with taskinfo=1 on a
                               # non-USB boot the task settings from hostinfo.php
                               # override the kernel arguments through
@@ -929,7 +935,8 @@ a kernel without the feature.
 Sourced by the scripts in `checks/`, never run on their own.
 
 - `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
-  the tail of a curl reply from the `-w` string the caller really passed. The
+  the tail of a curl reply from the `-w` string the caller really passed.
+  `FAKE_NEXT` sets the `X-FOG-Next` value. The
   curl doubles in `checks/` use it, so a change to callServer's `-w` string
   changes what every double prints. A write-out variable it does not know makes
   the double exit 99, which callServer reports as a transport failure, so the
