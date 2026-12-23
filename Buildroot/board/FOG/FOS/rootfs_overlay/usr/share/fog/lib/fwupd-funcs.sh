@@ -94,7 +94,19 @@ fwCacheGet() {
         dlfrom=" from the server"
         httpfrom=" from service/firmware-cache.php"
     fi
-    code=$(fog.curl "${opts[@]}" -o "$lvfs/$name" -w '%{http_code}' "$url?mac=$(urlEncode "$mac")&file=$(urlEncode "$name")$query" 2>/dev/null)
+    if [[ -n ${fwmaintenance-} ]]; then
+        # The boot proof stays in a POST to the serving server. In particular
+        # it cannot follow a redirect or be sent to a storage node.
+        if [[ $fwmaintenance != availability || -n $src || -n $query
+            || ( $name != firmware.xml.zst && $name != firmware.xml.zst.jcat ) ]]; then
+            fwGetWhy="temporary firmware tasks can fetch metadata only"
+            return 1
+        fi
+        code=$(printf 'mac=%s&file=%s%s' "$(urlEncode "$mac")" "$(urlEncode "$name")" "$(firmwareMaintenanceProof)" |
+            fog.curl -s --data-binary @- -o "$lvfs/$name" -w '%{http_code}' "$url" 2>/dev/null)
+    else
+        code=$(fog.curl "${opts[@]}" -o "$lvfs/$name" -w '%{http_code}' "$url?mac=$(urlEncode "$mac")&file=$(urlEncode "$name")$query" 2>/dev/null)
+    fi
     rc=$?
     if [[ $rc -ne 0 ]]; then
         fwGetWhy="could not download $name$dlfrom (curl exit $rc)"
@@ -199,7 +211,7 @@ fwLoadMetadata() {
     fwMetaWhy=""
     # The storage node is found here, once per task. It serves CABs only: both
     # metadata files below come from the FOG server in every case.
-    fwLoadCacheNode
+    [[ -n ${fwmaintenance-} ]] || fwLoadCacheNode
     # A local remote is written only after the signature check passes, so no
     # metadata reaches fwupd before then.
     rm -f "$fogremote"
