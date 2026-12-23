@@ -1341,6 +1341,54 @@ why=""
 grep -q -- '--force' "$SANDBOX/fwupdtool.all" 2>/dev/null && why="--force was passed: $(grep -- '--force' "$SANDBOX/fwupdtool.all" | head -1)"
 note "no fwupdtool call in any case passes --force" "$why"
 
+# Drive the actual post-verification write path with a server and fwupd
+# double. A denial, HTTP transport, or lost response may not call fwupd.
+maintenanceWrite() (
+    . "$FWLIB"
+    local response="$1"
+    export fwmaintenance=update
+    fogtoken=$(printf 'a%.0s' {1..64})
+    web="$2"
+    mac=02:00:00:00:00:01
+    lvfs="$SANDBOX/tmp"
+    cab="$lvfs/fixture.cab"
+    : > "$cab"
+    urlEncode() { printf '%s' "$1"; }
+    firmwareMaintenanceProof() { printf '&fogtoken=%s' "$fogtoken"; }
+    dots() { :; }
+    debugPause() { :; }
+    fog.curl() {
+        printf '%s\n' "$*" > "$SANDBOX/maintenance-args"
+        cat > "$SANDBOX/maintenance-form"
+        printf '%s' "$response"
+        [[ $response != lost ]]
+    }
+    timeout() {
+        touch "$SANDBOX/maintenance-installed"
+        echo 'installed'
+    }
+    rm -f "$SANDBOX"/maintenance-{installed,args,form}
+    fwInstall "$cab" fixture "$(printf 'b%.0s' {1..64})" '2.1' >/dev/null
+)
+maintenanceWrite 404 'https://fog.example/fog/'
+why=""
+[[ ! -e $SANDBOX/maintenance-installed ]] || why="fwupd ran after a denial"
+grep -q 'action=grant&file=fixture.cab&sha256=[b]*&version=2.1&fogtoken=' "$SANDBOX/maintenance-form" || why="wrong grant request"
+grep -q '^--strict --proto =https -s --data-binary @- ' "$SANDBOX/maintenance-args" || why="the grant did not use strict TLS"
+note 'temporary install refuses an explicit denial' "$why"
+maintenanceWrite lost 'https://fog.example/fog/'
+why=""
+[[ ! -e $SANDBOX/maintenance-installed ]] || why="fwupd ran after a failed request"
+note 'temporary install refuses a lost grant response' "$why"
+maintenanceWrite 204 'http://fog.example/fog/'
+why=""
+[[ ! -e $SANDBOX/maintenance-installed && ! -e $SANDBOX/maintenance-args ]] || why="HTTP used for a grant"
+note 'temporary install refuses an unauthenticated transport' "$why"
+maintenanceWrite 204 'https://fog.example/fog/'
+why=""
+[[ -e $SANDBOX/maintenance-installed ]] || why="the valid grant did not reach fwupd"
+note 'temporary install uses native fwupd after a grant' "$why"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]] || exit 1

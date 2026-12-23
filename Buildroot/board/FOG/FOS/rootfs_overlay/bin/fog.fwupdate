@@ -43,6 +43,10 @@
 clearScreen
 displayBanner
 
+if [[ ${fwmaintenance-} == update && ( $web != https://* || ! ${fogtoken-} =~ ^[0-9a-f]{64}$ ) ]]; then
+    handleError "Temporary firmware updates need the server's secure connection and a boot proof."
+    exit 1
+fi
 fwCheckIn "$@"
 fwRunUpdates
 echo
