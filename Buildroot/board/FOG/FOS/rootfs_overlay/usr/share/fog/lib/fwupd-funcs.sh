@@ -723,11 +723,13 @@ fwReboot() {
 # runs after the caller's check-in: the scan, the installs, the staging of
 # capsules, the second pass after a capsule reboot, the results table and the
 # unmount of the ESP. It never reboots and always returns 0, whatever the
-# per-device results are. It sets three globals for the caller:
+# per-device results are. It sets four globals for the caller:
 #
 #   fwRebootNow     a capsule is staged and its marker is on the ESP
 #   fwCapsuleStaged a capsule is staged, with or without the marker
 #   fwEspBusy       /tmp/esp did not unmount
+#   fwReport        what did not work, one line each, for the log of a deploy
+#                   (fogproject#3147); empty when nothing went wrong
 #
 # A Firmware Update task prompts, then reboots on fwRebootNow (fwReboot). A
 # deploy reboots on fwCapsuleStaged before it images, and stops on fwEspBusy:
@@ -745,7 +747,7 @@ fwRunUpdates() {
     local -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked fwSkip
     local -a fwIds=() capsules=() staged=()
     local updates="" secondPass="" bitlocker="" espWhy=""
-    fwRebootNow="" fwCapsuleStaged="" fwEspBusy=""
+    fwRebootNow="" fwCapsuleStaged="" fwEspBusy="" fwReport=""
 
     # The ESP. With exactly one, it is mounted read-write at /tmp/esp, and
     # FWUPD_UEFI_ESP_PATH names it for every fwupdtool call, the scans too. fwupd
@@ -785,12 +787,14 @@ fwRunUpdates() {
 
     if ! fwLoadMetadata; then
         echo " * No firmware updates: $fwMetaWhy"
+        fwReport+="No firmware updates: $fwMetaWhy"$'\n'
     else
         dots "Looking for firmware updates"
         if ! firmwareScan; then
             echo "Skipped"
             debugPause
             echo " * No firmware updates: $fwScanWhy"
+            fwReport+="No firmware updates: $fwScanWhy"$'\n'
         else
             echo "Done"
             debugPause
@@ -807,6 +811,7 @@ fwRunUpdates() {
         fwLoadApproval
         if [[ $fwApproval == required && -n $fwDecisionsBad ]]; then
             echo " * The approval list from the server is not readable, so no firmware is flashed"
+            fwReport+="The approval list from the server is not readable, so no firmware is flashed"$'\n'
         fi
         # The records come in on fd 3, not stdin. debugPause reads stdin, so in a
         # debug run each pause took the next device's record.
@@ -989,6 +994,17 @@ fwRunUpdates() {
             else
                 printf '   %s  %s  %s\n' "${fwName[$id]}" "${fwOld[$id]}" "${fwResult[$id]}"
             fi
+            # A skip counts when a release was chosen and not installed. No
+            # approved release, or a dbx update, is not a problem to report.
+            case ${fwResult[$id]} in
+                "skipped: uefi_dbx "*) ;;
+                "skipped: "*)
+                    [[ -n ${fwNew[$id]} ]] && fwReport+="${fwName[$id]} ${fwOld[$id]} -> ${fwNew[$id]}: ${fwResult[$id]}"$'\n'
+                    ;;
+                "failed: "*|"not confirmed: "*|"staged, not checked: "*)
+                    fwReport+="${fwName[$id]} ${fwOld[$id]} -> ${fwNew[$id]}: ${fwResult[$id]}"$'\n'
+                    ;;
+            esac
         done
     fi
 

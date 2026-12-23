@@ -11,6 +11,11 @@
 if [[ $fwfirst == 1 ]]; then
     . /usr/share/fog/lib/fwupd-funcs.sh
     fwRunUpdates
+    # The deploy goes on, so this is a warning in the log of its task
+    # (fogproject#3147). Not handleWarning: it holds the deploy for a minute.
+    # reportToServer expands backslashes, so they are doubled.
+    fwReport=${fwReport%$'\n'}
+    [[ -n $fwReport ]] && reportToServer warning "Firmware updates before the deploy:\n${fwReport//\\/\\\\}"
     [[ -n $fwCapsuleStaged ]] && fwReboot
     [[ -n $fwEspBusy ]] && handleError "Could not unmount the EFI system partition after the firmware updates, so the deploy does not write the disk ($0)\n   Args Passed: $*"
 fi
