@@ -172,17 +172,40 @@ fwMaintenancePolicy() {
     fwApproval=required
     fwDecisions='[]'
     fwDecisionsBad=1
+    fwRecoveryProtocol=""
     code=$(fwMaintenanceRequest 'action=policy' -o "$policy") || return
     [[ $code == 200 ]] || return
-    fwDecisions=$(jq -er 'select(.fwapproval == "required") | .fwdecisions | @base64d | fromjson | select(type == "array")' "$policy") || return
+    fwDecisions=$(jq -er 'select(.recovery == 1 and .fwapproval == "required") | .fwdecisions | @base64d | fromjson | select(type == "array")' "$policy") || return
     fwDecisionsBad=""
+    fwRecoveryProtocol=1
 }
 
 fwGrantWrite() {
-    local cab="$1" sha="$2" version="$3" code
+    local cab="$1" sha="$2" version="$3" device="$4" code
+    [[ ${fwmaintenance-} != verify ]] || return 1
     [[ ${fwmaintenance-} == update ]] || return 0
-    code=$(fwMaintenanceRequest "action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")" -o /dev/null) || return 1
+    [[ ${fwRecoveryProtocol-} == 1 ]] || return 1
+    code=$(fwMaintenanceRequest "action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")&device=$(urlEncode "$device")" -o /dev/null) || return 1
     [[ $code == 204 ]]
+}
+
+# The server owns the target versions. A verification boot only scans and
+# submits the evidence. It does not mount the ESP or load firmware content.
+fwMaintenanceReadback() {
+    local attempt
+    serverStatus=""
+    if ! firmwareScan; then
+        echo " * Firmware readback unavailable: $fwScanWhy"
+        return 1
+    fi
+    fwMaintenanceStatus=readback
+    dots "Sending firmware readback"
+    for attempt in 1 2 3; do
+        firmwareSend "$fwScan"
+        [[ $serverStatus == 200 && $serverBody == '##' ]] && return 0
+        [[ $serverStatus == 000 || $serverStatus == 5?? ]] || break
+    done
+    return 1
 }
 
 # Returns 0 when one LVFS PKCS#7 signature verifies the metadata file itself,
@@ -488,7 +511,7 @@ fwCabGet() {
 fwInstall() {
     dots "Installing the update"
     fwGrantDenied=""
-    if ! fwGrantWrite "${1##*/}" "${3-}" "${4-}"; then
+    if ! fwGrantWrite "${1##*/}" "${3-}" "${4-}" "$2"; then
         echo "Skipped"
         fwGrantDenied=1
         fwInstallRc=1
@@ -496,6 +519,7 @@ fwInstall() {
         rm -f "$1"
         return
     fi
+    [[ ${fwmaintenance-} != update ]] || fwWriteGranted=1
     timeout 1800 fwupdtool install "$1" "$2" --no-safety-check --no-reboot-check < /dev/null > "$lvfs/install.log" 2>&1
     fwInstallRc=$?
     if [[ $fwInstallRc -eq 124 ]]; then
@@ -878,7 +902,7 @@ fwRunUpdates() {
     # A marker on the ESP means this is the second pass after a capsule reboot.
     # Each line must be a DeviceId (40 hex digits) and a version; anything else in
     # the file is ignored.
-    if [[ -n $FWUPD_UEFI_ESP_PATH && -f $marker ]]; then
+    if [[ ${fwmaintenance-} != update && -n $FWUPD_UEFI_ESP_PATH && -f $marker ]]; then
         secondPass=1
         echo " * Checking the capsules staged before the reboot"
         while read -r id version _; do
@@ -1040,7 +1064,10 @@ fwRunUpdates() {
     # fwCapsuleStaged, because it must not image over a staged capsule. Its next
     # boot runs a first pass, and the fresh scan shows the new version, so the
     # capsule is not staged again. The firmware applies it at that reboot.
-    if [[ ${#staged[@]} -gt 0 ]]; then
+    if [[ ${#staged[@]} -gt 0 && ${fwmaintenance-} == update ]]; then
+        fwCapsuleStaged=1
+        fwRebootNow=1
+    elif [[ ${#staged[@]} -gt 0 ]]; then
         fwCapsuleStaged=1
         dots "Writing the capsule marker"
         if mkdir -p "${marker%/*}" 2>/dev/null && for id in "${staged[@]}"; do printf '%s %s\n' "$id" "${fwNew[$id]}"; done > "$marker" 2>/dev/null; then
@@ -1100,6 +1127,9 @@ fwRunUpdates() {
         for id in "${fwIds[@]}"; do
             if [[ ${fwResult[$id]} == installed ]]; then
                 fwResult[$id]=$(fwVerdict "$id" "${fwNew[$id]}" "${fwWhy[$id]}")
+                if [[ ${fwmaintenance-} == update && ${fwResult[$id]} == "pending reboot" ]]; then
+                    fwRebootNow=1
+                fi
             fi
             if [[ -n ${fwNew[$id]} ]]; then
                 printf '   %s  %s -> %s  %s\n' "${fwName[$id]}" "${fwOld[$id]}" "${fwNew[$id]}" "${fwResult[$id]}"

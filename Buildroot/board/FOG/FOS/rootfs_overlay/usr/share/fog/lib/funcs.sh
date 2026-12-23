@@ -3739,7 +3739,7 @@ firmwareSend() {
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
-        if [[ ${fwmaintenance-} == inventory || ${fwmaintenance-} == availability || ${fwmaintenance-} == update ]]; then
+        if [[ -n ${fwmaintenance-} ]]; then
             firmwareMaintenanceProof
             [[ -z ${fwMaintenanceStatus-} ]] || printf '&maintenance_status=%s' "$fwMaintenanceStatus"
         else
@@ -3779,7 +3779,7 @@ firmwareOfferPost() {
 
 # The temporary firmware attempt uses the native fogtoken on every request.
 firmwareMaintenanceProof() {
-    if [[ ${fwmaintenance-} == inventory || ${fwmaintenance-} == availability || ${fwmaintenance-} == update ]]; then
+    if [[ -n ${fwmaintenance-} ]]; then
         printf '&fogtoken=%s' "$(urlEncode "${fogtoken-}")"
     fi
 }
@@ -4290,7 +4290,7 @@ callServer() {
     serverStatus="000"
     serverReason=""
     local -a transport=(-Ls)
-    if [[ ${fwmaintenance-} == update ]]; then
+    if [[ ${fwmaintenance-} == update || ${fwmaintenance-} == verify ]]; then
         transport=(--strict --proto '=https' -s)
     fi
     # The task's CURRENT shutdown flag, from the X-FOG-Shutdown response header

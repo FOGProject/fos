@@ -94,6 +94,9 @@ if [[ -n $mode && $mode != +(*debug*) && -z $type ]]; then
         fwmaintenanceupdate)
             fwmaintenance=update fog.fwupdate
             ;;
+        fwmaintenanceverify)
+            fwmaintenance=verify fog.fwupdate
+            ;;
         fwdbx)
             fog.fwdbx
             ;;
