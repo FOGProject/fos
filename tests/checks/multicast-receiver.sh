@@ -44,7 +44,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 
 # The real functions, with the hardcoded /tmp paths moved into the sandbox.
-for fn in mcStartTimeout checkStreamIdentity mcReceiverSettings mcOpenStream mcConnectFirst writeImage; do
+for fn in mcStartTimeout mcNoSender checkStreamIdentity mcReceiverSettings mcOpenStream mcConnectFirst writeImage; do
     awk "/^$fn\\(\\) *\\{/,/^\\}/" "$FUNCS"
 done | sed "s#/tmp/#$tmp/#g" > "$tmp/fns.sh"
 grep -q 'start-timeout' "$tmp/fns.sh"

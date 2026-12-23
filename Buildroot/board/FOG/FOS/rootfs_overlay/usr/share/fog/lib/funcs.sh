@@ -1127,6 +1127,13 @@ mcStartTimeout() {
     [[ $secs -lt 600 ]] && secs=600
     echo $((secs + 120))
 }
+# Ends the task because no multicast data came. The caller's name goes into the
+#    message.
+#
+# $1 = the receiver's start timeout in seconds, or empty
+mcNoSender() {
+    handleError "No multicast sender answered on port $port${1:+ within $1 seconds}. The session may have started without this host or been canceled (${FUNCNAME[1]})${mcUntouched:-}\n   Args Passed: $*"
+}
 # Reads the identity header off the front of a multicast stream and refuses
 #    the stream if it is not the image file this partition asked for.
 #
@@ -1146,12 +1153,10 @@ mcStartTimeout() {
 # $2 = the receiver's start timeout in seconds, if it was given one (optional)
 # $3 = "first" when mcConnectFirst asks, before the disk is written (optional).
 #      The header then stays in $mcFirstHdr, so writeImage can check it again
-#      against the file it really restores, and an error says that the disk is
-#      untouched.
+#      against the file it really restores. An error then also carries
+#      $mcUntouched, which mcConnectFirst sets for the functions it calls.
 checkStreamIdentity() {
     local wanted="$1"
-    local untouched=""
-    [[ ${3:-} == first ]] && untouched="\n   This deploy wrote nothing to the disk."
     [[ -z $wanted ]] && handleError "No expected image file passed (${FUNCNAME[0]})\n   Args Passed: $*"
     # The server names a concatenated stream by the stem its chunks share,
     #    which is what the client's own glob collapses to: d1p4.img* and
@@ -1176,11 +1181,7 @@ checkStreamIdentity() {
     # An empty read means the receiver ended without a single byte: it gave
     #    up waiting (--start-timeout), or no sender answered. Reporting that
     #    as a stream mismatch against '' would point at the wrong problem.
-    if [[ -z $hdr ]]; then
-        local waited=""
-        [[ -n ${2:-} ]] && waited=" within $2 seconds"
-        handleError "No multicast sender answered on port $port${waited}. The session may have started without this host or been canceled (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
-    fi
+    [[ -z $hdr ]] && mcNoSender "${2:-}"
     local tag="${hdr%% *}"
     if [[ $tag != "$mcHeaderMagic" ]]; then
         # A stream that carries a record version this client does not read
@@ -1188,9 +1189,9 @@ checkStreamIdentity() {
         #    failed" into "update FOS". Only a well formed magic is echoed;
         #    an unheadered stream starts with image bytes.
         if [[ $tag =~ ^FOGMC[0-9]+$ ]]; then
-            handleError "Multicast stream for $wanted carries $tag records and this client reads $mcHeaderMagic; update FOS to match the FOG server (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
+            handleError "Multicast stream for $wanted carries $tag records and this client reads $mcHeaderMagic; update FOS to match the FOG server (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
         fi
-        handleError "Multicast stream for $wanted did not start with a stream header; the server and this client disagree about the stream format (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
+        handleError "Multicast stream for $wanted did not start with a stream header; the server and this client disagree about the stream format (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
     fi
     local got="${hdr#"$mcHeaderMagic" }"
     got="${got%%[[:space:]]*}"
@@ -1199,7 +1200,7 @@ checkStreamIdentity() {
     #    compared against, and the star-strip above would be doing the work
     #    by accident. Names with [ or ? would be worse.
     if [[ $got != "$wanted" ]]; then
-        handleError "Multicast stream mismatch: expected $wanted but the server is sending $got. The receiver is out of step with the sender, which would restore this image onto the wrong partition (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
+        handleError "Multicast stream mismatch: expected $wanted but the server is sending $got. The receiver is out of step with the sender, which would restore this image onto the wrong partition (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
     fi
     [[ ${3:-} == first ]] && mcFirstHdr="$hdr"
     echo " * Multicast stream $got"
@@ -1258,7 +1259,6 @@ mcSavedPartIsExtended() {
 mcFindFirstFile() {
     local imagePath="$1"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    local untouched="\n   This deploy wrote nothing to the disk."
     local split=''
     local numbers=""
     local number=""
@@ -1320,7 +1320,7 @@ mcFindFirstFile() {
                             for file in "${files[@]}"; do
                                 ls $file >/dev/null 2>&1 && break 2
                             done
-                            handleError "Image was captured with a newer LVM format ($lvmformat), update FOS (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
+                            handleError "Image was captured with a newer LVM format ($lvmformat), update FOS (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
                             ;;
                     esac
                     # The same volumes restoreLVMPartition skips: swap, and
@@ -1347,7 +1347,7 @@ mcFindFirstFile() {
         fi
     done
     [[ $nostream -eq 1 ]] && return 1
-    handleError "No image file(s) found that would match the partition(s) to be restored (${FUNCNAME[0]})${untouched}\n   Args Passed: $*"
+    handleError "No image file(s) found that would match the partition(s) to be restored (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
 }
 # Joins the multicast session before the disk is written (fogproject#3538).
 #
@@ -1361,8 +1361,11 @@ mcFindFirstFile() {
 #    writeImage takes it from there. The sender waits for a computer that takes
 #    no data, but not without end: measured with udpcast v20250223-fog.1, a wait
 #    of 150 seconds is safe and the sender drops the computer before 260
-#    seconds. Every other computer of the session waits too. So nothing slow,
-#    and no prompt, belongs between this call and the first writeImage.
+#    seconds. Every other computer of the session waits too. So add nothing
+#    slow, and no prompt, between this call and the first writeImage. One slow
+#    step is there: the NVMe reformat (nvmeReformatToSectorSize) gives a person
+#    60 seconds to stop it. It counts down once for all disks while the stream
+#    is open.
 #
 #    Every child process started from here to writeImage inherits fd 9. None of
 #    them stays alive or reads it: fog.statusreporter and udevd start earlier.
@@ -1371,10 +1374,12 @@ mcFindFirstFile() {
 mcConnectFirst() {
     local rdvaddress=""
     local mcsto=""
-    local waited=""
     local mcfirstfile=""
+    # Every error up to the end of this function carries this sentence.
+    local mcUntouched="\n   This deploy wrote nothing to the disk."
     mcFirstOpen=""
     mcFirstHdr=""
+    nvmeWarned=""
     mcFindFirstFile "$1" || return 0
     mcReceiverSettings
     mcStreamIdSupported
@@ -1393,10 +1398,7 @@ mcConnectFirst() {
         # session runs. It is kept in a file, because a shell variable cannot
         # hold a NUL byte, and writeImage puts it back in front.
         dd bs=1 count=1 status=none <&9 > /tmp/mcfirst
-        if [[ ! -s /tmp/mcfirst ]]; then
-            [[ -n $mcsto ]] && waited=" within $mcsto seconds"
-            handleError "No multicast sender answered on port $port${waited}. The session may have started without this host or been canceled (${FUNCNAME[0]})\n   This deploy wrote nothing to the disk.\n   Args Passed: $*"
-        fi
+        [[ ! -s /tmp/mcfirst ]] && mcNoSender "$mcsto"
     fi
     mcFirstOpen="yes"
 }
@@ -5478,24 +5480,20 @@ clearPartitionTables() {
     runPartprobe "$disk"
     debugPause
 }
-# Low-level reformats an NVMe namespace to a target logical sector size when the
-# device exposes a matching LBA format, so an image captured at that sector size
-# can deploy to it. Returns 0 only after the reformat is confirmed to have taken
-# effect; returns non-zero (leaving the disk untouched) for a non-NVMe device, a
-# device with no matching metadata-free LBA format, or any reformat failure, so
-# the caller can fall back to refusing the deploy.
+# Prints the number of the LBA format that gives an NVMe disk the wanted logical
+# sector size, or nothing: not an NVMe disk, or no metadata-free match.
 #
 # $1 is the disk (e.g. /dev/nvme0n1)
-# $2 is the wanted logical sector size in bytes (the image's sector size)
-nvmeReformatToSectorSize() {
+# $2 is the wanted logical sector size in bytes
+nvmeMatchingLbaf() {
     local disk="$1"
     local wantsize="$2"
-    [[ $disk == *[Nn][Vv][Mm][Ee]* ]] || return 1
+    [[ $disk == *[Nn][Vv][Mm][Ee]* ]] || return 0
     # `nvme id-ns` prints one line per LBA format, e.g.
     #   lbaf  1 : ms:0   lbads:12 rp:0x2 (in use)
     # where the logical block size is 2^lbads bytes. Pick the first metadata-free
     # (ms:0) format whose size equals the image's sector size.
-    local lbaf=$(nvme id-ns "$disk" 2>/dev/null | awk -v want="$wantsize" '
+    nvme id-ns "$disk" 2>/dev/null | awk -v want="$wantsize" '
         $1 == "lbaf" {
             idx = $2; sub(/:$/, "", idx); ms = ""; lbads = ""
             for (i = 3; i <= NF; i++) {
@@ -5503,22 +5501,70 @@ nvmeReformatToSectorSize() {
                 if ($i ~ /^lbads:/) lbads = substr($i, 7)
             }
             if (ms == 0 && lbads != "" && 2 ^ lbads == want) { print idx; exit }
-        }')
+        }'
+}
+# Low-level reformats an NVMe namespace to a target logical sector size when the
+# device exposes a matching LBA format, so an image captured at that sector size
+# can deploy to it. Returns 0 only after the reformat is confirmed to have taken
+# effect; returns non-zero (leaving the disk untouched) for a non-NVMe device, a
+# device with no matching metadata-free LBA format, or any reformat failure, so
+# the caller can fall back to refusing the deploy.
+#
+# Each disk has its own warning and countdown of 60 seconds. The exception is a
+# multicast deploy with its first stream open (mcConnectFirst). The whole
+# session waits then, and the sender drops this computer when it waits too long.
+# So the first warning names every disk of an mpa deploy that needs a reformat,
+# and one countdown serves them all. $nvmeWarned holds the disks it named. A
+# disk that is not in it gets its own warning and countdown, because no disk may
+# be formatted before a person could stop it.
+#
+# $1 is the disk (e.g. /dev/nvme0n1)
+# $2 is the wanted logical sector size in bytes (the image's sector size)
+nvmeReformatToSectorSize() {
+    local disk="$1"
+    local wantsize="$2"
+    local lbaf=$(nvmeMatchingLbaf "$disk" "$wantsize")
     [[ -z $lbaf ]] && return 1
-    echo ""
-    echo " *** Logical sector-size mismatch on $disk ***"
-    echo "   This image was captured with ${wantsize}-byte logical sectors."
-    echo "   $disk is an NVMe device that exposes a matching ${wantsize}-byte LBA format (lbaf $lbaf)."
-    echo "   FOS will LOW-LEVEL REFORMAT this namespace to ${wantsize}-byte sectors so the image can deploy."
-    echo "   This ERASES the drive (the deploy would erase it regardless) and cannot be undone."
-    echo ""
-    echo " You have 60 seconds to power off this computer to cancel!"
-    local s=""
-    for ((s = 60; s > 0; s--)); do
-        printf "\r   Reformatting %s in %2d second(s)...  " "$disk" "$s"
-        usleep 1000000
-    done
-    printf "\n"
+    if [[ ${mcFirstOpen:-} != yes || " ${nvmeWarned:-} " != *" $disk "* ]]; then
+        local names="$disk"
+        local label="$disk"
+        local other=""
+        local othernumber=0
+        local othersize=""
+        local otherwant=""
+        echo ""
+        echo " *** Logical sector-size mismatch on $disk ***"
+        echo "   This image was captured with ${wantsize}-byte logical sectors."
+        echo "   $disk is an NVMe device that exposes a matching ${wantsize}-byte LBA format (lbaf $lbaf)."
+        echo "   FOS will LOW-LEVEL REFORMAT this namespace to ${wantsize}-byte sectors so the image can deploy."
+        echo "   This ERASES the drive (the deploy would erase it regardless) and cannot be undone."
+        if [[ ${mcFirstOpen:-} == yes && $imgType == mpa ]]; then
+            # preparePartitions numbers $disks from 1 in this order, and
+            # validateImageSectorSize makes the same comparison for each.
+            for other in $disks; do
+                let othernumber+=1
+                [[ $other == "$disk" ]] && continue
+                othersize=$(blockdev --getss $other 2>/dev/null)
+                otherwant=$(imageSectorSize "$imagePath" "$othernumber")
+                [[ -z $othersize || -z $otherwant || $otherwant -eq $othersize ]] && continue
+                [[ -z $(nvmeMatchingLbaf "$other" "$otherwant") ]] && continue
+                echo "   FOS will also REFORMAT and ERASE $other, to ${otherwant}-byte sectors."
+                names="$names $other"
+                # The countdown rewrites one line. A list of disks could wrap
+                # there, and each second would push the warning off the screen.
+                label="all disks named above"
+            done
+            nvmeWarned="${nvmeWarned:-} $names"
+        fi
+        echo ""
+        echo " You have 60 seconds to power off this computer to cancel!"
+        local s=""
+        for ((s = 60; s > 0; s--)); do
+            printf "\r   Reformatting %s in %2d second(s)...  " "$label" "$s"
+            usleep 1000000
+        done
+        printf "\n"
+    fi
     dots "Reformatting $disk to ${wantsize}-byte sectors"
     nvme format "$disk" --lbaf="$lbaf" --force >/dev/null 2>&1
     local fmtexit=$?
@@ -5844,6 +5890,25 @@ sectorSizeMismatchHint() {
             ;;
     esac
 }
+# Prints the logical sector size the image's stored partition table records for a
+# disk, or nothing when it records none.
+#
+# $1 is the image path
+# $2 is the disk number
+imageSectorSize() {
+    local sfdiskminimumpartitionfilename=""
+    local sfdiskoriginalpartitionfilename=""
+    local sfdisklegacyoriginalpartitionfilename=""
+    sfdiskMinimumPartitionFileName "$1" "$2"
+    sfdiskPartitionFileName "$1" "$2"
+    sfdiskLegacyOriginalPartitionFileName "$1" "$2"
+    local candidate=""
+    for candidate in "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename"; do
+        [[ -r $candidate ]] || continue
+        awk '/^sector-size:/{print $2; exit}' "$candidate"
+        return
+    done
+}
 # Refuses a deploy when the target disk's logical sector size does not match the
 # sector size the image was captured with. Partition-table LBA units and
 # filesystem metadata bake in the source disk's logical sector size at capture
@@ -5874,22 +5939,10 @@ validateImageSectorSize() {
     local targetsectorsize=$(blockdev --getss $disk 2>/dev/null)
     # If the target size can't be read, don't introduce a new failure.
     [[ -z $targetsectorsize ]] && return 0
-    local sfdiskminimumpartitionfilename=""
-    local sfdiskoriginalpartitionfilename=""
-    local sfdisklegacyoriginalpartitionfilename=""
-    sfdiskMinimumPartitionFileName "$imagePath" "$disk_number"
-    sfdiskPartitionFileName "$imagePath" "$disk_number"
-    sfdiskLegacyOriginalPartitionFileName "$imagePath" "$disk_number"
-    local sfdiskfilename=""
-    local candidate=""
-    for candidate in "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename"; do
-        [[ -r $candidate ]] && sfdiskfilename="$candidate" && break
-    done
     # The source size is only known if the dump recorded it. With no dump, or a
     # pre-util-linux-2.35 dump that has no "sector-size:" line, the source size
     # is unknown; allow the deploy rather than guess and risk a wrong refusal.
-    local imagesectorsize=""
-    [[ -n $sfdiskfilename ]] && imagesectorsize=$(awk '/^sector-size:/{print $2; exit}' "$sfdiskfilename")
+    local imagesectorsize=$(imageSectorSize "$imagePath" "$disk_number")
     [[ -z $imagesectorsize ]] && return 0
     if [[ $imagesectorsize -ne $targetsectorsize ]]; then
         nvmeReformatToSectorSize "$disk" "$imagesectorsize" && return 0

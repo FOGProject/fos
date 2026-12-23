@@ -208,7 +208,10 @@ twice() {
     . "$tmp/fn.sh"
     exec 9<"$tmp/stream"
     mcFirstHdr=""
+    # As mcConnectFirst does: the sentence is set for its own check only.
+    mcUntouched="\n   This deploy wrote nothing to the disk."
     checkStreamIdentity "$1" 720 first
+    unset mcUntouched
     checkStreamIdentity "$2"
     cat <&9
 }

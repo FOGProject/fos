@@ -51,7 +51,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/dev/vg"
 
 # The real functions, with the /tmp and LV device paths moved into the sandbox.
-for fn in mcStartTimeout checkStreamIdentity mcReceiverSettings mcOpenStream \
+for fn in mcStartTimeout mcNoSender checkStreamIdentity mcReceiverSettings mcOpenStream \
     mcSavedPartIsExtended mcFindFirstFile mcConnectFirst writeImage \
     getValidRestorePartitions restorePartition performRestore \
     restoreLVMPartition lvmFileName lvmVgcfgFileName getPartitionNumber \

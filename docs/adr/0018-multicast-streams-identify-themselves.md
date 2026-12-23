@@ -162,8 +162,13 @@ checks the header again against the file it really restores.
 - **The other computers wait while this one writes its table.** Measured with
   udpcast v20250223-fog.1: a computer that takes no data for 150 seconds
   still gets the complete stream, and the sender drops it before 260 seconds.
-  One step can take longer: the low-level reformat of NVMe disks (ADR-0002)
-  has a countdown of 60 seconds for each disk.
+  One step in this time is slow: the low-level reformat of NVMe disks
+  (ADR-0002) has a countdown of 60 seconds, so that a person can stop it.
+  Several disks with a countdown each would pass the limit. So while the first
+  stream is open, one warning names every disk that will be reformatted, and
+  one countdown serves them all. A disk that the warning did not name still
+  gets its own countdown. The time of the format commands is on top of that.
+  Unicast and debug deploys keep one countdown for each disk.
 - **The wait of ten seconds stays, before the receiver starts.** A receiver
   asks to join once. If the sender does not run yet, the receiver never
   joins.

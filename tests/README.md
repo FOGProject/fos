@@ -66,7 +66,10 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refuses on a
                               # reformats an NVMe target to the image's sector
                               # size when it exposes a matching LBA format, and
                               # names the device class (eMMC/UFS/virtual/NVMe)
-                              # in the refusal when the target's size is fixed
+                              # in the refusal when the target's size is fixed.
+                              # With the first multicast stream open, one
+                              # countdown serves all disks, and each disk is
+                              # named before it is formatted (fogproject#3538)
 tests/checks/fill-engine.sh   # the whole-disk fill engine (processSfdisk +
                               # fillSfdiskWithPartitions + fill_disk in the awk):
                               # 4Kn sector-size rescaling keeps a small partition

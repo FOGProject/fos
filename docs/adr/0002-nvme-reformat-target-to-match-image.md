@@ -46,6 +46,9 @@ surprising and unrecoverable; a prompt requiring keyboard input can't work on an
 unattended/PXE deploy. The timed window is the same trade-off FOS already made
 for wiping a disk, applied to the same class of action.
 
+A multicast deploy with its first stream open runs one countdown for all disks
+of the task, and its warning names each of them. ADR-0018 gives the reason.
+
 ## Why metadata-free formats only
 
 Many NVMe drives expose 4096-byte LBA formats that also carry metadata
