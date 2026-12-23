@@ -3716,8 +3716,12 @@ firmwareScanPost() {
         done
     fi
     echo
-    dots "Sending firmware inventory"
-    firmwareSend "$fw"
+    if [[ ${fwmaintenance-} == availability && ${fwMaintenanceStatus-} == metadata-verified ]]; then
+        firmwareOfferPost
+    else
+        dots "Sending firmware inventory"
+        firmwareSend "$fw"
+    fi
     return 0
 }
 # Sends the device list $1 (compact JSON) to service/firmware.php, with the
@@ -3735,7 +3739,12 @@ firmwareSend() {
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
-        reportTokenField
+        if [[ ${fwmaintenance-} == inventory || ${fwmaintenance-} == availability ]]; then
+            firmwareMaintenanceProof
+            [[ -z ${fwMaintenanceStatus-} ]] || printf '&maintenance_status=%s' "$fwMaintenanceStatus"
+        else
+            reportTokenField
+        fi
     } > "$fwpost"
     # One attempt, no retry: callServer returns non-zero on a 404 (a server
     # without service/firmware.php) and on a network error, and neither stops
@@ -3766,6 +3775,13 @@ firmwareOfferPost() {
     dots "Sending offered firmware releases"
     firmwareSend "$fw"
     return 0
+}
+
+# The temporary firmware attempt uses the native fogtoken on every request.
+firmwareMaintenanceProof() {
+    if [[ ${fwmaintenance-} == inventory || ${fwmaintenance-} == availability ]]; then
+        printf '&fogtoken=%s' "$(urlEncode "${fogtoken-}")"
+    fi
 }
 # Reads the detail fields of one disk from `smartctl -j -a` (fogproject#2354)
 # and sets them in globals, because a caller needs all of them and a subshell
