@@ -3739,7 +3739,7 @@ firmwareSend() {
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
-        if [[ ${fwmaintenance-} == inventory || ${fwmaintenance-} == availability ]]; then
+        if [[ ${fwmaintenance-} == inventory || ${fwmaintenance-} == availability || ${fwmaintenance-} == update ]]; then
             firmwareMaintenanceProof
             [[ -z ${fwMaintenanceStatus-} ]] || printf '&maintenance_status=%s' "$fwMaintenanceStatus"
         else
@@ -3779,7 +3779,7 @@ firmwareOfferPost() {
 
 # The temporary firmware attempt uses the native fogtoken on every request.
 firmwareMaintenanceProof() {
-    if [[ ${fwmaintenance-} == inventory || ${fwmaintenance-} == availability ]]; then
+    if [[ ${fwmaintenance-} == inventory || ${fwmaintenance-} == availability || ${fwmaintenance-} == update ]]; then
         printf '&fogtoken=%s' "$(urlEncode "${fogtoken-}")"
     fi
 }
@@ -4289,6 +4289,10 @@ callServer() {
     serverBody=""
     serverStatus="000"
     serverReason=""
+    local -a transport=(-Ls)
+    if [[ ${fwmaintenance-} == update ]]; then
+        transport=(--strict --proto '=https' -s)
+    fi
     # The task's CURRENT shutdown flag, from the X-FOG-Shutdown response header
     # (fogproject#2286). "" when the server sent none (an old server) or sent
     # anything but 0 or 1. fog.imgcomplete hands it to S99fog.
@@ -4299,11 +4303,11 @@ callServer() {
     # the status. %header{} prints nothing when the header is absent, so the line
     # is still there, empty, and the status stays the last field.
     if [[ -n $data && ${4-} == stdin ]]; then
-        raw=$(printf '%s' "$data" | fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
+        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     elif [[ -n $data ]]; then
-        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     else
-        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     if [[ $rc -eq 90 ]]; then
