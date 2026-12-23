@@ -1201,6 +1201,10 @@ checkStreamIdentity() {
     #    compared against, and the star-strip above would be doing the work
     #    by accident. Names with [ or ? would be worse.
     if [[ $got != "$wanted" ]]; then
+        # Nothing is written yet, so the usual cause is a computer that came late.
+        if [[ ${3:-} == first ]]; then
+            handleError "This computer joined the multicast session too late: the server is already sending $got, and this deploy starts with $wanted. Start a new deploy for this computer (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
+        fi
         handleError "Multicast stream mismatch: expected $wanted but the server is sending $got. The receiver is out of step with the sender, which would restore this image onto the wrong partition (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
     fi
     [[ ${3:-} == first ]] && mcFirstHdr="$hdr"

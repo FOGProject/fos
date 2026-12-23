@@ -219,7 +219,7 @@ rest=$(twice 'd1p1.img' 'd1p1.img' | tail -n 1)
 ck "a second check of the first stream reads no payload" "$([[ $rest == PAYLOADSTARTSHERE ]] && echo 1 || echo 0)"
 msg=$(twice 'd1p2.img' 'd1p2.img')
 ck "a refusal before the disk is written says so" \
-    "$([[ $msg == *mismatch*'wrote nothing to the disk'* ]] && echo 1 || echo 0)"
+    "$([[ $msg == *'too late'*'wrote nothing to the disk'* ]] && echo 1 || echo 0)"
 msg=$(twice 'd1p1.img' 'd1p2.img')
 ck "the second check still refuses another file, and does not say that the disk is untouched" \
     "$([[ $msg == *mismatch* && $msg != *'wrote nothing'* ]] && echo 1 || echo 0)"

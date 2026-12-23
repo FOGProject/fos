@@ -164,7 +164,7 @@ ck "the second stream arrives complete and without its header" "$(cmp -s "$tmp/t
 cp "$tmp/wire.2" "$tmp/wire.1"
 deploy yes
 same "the second partition's stream: the disk is never written" "$(events)" "$join ERROR"
-ck "it is reported as a stream mismatch" "$([[ $(msg) == *'expected d1p1.img but the server is sending d1p2.img'* ]] && echo 1 || echo 0)"
+ck "it is reported as a late join" "$([[ $(msg) == *'joined the multicast session too late'*'already sending d1p2.img'*'starts with d1p1.img'* ]] && echo 1 || echo 0)"
 ck "and the message says that the disk is untouched" "$([[ $(msg) == *'wrote nothing to the disk'* ]] && echo 1 || echo 0)"
 
 : > "$tmp/wire.1"
