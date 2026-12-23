@@ -790,6 +790,10 @@ tests/checks/multicast-receiver.sh
                               # reported as "no multicast sender answered"
                               # rather than a stream mismatch against ''.
                               # See fos#48
+tests/checks/graphics-names.sh
+                              # getGraphics() keeps a vendor name that holds a
+                              # comma whole, and each product with its vendor.
+                              # See fogproject#3539
 tests/checks/fixparts-binary-present.sh
                               # runFixparts() calls fixparts, which Buildroot's
                               # gptfdisk package cannot build. fs.patch adds

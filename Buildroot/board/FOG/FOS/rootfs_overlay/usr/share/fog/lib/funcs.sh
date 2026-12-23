@@ -212,11 +212,13 @@ validResizeOS() {
 }
 # Gets the graphics information from the system
 getGraphics() {
-    local graphics_info=$(lshw -json -C display | jq -r '.[] | select(.vendor != null) | "\(.vendor),\(.product)"')
+    local graphics_info=$(lshw -json -C display | jq -r '.[] | select(.vendor != null) | "\(.vendor)\u001f\(.product)"')
 
     graphics_vendors_array=()
     graphics_products_array=()
-    while IFS=',' read -r vendor product; do
+    # A vendor name can hold a comma ("Red Hat, Inc."), so the unit separator
+    # splits the two names. Unlike a tab, it keeps an empty name.
+    while IFS=$'\x1f' read -r vendor product; do
         graphics_vendors_array+=("$vendor")
         graphics_products_array+=("$product")
     done <<< "$graphics_info"
