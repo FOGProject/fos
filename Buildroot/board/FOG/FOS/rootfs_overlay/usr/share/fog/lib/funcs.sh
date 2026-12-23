@@ -1094,7 +1094,7 @@ mcStreamIdSupported() {
     [[ -n ${mcstreamidcap:-} ]] && return 0
     local servercaps=""
     if ! callServer "${web}service/getversion.php?caps=1"; then
-        handleError "Cannot confirm how the FOG server frames multicast streams: ${serverReason} (${FUNCNAME[0]})\n   Args Passed: $*"
+        handleError "Cannot confirm how the FOG server frames multicast streams: ${serverReason} (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
     fi
     servercaps="$serverBody"
     if [[ $servercaps == *mcstreamid* ]]; then
@@ -1131,8 +1131,9 @@ mcStartTimeout() {
 #    message.
 #
 # $1 = the receiver's start timeout in seconds, or empty
+# $2 = the caller's arguments, for the message
 mcNoSender() {
-    handleError "No multicast sender answered on port $port${1:+ within $1 seconds}. The session may have started without this host or been canceled (${FUNCNAME[1]})${mcUntouched:-}\n   Args Passed: $*"
+    handleError "No multicast sender answered on port $port${1:+ within $1 seconds}. The session may have started without this host or been canceled (${FUNCNAME[1]})${mcUntouched:-}\n   Args Passed: ${2:-}"
 }
 # Reads the identity header off the front of a multicast stream and refuses
 #    the stream if it is not the image file this partition asked for.
@@ -1181,7 +1182,7 @@ checkStreamIdentity() {
     # An empty read means the receiver ended without a single byte: it gave
     #    up waiting (--start-timeout), or no sender answered. Reporting that
     #    as a stream mismatch against '' would point at the wrong problem.
-    [[ -z $hdr ]] && mcNoSender "${2:-}"
+    [[ -z $hdr ]] && mcNoSender "${2:-}" "$*"
     local tag="${hdr%% *}"
     if [[ $tag != "$mcHeaderMagic" ]]; then
         # A stream that carries a record version this client does not read
@@ -1398,7 +1399,7 @@ mcConnectFirst() {
         # session runs. It is kept in a file, because a shell variable cannot
         # hold a NUL byte, and writeImage puts it back in front.
         dd bs=1 count=1 status=none <&9 > /tmp/mcfirst
-        [[ ! -s /tmp/mcfirst ]] && mcNoSender "$mcsto"
+        [[ ! -s /tmp/mcfirst ]] && mcNoSender "$mcsto" "$*"
     fi
     mcFirstOpen="yes"
 }
