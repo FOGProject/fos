@@ -413,6 +413,7 @@ next_boot() {
 # has. OUT is its output. NOJCAT=1 leaves jcat-tool off PATH. DEBUG_RUN=yes
 # sets isdebug, so every debugPause reads a line from stdin.
 run_fwu() {
+    local maintenance="${1-}"
     OUT="$(
         set +u
         if [[ -n $NOJCAT ]]; then
@@ -429,6 +430,10 @@ run_fwu() {
         [[ -n $KARG_FWCACHEURL ]] && export fwcacheurl="$KARG_FWCACHEURL"
         [[ -n $KARG_FWCACHEPIN ]] && export fwcachepin="$KARG_FWCACHEPIN"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug="$DEBUG_RUN"
+        if [[ $maintenance == verify ]]; then
+            export web="https://fog.example/fog/" fwmaintenance=verify
+            export fogtoken="$(printf 'd%.0s' {1..64})"
+        fi
         bash "$SANDBOX/fog.fwupdate" < /dev/null
     )" 2>&1
 }
@@ -1347,6 +1352,7 @@ maintenanceWrite() (
     . "$FWLIB"
     local response="$1"
     export fwmaintenance=update
+    fwRecoveryProtocol=1
     fogtoken=$(printf 'a%.0s' {1..64})
     web="$2"
     mac=02:00:00:00:00:01
@@ -1368,12 +1374,12 @@ maintenanceWrite() (
         echo 'installed'
     }
     rm -f "$SANDBOX"/maintenance-{installed,args,form}
-    fwInstall "$cab" fixture "$(printf 'b%.0s' {1..64})" '2.1' >/dev/null
+    fwInstall "$cab" "$(printf 'c%.0s' {1..40})" "$(printf 'b%.0s' {1..64})" '2.1' >/dev/null
 )
 maintenanceWrite 404 'https://fog.example/fog/'
 why=""
 [[ ! -e $SANDBOX/maintenance-installed ]] || why="fwupd ran after a denial"
-grep -q 'action=grant&file=fixture.cab&sha256=[b]*&version=2.1&fogtoken=' "$SANDBOX/maintenance-form" || why="wrong grant request"
+grep -q 'action=grant&file=fixture.cab&sha256=[b]*&version=2.1&device=[c]*&fogtoken=' "$SANDBOX/maintenance-form" || why="wrong grant request"
 grep -q '^--strict --proto =https -s --data-binary @- ' "$SANDBOX/maintenance-args" || why="the grant did not use strict TLS"
 note 'temporary install refuses an explicit denial' "$why"
 maintenanceWrite lost 'https://fog.example/fog/'
@@ -1388,6 +1394,22 @@ maintenanceWrite 204 'https://fog.example/fog/'
 why=""
 [[ -e $SANDBOX/maintenance-installed ]] || why="the valid grant did not reach fwupd"
 note 'temporary install uses native fwupd after a grant' "$why"
+
+reset
+run_fwu verify
+why=""
+[[ $(installs) -eq 0 ]] || why="verification called fwupd install"
+[[ $(grep -c 'get-devices' "$SANDBOX/fwupdtool.calls") -eq 1 ]] || why="verification did not scan exactly once"
+grep -q 'fogtoken=.*&maintenance_status=readback' "$SANDBOX/fwpost.1" || why="verification omitted its proof or status"
+grep -qE 'Pre_Stage1|firmware-cache|Post_Wipe' "$SANDBOX/curl.log" && why="verification entered the update path"
+note 'a temporary verification boot only scans and submits its scoped readback' "$why"
+
+reset
+FAKE_FW_CODE=422
+if run_fwu verify; then why="a rejected report was treated as complete"; else why=""; fi
+[[ $(installs) -eq 0 ]] || why="verification called fwupd install after a denial"
+grep -q 'Post_Wipe' "$SANDBOX/curl.log" && why="the task checked out without readback"
+note 'a rejected verification report leaves the server attempt open' "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"
