@@ -47,7 +47,7 @@ fwCheckIn "$@"
 fwRunUpdates
 echo
 # Nobody waits here when the update follows a deploy in the same boot.
-if [[ $fwafter != 1 ]]; then
+if [[ $fwafter != 1 && ( ${confirmreboot:-} != 1 || -z $fwRebootNow ) ]]; then
     echo " * Press [Enter] key to continue"
     read -t 300 -p ""
 fi
@@ -56,8 +56,14 @@ fi
 if [[ -n $fwRebootNow ]]; then
     # A host that starts its new system instead of FOS never gets the second
     # pass, so its task log has to say what is still unknown (fogproject#3147).
-    [[ $fwafter == 1 ]] && reportToServer warning "A firmware update was staged and the host rebooted to apply it. The result is not verified, and the final reboot or shutdown is not done, until the host network-boots again."
-    fwReboot
+    if [[ $fwafter == 1 ]]; then
+        if [[ ${confirmreboot:-} == 1 ]]; then
+            reportToServer warning "A firmware update was staged and is waiting for reboot confirmation. The result is not verified until the host network-boots again."
+        else
+            reportToServer warning "A firmware update was staged and the host rebooted to apply it. The result is not verified, and the final reboot or shutdown is not done, until the host network-boots again."
+        fi
+    fi
+    fwReboot "Boot from PXE again so FOG can verify the firmware update."
 fi
 . /bin/fog.nonimgcomplete
 # The deploy before this update left its own answer in /tmp/shutdown.fog. The
