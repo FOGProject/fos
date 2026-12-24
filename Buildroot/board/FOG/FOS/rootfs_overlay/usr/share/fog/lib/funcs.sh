@@ -78,6 +78,12 @@ unset fogOpt fogShellOpts 2>/dev/null
 # (mode=manreg would otherwise send the deploy back into registration). Every
 # script sources this file again, so the override reaches each of them.
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
+# hostless=1: the server has no registered host for this machine, so FOS skips
+# the steps that need one (a check-in with no boot token, the hostname change).
+# FOG 1.8 and older send the same flag as capone=1, and fog.capone exports it.
+if [[ $capone == 1 ]]; then
+    export hostless=1
+fi
 # Unsets the four fogcontent* names that the kernel-line loop above can export
 # (fogcontenttoken=x). FOS reads the HTTPS content values only from
 # /tmp/fogcontent.vars (readContentVars()), so a kernel-line value is never
@@ -4113,10 +4119,10 @@ completeTasking() {
                 . ${postdownpath}fog.postdownload
             fi
             removeFosSecrets
-            # A capone task with a boot token is a real hostless task on the
-            # server, so it still has to complete there. Without a token there
-            # is nothing to complete against.
-            if [[ $capone -eq 1 ]]; then
+            # A hostless run with a boot token is a real task on the server, so
+            # it still has to complete there. Without a token there is nothing
+            # to complete against.
+            if [[ $hostless -eq 1 ]]; then
                 [[ -n $fogtoken ]] && . /bin/fog.imgcomplete
                 exit 0
             fi
