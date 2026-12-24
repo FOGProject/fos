@@ -39,12 +39,15 @@ declare -gA beOldIds=()
 #
 # JSON, not sfdisk -d: a partition name can hold a comma.
 #
+# The wait for the lock ends after 30 seconds. A process that a post-download
+# script left behind can hold it, and the deploy still has to complete.
+#
 # $1 is the disk
 beReadTable() {
     local disk="$1" errfile="/tmp/.be-sfdisk" json="" out="" line="" label=""
     beTableState="failed"
     beTableIds=()
-    if json=$(LC_ALL=C flock "$disk" sfdisk -J "$disk" 2>"$errfile"); then
+    if json=$(LC_ALL=C flock -w 30 "$disk" sfdisk -J "$disk" 2>"$errfile"); then
         # No output at all is no JSON, but jq exits 0 on it.
         [[ -n $json ]] || return 0
         out=$(jq -r '.partitiontable
@@ -339,20 +342,23 @@ beWalk() {
 # directory block that it cannot read (fat__get_entry() in fs/fat/dir.c), and ls
 # then exits 0 with names missing. So "not there" needs a full read of the
 # partition with no error, on a fresh mount, and a second look. The full read
-# happens once for each partition.
+# happens once for each partition. It ends after 60 seconds, so a slow disk does
+# not hold up the deploy, and a read that did not end proves nothing.
 beFileOn() {
     local result=0
     beMount "$1" || return 2
     beWalk
     result=$?
     [[ $result -eq 1 ]] || return $result
+    # The kernel may still have the old start and size of this partition.
+    [[ -z ${beStale[$1]} ]] || return 2
     case ${beFullRead[$1]} in
         good) return 1 ;;
         bad) return 2 ;;
     esac
     beFullRead[$1]="bad"
     beUnmount && beMount "$1" || return 2
-    cat "$1" >/dev/null 2>&1 || return 2
+    timeout 60 cat "$1" >/dev/null 2>&1 || return 2
     beFullRead[$1]="good"
     beWalk
 }
@@ -456,7 +462,7 @@ beCheckAndReport() {
     local efiVars=0
     local -a beLines=() beNums=() candidates=() beOrder=() bePathParts=() beTableIds=()
     local -A beNewIds=() beOtherIds=() beHexOf=() beLabels=() beBootable=()
-    local -A beKept=() beGone=() beLeft=() beMountFailed=() beFullRead=()
+    local -A beKept=() beGone=() beLeft=() beMountFailed=() beFullRead=() beStale=()
     local beMounted="" beNext="" beCurrent="" beOthersKnown=0
     sbEnsureEfiVars
     efiVars=$?
@@ -485,13 +491,15 @@ beCheckAndReport() {
 }
 # Decides, removes and prints. It uses the variables of beCheckAndReport.
 beCheckEntries() {
-    local disk="" entry="" file="" num="" order="" new="" notRemoved="" i=0 left=0
+    local disk="" entry="" file="" num="" order="" new="" notRemoved="" i=0 left=0 stale=""
     for disk in "${beDisks[@]}"; do
+        stale=""
         if [[ $imgType == dd ]]; then
             # A raw image brings its own table, and nothing has told the kernel.
             # Not runPartprobe: it ends the task on a failure.
             udevadm settle >/dev/null 2>&1
-            blockdev --rereadpt "$disk" >/dev/null 2>&1
+            # It fails when a partition of the disk is in use.
+            blockdev --rereadpt "$disk" >/dev/null 2>&1 || stale=1
         fi
         beReadTable "$disk"
         if [[ $beTableState != read ]]; then
@@ -500,6 +508,7 @@ beCheckEntries() {
         fi
         for entry in "${beTableIds[@]}"; do
             beNewIds[${entry%% *}]+=" ${entry#* }"
+            [[ -z $stale ]] || beStale[${entry#* }]=1
         done
     done
     beReadOtherDisks

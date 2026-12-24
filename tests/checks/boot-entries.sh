@@ -52,8 +52,9 @@ fi
 command -v jq >/dev/null || { echo "FAIL: jq is missing"; exit 1; }
 
 REAL_DD=$(command -v dd) REAL_OD=$(command -v od) REAL_LS=$(command -v ls)
+REAL_STAT=$(command -v stat)
 REAL_RM=$(command -v rm) REAL_CAT=$(command -v cat)
-export REAL_DD REAL_OD REAL_LS REAL_RM REAL_CAT
+export REAL_DD REAL_OD REAL_LS REAL_RM REAL_CAT REAL_STAT
 
 export GUID=8be4df61-93ca-11d2-aa0d-00e098032b8c
 OLD=6f1d2c3a-5b7e-4a18-9c42-d0e1f2a3b4c5
@@ -91,7 +92,9 @@ sandbox() {
     echo 'echo COMPLETE >> "$S/calls"' > "$S/fog.imgcomplete"
 
     double flock <<'EOF'
-echo "FLOCK $1" >> "$S/calls"
+echo "FLOCK $*" >> "$S/calls"
+[[ $1 == -w && $FLOCK_BUSY == "$(<"$S/phase")" ]] && exit 1
+[[ $1 == -w ]] && shift 2
 shift
 exec "$@"
 EOF
@@ -116,7 +119,18 @@ exit 1
 EOF
     double blockdev <<'EOF'
 echo "BLOCKDEV $*" >> "$S/calls"
-exit 1
+[[ -z $REREAD_FAIL ]]
+EOF
+    double timeout <<'EOF'
+echo "TIMEOUT $1 $2" >> "$S/calls"
+[[ -z $READ_SLOW ]] || exit 124
+shift
+exec "$@"
+EOF
+    # A full /tmp: the payload file is shorter than its value.
+    double stat <<'EOF'
+[[ -n $TMP_FULL && ${*: -1} == */.be-payload ]] && { echo 3; exit 0; }
+exec "$REAL_STAT" "$@"
 EOF
     double mount <<'EOF'
 echo "MOUNT $*" >> "$S/calls"
@@ -347,7 +361,7 @@ bootorder() {
 }
 calls() { grep -c "$1" "$S/calls"; }
 last() { tail -1 "$S/out"; }
-events() { grep -v '^FLOCK\|^CAT\|^U*MOUNT' "$S/calls" | tr '\n' ' ' | sed 's/ $//'; }
+events() { grep -v '^FLOCK\|^TIMEOUT\|^CAT\|^U*MOUNT' "$S/calls" | tr '\n' ' ' | sed 's/ $//'; }
 # "0|" when nothing was touched: no write, no delete, no entry gone.
 touched() { echo "$(calls '^WRITE\|^RM')|$(gone)"; }
 
@@ -405,7 +419,8 @@ $(<"$S/out")"
         "CAT /dev/sda1 mounted=/dev/sda1"
     check "main: a fresh mount before the full read" \
         "$(grep '^U*MOUNT\|^CAT' "$S/calls" | cut -d' ' -f1 | tr '\n' ' ')" "MOUNT UMOUNT MOUNT CAT UMOUNT "
-    check "main: each table is read under flock" "$(calls '^FLOCK /dev/sda$')" 2
+    check "main: each table is read under flock" "$(calls '^FLOCK\|TIMEOUT -w 30 /dev/sda sfdisk ')" 2
+    check "main: the full read has a time limit" "$(grep '^TIMEOUT' "$S/calls")" "TIMEOUT 60 cat"
     check "the library calls no handleError and no handleWarning" \
         "$(grep -v '^ *#' "$REPO_LIB/bootentry-funcs.sh" | grep -c 'handleError\|handleWarning')" 0
 }
@@ -434,6 +449,12 @@ t_callers() {
     done
     check "dd: the kernel reads the new table first" "$(events | sed 's/.*RESTORE //; s/ WRITE.*//')" \
         "UDEVADM settle BLOCKDEV --rereadpt /dev/sda SFDISK after -J /dev/sda"
+    # 0003 names the partition that is there. Its file is missing only in the
+    # area that the kernel still has from the old table.
+    fresh
+    REREAD_FAIL=1 deploy imgType=dd
+    check "dd: the kernel keeps the old table, so a missing file is no proof" "$(line 0003)|$(gone)" \
+        "   Kept Boot0003 (Fedora): FOS cannot read its partition|0001 000E"
     fresh
     table before sdc sdc1=$OLD
     table after sdc sdc1=$NEW
@@ -585,6 +606,15 @@ t_file() {
     fresh
     CAT_FAIL=1 deploy
     check "ls hides an unreadable directory block" "$(line 0003)|$(gone)|$(calls '^CAT')" "$cannot|0001 000E|1"
+    fresh
+    READ_SLOW=1 deploy
+    check "the full read does not end in time" "$(line 0003)|$(gone)|$(calls '^COMPLETE')" "$cannot|0001 000E|1"
+    fresh
+    FLOCK_BUSY=after deploy
+    check "another process holds the disk" "$(gone)|$(calls '^WRITE')|$(calls '^COMPLETE')" "|0|1"
+    fresh
+    TMP_FULL=1 deploy
+    check "a full /tmp: no short value goes to the firmware" "$(gone)|$(calls '^WRITE')|$(calls '^COMPLETE')" "|0|1"
     fresh
     echo 'mkdir -p "$S/fs/sda1/EFI/fedora"; : > "$S/fs/sda1/EFI/fedora/shimx64.efi"' > "$S/hook"
     HOOK_UMOUNT=1 deploy
