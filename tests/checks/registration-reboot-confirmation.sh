@@ -10,6 +10,23 @@ if sbRegistrationRebootPrompt </dev/null >/dev/null; then
     exit 1
 fi
 
+# Exercise the real prompt through a pseudoterminal when util-linux is present.
+if command -v script >/dev/null 2>&1; then
+    export FOG_REBOOT_TEST_LIB="$overlay/usr/share/fog/lib/secureboot-funcs.sh"
+    for input in '\n' '1\n' '2\n' '\033\n' '\033[D\n' 'yes\n'; do
+        result=0
+        output=$(printf '%b' "$input" | SHELL=/bin/bash script -q -e \
+            -c 'source "$FOG_REBOOT_TEST_LIB"; sbRegistrationRebootPrompt' /dev/null) || result=$?
+        [[ $output == *$'\033[H\033[2J''Secure Boot enrollment completed.'* ]]
+        if [[ $input == '\n' ]]; then
+            [[ $result == 0 ]]
+        else
+            [[ $result == 1 ]]
+        fi
+    done
+    unset FOG_REBOOT_TEST_LIB
+fi
+
 for caller in fog.auto.reg fog.man.reg; do
     grep -Fxq 'sbEnrollAtRegistration "$registrationIdentity" && sbConfirmRegistrationReboot' \
         "$overlay/bin/$caller"

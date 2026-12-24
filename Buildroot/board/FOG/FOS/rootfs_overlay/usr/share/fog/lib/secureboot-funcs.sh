@@ -1049,11 +1049,6 @@ sbRegistrationRebootPrompt() {
     message="Secure Boot enrollment completed. A reboot is required.
 
 If needed, enable Secure Boot in UEFI Setup. Boot from PXE again to continue."
-    if command -v whiptail >/dev/null 2>&1; then
-        whiptail --title "FOG Registration" --yes-button "Reboot" \
-            --no-button "Wait" --defaultno --yesno "$message" 12 70
-        return $?
-    fi
-    printf '\n%s\nType yes to reboot: ' "$message"
-    IFS= read -r answer && [[ $answer == yes ]]
+    printf '\033[H\033[2J%s\n\nPress Enter to reboot: ' "$message"
+    IFS= read -rs answer && [[ -z $answer ]]
 }
