@@ -148,6 +148,20 @@ err=""
 [[ $(lastPost Pre_Stage1.php) == *"&fogtoken=$TOKEN" ]] || err="post was '$(lastPost Pre_Stage1.php)'"
 note "4. a hostless run with a token checks in, so its task starts" "$err"
 
+# Cases 3 and 4 set the flag by hand. In a real run it comes from funcs.sh, so
+# each script that reads it must source that file, and fog.capone must still
+# export the old name to the scripts it starts.
+for f in fog.checkin fog.download; do
+    err=""
+    grep -Fxq '. /usr/share/fog/lib/funcs.sh' "$REPO_BIN/$f" || err="does not source funcs.sh"
+    note "4a. $f gets the hostless flag from funcs.sh" "$err"
+done
+err=""
+grep -Fxq 'export capone=1' "$REPO_BIN/fog.capone" || err="no export capone=1"
+got=$(env capone=1 bash -c '. "$1" >/dev/null 2>&1; printf %s "$hostless"' _ <(sed "s#$CMDLINE#/dev/null#g" "$SANDBOX/funcs.sh"))
+[[ $got == 1 ]] || err="$err; an inherited capone=1 gave hostless='$got'"
+note "4b. the capone=1 that fog.capone exports still means hostless" "$err"
+
 # --- 5. fog.statusreporter ------------------------------------------------
 STATUSFILE="$SANDBOX/status.fog"
 VALID='108.53MB/min@00:01:23@00:04:17@12.50 GiB@44.20 GiB@ 28.28@47458910208'
@@ -244,6 +258,7 @@ done
 runComplete "" ""
 err=""
 [[ -f $SANDBOX/fell.through ]] || err="a registered host took the hostless exit"
+[[ -f $SANDBOX/imgcomplete.ran ]] || err="$err; a registered host did not complete"
 note "8c. a run with neither argument goes on to the registered-host steps" "$err"
 
 # --- 9. reportToServer ----------------------------------------------------
