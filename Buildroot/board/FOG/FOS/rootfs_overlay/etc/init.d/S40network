@@ -153,6 +153,7 @@ askValue() {
 # Fails when there is no keyboard input.
 askStaticOptions() {
     local cards=($ifaces) card number=0 link answer error
+    local gwDefault=$staticgw dnsDefault=$staticdns
     # S99fog loads the keyboard layout too, but that is after this script. The
     # "/" and the "." are on other keys in many layouts.
     [[ -n $keymap ]] && loadkeys $keymap
@@ -186,20 +187,22 @@ askStaticOptions() {
         echo "${error:-An IP address is needed.}"
     done
     while :; do
-        askValue "Gateway [${staticgw:-none}]: " || return 1
-        staticgw=${answer:-$staticgw}
+        askValue "Gateway [${gwDefault:-none}]: " || return 1
+        staticgw=${answer:-$gwDefault}
         error=$(staticdns=""; staticConfigError)
         [[ -z $error ]] && break
         echo "$error"
-        staticgw=""
+        # Enter took a bad default, so do not offer it again. A typing error
+        # keeps a good default.
+        [[ -z $answer ]] && gwDefault=""
     done
     while :; do
-        askValue "DNS servers, with commas between them [${staticdns:-none}]: " || return 1
-        staticdns=${answer:-$staticdns}
+        askValue "DNS servers, with commas between them [${dnsDefault:-none}]: " || return 1
+        staticdns=${answer:-$dnsDefault}
         error=$(staticConfigError)
         [[ -z $error ]] && break
         echo "$error"
-        staticdns=""
+        [[ -z $answer ]] && dnsDefault=""
     done
     return 0
 }
@@ -376,7 +379,7 @@ done
 
 # If we end up here something went wrong as we do exit the script as soon as we get an IP!
 if [[ -n $staticError ]]; then
-    echo "The static network settings on the kernel command line are wrong."
+    [[ -z $staticAsk ]] && echo "The static network settings on the kernel command line are wrong."
     echo "$staticError"
 elif [[ -z "$(echo $ifaces | tr -d ' ')" ]]; then  # because ifaces is constructed with a space, we must strip it
     echo "No network interfaces found, your kernel is most probably missing the correct driver!"
@@ -385,9 +388,12 @@ elif [[ -n $staticip ]]; then
     if [[ -n $staticAsk ]]; then
         # Somebody is at the screen, so ask again. A new run of this script
         # reads the options from the kernel command line again. The USB card is
-        # plugged in already, so do not ask for that again.
+        # plugged in already, so do not ask for that again. The kernel exports
+        # an empty staticgw= too, so without the unset a typed value would stay
+        # as a default. The DNS servers of the failed settings go as well.
         echo "Enter the settings again."
-        unset has_usb_nic
+        unset has_usb_nic staticip staticgw staticdns
+        : > "$resolvConf"
         exec /bin/bash "$0"
     fi
 else
