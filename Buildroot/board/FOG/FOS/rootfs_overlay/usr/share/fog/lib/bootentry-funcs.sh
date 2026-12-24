@@ -421,7 +421,7 @@ beJudge() {
     [[ $1 != "$beCurrent" ]] || return 1
     beReason="FOS cannot read the partitions of another disk"
     ((beOthersKnown == 1)) || return 1
-    beReason="a partition on another disk has the same ID"
+    beReason="its partition is on another disk"
     [[ -z ${beOtherIds[$beEntryId]} ]] || return 1
     if [[ -n ${beNewIds[$beEntryId]} ]]; then
         # Two target disks can have the ID. The file must be missing on each.
