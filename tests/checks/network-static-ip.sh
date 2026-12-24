@@ -27,6 +27,10 @@ trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/bin" "$SANDBOX/etc/network" "$SANDBOX/net/eth0" "$SANDBOX/net/eth1"
 echo 1 > "$SANDBOX/net/eth0/carrier"
 echo 1 > "$SANDBOX/net/eth1/carrier"
+echo 00:11:22:33:44:00 > "$SANDBOX/net/eth0/address"
+echo 00:11:22:33:44:01 > "$SANDBOX/net/eth1/address"
+typed=""
+initEnv=""
 
 sed -e "s#^ipv6Conf=.*#ipv6Conf=$SANDBOX/noipv6#" "$LIB" > "$SANDBOX/ipv6-funcs.sh"
 sed -e "s#/usr/share/fog/lib/ipv6-funcs.sh#$SANDBOX/ipv6-funcs.sh#g" \
@@ -82,7 +86,7 @@ fi
 [[ \$* == *http_code* ]] && printf 000
 exit 28
 STUB
-for name in udhcpc udhcpc6 lspci lshw reboot sleep killall pidof; do
+for name in loadkeys udhcpc udhcpc6 lspci lshw reboot sleep killall pidof; do
     printf '#!/bin/bash\necho "%s $*" >> "%s"\nexit 0\n' "$name" "$SANDBOX/calls" > "$SANDBOX/bin/$name"
 done
 printf '#!/bin/bash\nexit 1\n' > "$SANDBOX/bin/pidof"
@@ -107,7 +111,11 @@ boot() {
     shift
     rm -f "$SANDBOX/calls" "$SANDBOX/etc/resolv.conf"
     echo "web=http://192.168.1.2/fog/ $*" > "$SANDBOX/cmdline"
-    out=$(env -i PATH="$SANDBOX/bin:$PATH" bash "$SANDBOX/S40network" </dev/null 2>&1)
+    # typed = what the person at the screen types. timeout ends a question that
+    # repeats without an end.
+    # initEnv = the variables init exports. The kernel gives it each word it
+    # does not know, the empty ones too.
+    out=$(printf '%b' "$typed" | timeout 20 env -i PATH="$SANDBOX/bin:$PATH" $initEnv bash "$SANDBOX/S40network" 2>&1)
     rc=$?
     calls=$(cat "$SANDBOX/calls")
 }
@@ -238,6 +246,99 @@ boot none
 why=""
 [[ $out != *"Either DHCP failed or we were unable to access"* || $out != *"Failed to get an IP via DHCP!"* ]] && why="the DHCP failure text changed"
 note "the DHCP failure text is as before" "$why"
+
+# 9. staticip=ask: the person picks the card and types the values.
+typed='2\n192.168.1.50/24\n192.168.1.1\n192.168.1.1, 1.1.1.1\n'
+boot eth1 staticip=ask
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc: $out"
+[[ $(count '^udhcpc') -ne 0 ]] && why="sent a DHCP request"
+[[ $(count '^ip addr add 192.*dev eth0$') -ne 0 ]] && why="used the card that was not picked"
+[[ $(count '^ip addr add 192\.168\.1\.50/24 .*dev eth1$') -ne 1 ]] && why="the address was not set on eth1"
+[[ $(count '^ip route replace default via 192\.168\.1\.1 dev eth1$') -ne 1 ]] && why="no default route"
+[[ $(cat "$SANDBOX/etc/resolv.conf" 2>/dev/null) == $'nameserver 192.168.1.1\nnameserver 1.1.1.1' ]] || why="wrong resolv.conf"
+[[ $out == *"2) eth1  00:11:22:33:44:01  link"* ]] || why="the card list is wrong"
+note "staticip=ask sets the typed values on the picked card" "$why"
+
+# 9b. Enter takes the first card, and staticgw= and staticdns= as defaults.
+typed='\n192.168.1.50/24\n\n\n'
+boot eth0 staticip=ask staticgw=192.168.1.1 staticdns=1.1.1.1 keymap=it
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc: $out"
+# The keyboard layout is loaded before the questions.
+[[ $(count '^loadkeys it$') -ne 1 ]] && why="keymap= was not loaded"
+[[ $(line '^loadkeys it$') -lt $(line '^ip addr add 192') ]] || why="keymap= was loaded after the questions"
+[[ $(count '^ip route replace default via 192\.168\.1\.1 dev eth0$') -ne 1 ]] && why="lost the gateway default"
+[[ $(cat "$SANDBOX/etc/resolv.conf" 2>/dev/null) == "nameserver 1.1.1.1" ]] || why="lost the DNS default"
+note "staticip=ask: Enter takes the defaults" "$why"
+
+# 9c. Each bad answer gets a message and the question again.
+typed='3\n0\nx\n08\n1\n\n192.168.1.50\n192.168.1.50/24\nbad\n\ndns.example\n\n'
+boot eth0 staticip=ask
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc: $out"
+[[ $(grep -o 'is not a number from 1 to 2' <<<"$out" | wc -l) -ne 4 ]] && why="a bad card number was taken"
+for text in "An IP address is needed" "staticip=192.168.1.50 is not" "staticgw=bad is not" "staticdns=dns.example is not"; do
+    [[ $out == *"$text"* ]] || why="no message: $text"
+done
+[[ $(count '^ip addr add 192\.168\.1\.50/24 .*dev eth0$') -ne 1 ]] && why="the good answer was not used"
+[[ $(count '^ip route replace') -ne 0 ]] && why="a refused gateway was used"
+note "staticip=ask repeats a question after a bad answer" "$why"
+
+# 9d. Settings that do not reach the server: ask again, with no reboot.
+typed='1\n192.168.1.50/24\n10.0.0.1\n\n2\n192.168.1.51/24\n\n\n'
+boot eth1 staticip=ask
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc: $out"
+[[ $(count '^reboot') -ne 0 ]] && why="rebooted"
+[[ $(count '^ip addr add 192\.168\.1\.51/24 .*dev eth1$') -ne 1 ]] && why="the second answers were not used"
+[[ $(count '^ip route replace default via 10.0.0.1 dev eth1$') -ne 0 ]] && why="kept the old gateway"
+flush0=$(grep -nE '^ip -4 addr flush dev eth0$' <<<"$calls" | tail -n 1 | cut -d: -f1)
+[[ $flush0 -lt $(line '^ip addr add 192.*dev eth1$') ]] || why="eth0 kept the address"
+note "staticip=ask asks again when the server does not answer" "$why"
+
+# 9d2. The failed settings leave nothing behind, also when the kernel line has
+# an empty staticgw= and staticdns=, which init exports.
+initEnv="staticgw= staticdns="
+typed='1\n192.168.1.50/24\n10.0.0.1\n10.9.9.9\n2\n192.168.1.51/24\n\n\n'
+boot eth1 staticip=ask staticgw= staticdns=
+initEnv=""
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc: $out"
+[[ $(count '^ip route replace default via 10.0.0.1 dev eth1$') -ne 0 ]] && why="kept the old gateway"
+[[ -s $SANDBOX/etc/resolv.conf ]] && why="kept the old DNS server"
+note "staticip=ask: failed settings leave nothing behind" "$why"
+
+# 9d3. A typing error keeps a good default. A bad default is dropped.
+typed='1\n192.168.1.50/24\nbad\n\nbad\n\n'
+boot eth0 staticip=ask staticgw=192.168.1.1 staticdns=1.1.1.1
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc: $out"
+[[ $(count '^ip route replace default via 192\.168\.1\.1 dev eth0$') -ne 1 ]] && why="lost the gateway default"
+[[ $(cat "$SANDBOX/etc/resolv.conf" 2>/dev/null) == "nameserver 1.1.1.1" ]] || why="lost the DNS default"
+note "staticip=ask: a typing error keeps the default" "$why"
+typed='1\n192.168.1.50/24\n\n\n\n\n'
+boot eth0 staticip=ask staticgw=bad staticdns=bad
+why=""
+[[ $rc -ne 0 ]] && why="exit $rc: $out"
+[[ $(count '^ip route replace') -ne 0 ]] && why="used the bad default"
+note "staticip=ask: a bad default is not offered again" "$why"
+
+# 9d4. The input ends in the second round: stop, do not ask without an end.
+typed='1\n192.168.1.50/24\n\n\n'
+boot none staticip=ask
+why=""
+[[ $rc -ne 1 || $out != *"staticip=ask needs a keyboard"* ]] && why="exit $rc"
+note "staticip=ask stops when the input ends in the second round" "$why"
+
+# 9e. No keyboard input: stop with a message, no DHCP and no endless question.
+typed=""
+boot eth0 staticip=ask
+why=""
+[[ $rc -ne 1 ]] && why="exit $rc"
+[[ $out == *"staticip=ask needs a keyboard"* ]] || why="no message"
+[[ $(count '^(udhcpc|ip addr add 192)') -ne 0 ]] && why="set up a card"
+note "staticip=ask stops when there is no input" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"
