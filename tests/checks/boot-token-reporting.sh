@@ -15,10 +15,11 @@
 #
 #   * every reporting call sends fogtoken when it is set, and sends nothing of
 #     the kind when it is not (a registered host has no token);
-#   * a capone task with a token still checks out, because the server needs the
-#     completion call to finish the hostless task -- without a token capone
-#     still exits at once;
-#   * a capone task with a token still checks in, for the same reason;
+#   * a hostless run with a token still checks out, because the server needs the
+#     completion call to finish the task -- without a token it still exits at
+#     once;
+#   * a hostless run with a token still checks in, for the same reason;
+#   * capone=1, the name FOG 1.8 and older send, still means hostless=1;
 #   * the token never prints on the console, because the error screen shows the
 #     kernel command line to whoever is standing at the machine.
 #
@@ -66,7 +67,7 @@ chmod +x "$STUBBIN/dmidecode" "$STUBBIN/usleep"
 # library's own `sed 's/ad.*=.* //g'` cannot hide it by accident; it contains no
 # "ad" for the same reason.
 CMDLINE="$SANDBOX/cmdline"
-printf 'loglevel=3 web=http://fog.example/fog/ fogtoken=%s type=down capone=1 mode=\n' "$TOKEN" > "$CMDLINE"
+printf 'loglevel=3 web=http://fog.example/fog/ fogtoken=%s type=down hostless=1 mode=\n' "$TOKEN" > "$CMDLINE"
 
 # Sandbox copy of the library: the partition library, the cmdline, the
 # post-download script and the completion script all point into the sandbox.
@@ -108,19 +109,19 @@ lastPost() {
 # --- 1/2. fog.checkin -----------------------------------------------------
 # fog.checkin runs the whole boot preamble before it reaches checkin(), so the
 # case cuts out the part that matters: from the function to the end of the file
-# (the php_post choice, the post string and the capone guard).
+# (the php_post choice, the post string and the hostless guard).
 checkinTail=$(awk '/^checkin\(\) \{$/ {on=1} on {print}' "$REPO_BIN/fog.checkin")
 [[ -n $checkinTail ]] || { echo "FAIL: no checkin() in fog.checkin"; exit 1; }
 
 runCheckin() {
-    # $1 fogtoken  $2 capone
+    # $1 fogtoken  $2 hostless
     rm -f "$SANDBOX/calls"
     (
         set +u
         export PATH="$STUBBIN:$PATH" SANDBOX="$SANDBOX" STUB_ANSWER="##@GO"
         eval "$STUBS"
         mac="$MAC"; type=down; mc=no; web="http://fog.example/fog/"
-        fogtoken="$1"; capone="$2"
+        fogtoken="$1"; hostless="$2"
         eval "$checkinTail"
     ) >/dev/null 2>&1
 }
@@ -136,16 +137,16 @@ err=""
 [[ $(lastPost Pre_Stage1.php) == *fogtoken* ]] && err="$err a registered host posted a token field"
 note "2. check-in sends no token field when there is none" "$err"
 
-# --- 3/4. the capone guard in fog.checkin ---------------------------------
+# --- 3/4. the hostless guard in fog.checkin ---------------------------------
 runCheckin "" 1
 err=""
-[[ -f $SANDBOX/calls ]] && err="capone with no token checked in: $(cat "$SANDBOX/calls")"
-note "3. capone without a token still skips check-in" "$err"
+[[ -f $SANDBOX/calls ]] && err="a hostless run with no token checked in: $(cat "$SANDBOX/calls")"
+note "3. a hostless run without a token still skips check-in" "$err"
 
 runCheckin "$TOKEN" 1
 err=""
 [[ $(lastPost Pre_Stage1.php) == *"&fogtoken=$TOKEN" ]] || err="post was '$(lastPost Pre_Stage1.php)'"
-note "4. capone with a token checks in, so the hostless task starts" "$err"
+note "4. a hostless run with a token checks in, so its task starts" "$err"
 
 # --- 5. fog.statusreporter ------------------------------------------------
 STATUSFILE="$SANDBOX/status.fog"
@@ -209,33 +210,41 @@ err=""
 [[ $(lastPost Post_Stage3.php) == *fogtoken* ]] && err="$err a registered host posted a token field"
 note "7c. a completion sends no token field when there is none" "$err"
 
-# --- 8. completeTasking with capone ---------------------------------------
+# --- 8. completeTasking on a hostless run ---------------------------------------
 runComplete() {
-    # $1 fogtoken
-    rm -f "$SANDBOX/imgcomplete.ran"
+    # $1 fogtoken  $2 the kernel argument that marks the run
+    rm -f "$SANDBOX/imgcomplete.ran" "$SANDBOX/fell.through"
+    printf 'web=http://fog.example/fog/ type=down %s mode=\n' "$2" > "$SANDBOX/cmdline.run"
+    sed "s#$CMDLINE#$SANDBOX/cmdline.run#g" "$SANDBOX/funcs.sh" > "$SANDBOX/funcs.run.sh"
     (
         set +u
         export PATH="$STUBBIN:$PATH" SANDBOX="$SANDBOX"
-        . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+        . "$SANDBOX/funcs.run.sh" >/dev/null 2>&1
         killStatusReporter() { :; }
-        type=down; capone=1; fogtoken="$1"
+        fogtoken="$1"
         completeTasking
-        # Reached only if completeTasking did not exit: a capone task must.
+        # Reached only if completeTasking did not exit: a hostless run must.
         touch "$SANDBOX/fell.through"
     ) >/dev/null 2>&1
-    echo $?
 }
-rm -f "$SANDBOX/fell.through"
-rc=$(runComplete "")
+# hostless=1 is the current name. capone=1 is what FOG 1.8 and older send.
+for arg in hostless=1 capone=1; do
+    runComplete "" "$arg"
+    err=""
+    [[ -f $SANDBOX/imgcomplete.ran ]] && err="completed against the server with no token"
+    [[ -f $SANDBOX/fell.through ]] && err="$err fell through into the registered-host tail"
+    note "8a. $arg without a token exits without completing" "$err"
+    runComplete "$TOKEN" "$arg"
+    err=""
+    [[ -f $SANDBOX/imgcomplete.ran ]] || err="did not complete, so the task never ends"
+    [[ -f $SANDBOX/fell.through ]] && err="$err fell through into the registered-host tail"
+    note "8b. $arg with a token completes, then exits" "$err"
+done
+# The control: a registered host completes and goes on to the host steps.
+runComplete "" ""
 err=""
-[[ -f $SANDBOX/imgcomplete.ran ]] && err="capone without a token completed against the server"
-[[ -f $SANDBOX/fell.through ]] && err="$err capone fell through into the registered-host tail"
-note "8a. capone without a token exits without completing" "$err"
-rc=$(runComplete "$TOKEN")
-err=""
-[[ -f $SANDBOX/imgcomplete.ran ]] || err="capone with a token did not complete, so the hostless task never ends"
-[[ -f $SANDBOX/fell.through ]] && err="$err capone fell through into the registered-host tail"
-note "8b. capone with a token completes, then exits" "$err"
+[[ -f $SANDBOX/fell.through ]] || err="a registered host took the hostless exit"
+note "8c. a run with neither argument goes on to the registered-host steps" "$err"
 
 # --- 9. reportToServer ----------------------------------------------------
 runReport() {
