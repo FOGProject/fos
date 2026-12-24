@@ -52,7 +52,9 @@ without the new IDs, each entry of the new system would look dead.
 a FAT directory block that it cannot read (`fat__get_entry()` in
 `fs/fat/dir.c`), and `ls` then exits 0 with names missing. So FOS mounts the
 partition again, reads all of it once, and looks a second time. Only that look
-can say "missing". An entry whose file is found costs no full read.
+can say "missing". An entry whose file is found costs no full read. After a raw
+image, a kernel that refuses to read the new table can still have the old start
+and size of the partition, so a missing file there is no proof either.
 
 **`BootOrder` changes first, in one write, and the read-back decides.** Then the
 variables go. A refused write leaves everything as it was. A wrong value is
@@ -66,7 +68,9 @@ none would remain, FOS removes nothing.
 entry that is not what the decision saw is not touched.
 
 **A cleanup never fails a deploy.** It calls no `handleError` and no
-`handleWarning`. The result is a warning in the task log.
+`handleWarning`. The result is a warning in the task log. The wait for the disk
+lock ends after 30 seconds and the full read of a partition after 60 seconds.
+Both then keep the entry.
 
 **The check runs in a new bash, not in a subshell.** A post-download script runs
 in the shell of the deploy. A subshell inherits what the script left there. A
