@@ -76,6 +76,7 @@ attemptFamily() {
 #   staticgw=192.168.1.1       the gateway (optional)
 #   staticdns=192.168.1.1,1.1.1.1   the DNS servers (optional)
 # With staticip= set, FOS sends no DHCP request and makes no IPv6 attempt.
+#   staticip=ask               ask for the network card and the values
 resolvConf=/etc/resolv.conf
 
 # Read the static options from the kernel command line as they were typed. The
@@ -135,6 +136,72 @@ staticConfigError() {
         echo "staticdns=$staticdns: $server is not an IPv4 address."
         return 0
     done
+}
+
+# Ask one question. Sets answer, without spaces. Fails when there is no
+# keyboard input to read, so a question never repeats without an end.
+askValue() {
+    echo -n "$1"
+    read -r answer || return 1
+    answer=${answer//[[:space:]]/}
+}
+
+# staticip=ask: ask for the network card, then for the static values. Sets
+# ifaces to the one card, and staticip, staticgw and staticdns. A bad answer
+# gets the same message as a bad value on the kernel command line, and then the
+# question again. staticgw= and staticdns= on the command line are the defaults.
+# Fails when there is no keyboard input.
+askStaticOptions() {
+    local cards=($ifaces) card number=0 link answer error
+    # S99fog loads the keyboard layout too, but that is after this script. The
+    # "/" and the "." are on other keys in many layouts.
+    [[ -n $keymap ]] && loadkeys $keymap
+    # A card shows its link only when it is up.
+    for card in "${cards[@]}"; do
+        /sbin/ip link set $card up
+    done
+    sleep 5
+    echo
+    echo "Static network settings (staticip=ask)"
+    for card in "${cards[@]}"; do
+        let number+=1
+        link="no link"
+        [[ $(cat /sys/class/net/$card/carrier 2>/dev/null) == 1 ]] && link="link"
+        echo "  $number) $card  $(cat /sys/class/net/$card/address 2>/dev/null)  $link"
+    done
+    while :; do
+        askValue "Network card (1-$number) [1]: " || return 1
+        answer=${answer:-1}
+        # 10# so that 08 is a number and not a bad octal.
+        [[ $answer =~ ^[0-9]{1,3}$ && 10#$answer -ge 1 && 10#$answer -le $number ]] && break
+        echo "$answer is not a number from 1 to $number."
+    done
+    ifaces=${cards[10#$answer - 1]}
+    while :; do
+        askValue "IP address with prefix length, such as 192.168.1.50/24: " || return 1
+        # Only the address is checked here. The other two follow.
+        staticip=$answer
+        error=$(staticgw="" staticdns=""; staticConfigError)
+        [[ -n $staticip && -z $error ]] && break
+        echo "${error:-An IP address is needed.}"
+    done
+    while :; do
+        askValue "Gateway [${staticgw:-none}]: " || return 1
+        staticgw=${answer:-$staticgw}
+        error=$(staticdns=""; staticConfigError)
+        [[ -z $error ]] && break
+        echo "$error"
+        staticgw=""
+    done
+    while :; do
+        askValue "DNS servers, with commas between them [${staticdns:-none}]: " || return 1
+        staticdns=${answer:-$staticdns}
+        error=$(staticConfigError)
+        [[ -z $error ]] && break
+        echo "$error"
+        staticdns=""
+    done
+    return 0
 }
 
 # Set the fixed address, the gateway and the DNS servers on interface $1.
@@ -213,7 +280,12 @@ fi
 sleep 10
 
 readStaticOptions
-staticError=$(staticConfigError)
+staticAsk=""
+if [[ $staticip == ask ]]; then
+    staticAsk=1
+else
+    staticError=$(staticConfigError)
+fi
 skipUnreachableIPv6
 # The fixed address is IPv4, so only the IPv4 attempts run.
 [[ -n $staticip ]] && ipv6Attempts=0
@@ -222,6 +294,10 @@ skipUnreachableIPv6
 read p_ifaces <<< $(/sbin/ip -0 addr show | awk 'ORS=NR%2?FS:RS' | awk -F'[: ]+' 'tolower($0) ~ /link[/]?ether/ && tolower($0) ~ /'$mac'/ {print $2}' | tr '\n' ' ')
 read o_ifaces <<< $(/sbin/ip -0 addr show | awk 'ORS=NR%2?FS:RS' | awk -F'[: ]+' 'tolower($0) ~ /link[/]?ether/ && tolower($0) !~ /'$mac'/ {print $2}' | tr '\n' ' ')
 ifaces="$p_ifaces $o_ifaces"
+# With no card there is nothing to ask. The message for that case is below.
+if [[ -n $staticAsk && -n ${ifaces// /} ]]; then
+    askStaticOptions || staticError="staticip=ask needs a keyboard, and there is no input to read."
+fi
 for iface in $ifaces; do
     # A bad static option: touch no interface, and report it below.
     [[ -n $staticError ]] && break
@@ -306,6 +382,14 @@ elif [[ -z "$(echo $ifaces | tr -d ' ')" ]]; then  # because ifaces is construct
     echo "No network interfaces found, your kernel is most probably missing the correct driver!"
 elif [[ -n $staticip ]]; then
     echo "Failed to reach the FOG server with the static address $staticip! Tried on interface(s): $ifaces"
+    if [[ -n $staticAsk ]]; then
+        # Somebody is at the screen, so ask again. A new run of this script
+        # reads the options from the kernel command line again. The USB card is
+        # plugged in already, so do not ask for that again.
+        echo "Enter the settings again."
+        unset has_usb_nic
+        exec /bin/bash "$0"
+    fi
 else
     echo "Failed to get an IP via DHCP! Tried on interface(s): $ifaces"
 fi
