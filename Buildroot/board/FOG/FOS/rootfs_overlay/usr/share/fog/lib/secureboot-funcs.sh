@@ -1049,6 +1049,9 @@ sbRegistrationRebootPrompt() {
     message="Secure Boot enrollment completed. A reboot is required.
 
 If needed, enable Secure Boot in UEFI Setup. Boot from PXE again to continue."
+    # Discard lines typed before the prompt opened, for example an extra Enter
+    # during inventory. They must not confirm a prompt that nobody has seen.
+    while IFS= read -rs -t 0.1 answer; do :; done
     printf '\033[H\033[2J%s\n\nPress Enter to reboot: ' "$message"
     IFS= read -rs answer && [[ -z $answer ]]
 }
