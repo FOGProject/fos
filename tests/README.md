@@ -663,6 +663,24 @@ tests/checks/secureboot.sh    # secureboot-funcs.sh: derives the right firmware
                               # registration enrolls only on sbenroll=true,
                               # skips BIOS and 32-bit UEFI quietly, and posts
                               # no report (fogproject#1860)
+tests/checks/boot-entries.sh  # the UEFI boot entry cleanup (fogproject#3567,
+                              # ADR-0026). Each case runs the end of the real
+                              # fog.download and the real completeTasking()
+                              # over doubles for the disk and efivarfs. 17
+                              # entries in fixtures/boot-entries/ give each
+                              # reason once: three go, 14 stay. Also: off
+                              # without cleanbootentries=1; the snapshot is
+                              # before the multicast join and the first write
+                              # for n, mps, mpa and dd; the cleanup is before
+                              # the completion post, also for a hostless run;
+                              # a file is missing only after a full read of its
+                              # partition; a failed disk read is not "not on
+                              # this disk"; one entry that can start remains;
+                              # readonly variables and functions that a
+                              # post-download script leaves change nothing;
+                              # BootOrder is written once and before the
+                              # deletes, a refused write deletes nothing, and
+                              # a wrong value is put back once
 tests/checks/secureboot-enrollment-report.sh
                               # sbReport() tells the FOG server WHICH of
                               # sbEnroll()'s three outcomes was reached -- all

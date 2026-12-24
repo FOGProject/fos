@@ -4123,6 +4123,10 @@ completeTasking() {
             # it still has to complete there. Without a token there is nothing
             # to complete against.
             if [[ $hostless -eq 1 ]]; then
+                # Dead UEFI boot entries (fogproject#3567). fog.download loads
+                # the function only with cleanbootentries=1. It comes before the
+                # completion post: the server drops a report with no active task.
+                declare -F beCleanBootEntries >/dev/null && { beCleanBootEntries || :; }
                 [[ -n $fogtoken ]] && . /bin/fog.imgcomplete
                 exit 0
             fi
@@ -4140,6 +4144,8 @@ completeTasking() {
                     done
                 done
             fi
+            # As in the hostless arm above.
+            declare -F beCleanBootEntries >/dev/null && { beCleanBootEntries || :; }
             . /bin/fog.imgcomplete
             ;;
     esac

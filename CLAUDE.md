@@ -198,6 +198,7 @@ tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
 tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
 tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK staging, Setup Mode db writes
+tests/checks/boot-entries.sh  # cleanbootentries=1: which UEFI boot entries go after a deploy and why the rest stay, through the real end of fog.download and completeTasking(); snapshot before the first write, BootOrder before the deletes, a refused or wrong write deletes nothing (fogproject#3567; ADR-0026)
 tests/checks/empty-mac-fallback.sh  # $mac resolved from the NICs when the server sent none (fogproject#1767)
 tests/checks/status-reporting.sh    # fog.statusreporter: what reaches service/progress.php, and what must not
 tests/checks/boot-token-reporting.sh  # fogtoken= rides on check-in, progress, completion, errors and blame for an unregistered host (forum 18086)
@@ -617,6 +618,23 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `fwupdtool`.
   Guarded by `tests/checks/firmware-update.sh`,
   `tests/checks/firmware-first.sh`, `tests/checks/firmware-dbx.sh` and `tests/checks/openssl-binary-present.sh`.
+- **0026 — Dead UEFI boot entries.** With `cleanbootentries=1` only, FOS removes
+  the boot entries that a deploy left dead (`bootentry-funcs.sh`). It needs
+  proof from the disk: the partition ID was on a target disk before this deploy
+  and is on no disk now, or the partition is there and the boot file is not.
+  Everything else stays, with a reason. `beSnapshot` must stay before the first
+  write, right after `verifySelectedDisk`. `beCleanBootEntries` must stay before
+  the completion post, because the server drops a report with no active task. A
+  listing without the file is not proof: the kernel skips a FAT block that it
+  cannot read, so FOS reads the whole partition once and looks again.
+  `BootOrder` is written first, in one write, and its read-back decides. A
+  cleanup never calls `handleError` or `handleWarning`. The check runs in a new
+  `bash -p`: a subshell would inherit a readonly variable or a function that a
+  post-download script left, and could remove a live entry. A new variable or
+  `funcs.sh` function that the check uses goes in the lists in
+  `beCleanBootEntries`. Do not use `efibootmgr` here: its `-B` deletes the
+  variable before it writes `BootOrder`. Guarded by
+  `tests/checks/boot-entries.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 
