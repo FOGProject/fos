@@ -42,6 +42,9 @@ case $isdebug in
         ;;
     *)
         fog
+        # A firmware update that the server queued behind the deploy runs now,
+        # before the final action (fogproject#3147).
+        continueIntoFirmware
         # fog.imgcomplete leaves the task's current shutdown flag in
         # /tmp/shutdown.fog, so a change made while the task ran counts
         # (fogproject#2286). shutdown=1 from a forced source stands.

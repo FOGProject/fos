@@ -174,6 +174,8 @@ completes. FOS writes nothing to the dbx.
 - Guarded by `tests/checks/firmware-update.sh`, including a forged `Id` and a
   forged signer name, and the capsule cases. `tests/checks/firmware-first.sh`
   guards the firmware-first deploy (`fwfirst=1`, fogproject#2457 phase 4).
+  A multicast deploy has `fwfirst=mc` (fogproject#3147). It runs the updates
+  before the check-in that joins its session.
   `tests/checks/firmware-dbx.sh`
   guards the dbx task. It runs the real `openssl` against a test PKI.
   `tests/checks/openssl-binary-present.sh` checks that the configs build the

@@ -46,9 +46,20 @@ displayBanner
 fwCheckIn "$@"
 fwRunUpdates
 echo
-echo " * Press [Enter] key to continue"
-read -t 300 -p ""
+# Nobody waits here when the update follows a deploy in the same boot.
+if [[ $fwafter != 1 ]]; then
+    echo " * Press [Enter] key to continue"
+    read -t 300 -p ""
+fi
 # fwRunUpdates sets fwRebootNow when it staged a capsule. The reboot comes after
 # the prompt, as it always did, and without fog.nonimgcomplete.
-[[ -n $fwRebootNow ]] && fwReboot
+if [[ -n $fwRebootNow ]]; then
+    # A host that starts its new system instead of FOS never gets the second
+    # pass, so its task log has to say what is still unknown (fogproject#3147).
+    [[ $fwafter == 1 ]] && reportToServer warning "A firmware update was staged and the host rebooted to apply it. The result is not verified, and the final reboot or shutdown is not done, until the host network-boots again."
+    fwReboot
+fi
 . /bin/fog.nonimgcomplete
+# The deploy before this update left its own answer in /tmp/shutdown.fog. The
+# final action is this task's now.
+[[ $fwafter == 1 && $serverShutdown == [01] ]] && echo "$serverShutdown" > /tmp/shutdown.fog

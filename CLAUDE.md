@@ -203,7 +203,7 @@ tests/checks/status-reporting.sh    # fog.statusreporter: what reaches service/p
 tests/checks/boot-token-reporting.sh  # fogtoken= rides on check-in, progress, completion, errors and blame for an unregistered host (forum 18086)
 tests/checks/replace-host.sh        # bin/fog.replacehost (fogproject#3049): preview before commit, expectmacs, a refusal runs no inventory, a hostile reply is never run, retry only on return 1 or 2
 tests/checks/man-reg-login.sh       # fogLogin() in lib/reg-funcs.sh: password sent byte for byte, asked once, three rejections leave no credential
-tests/checks/register-continue.sh   # continueIntoTask: deploy-now after registration without a reboot, and when it must reboot instead; loadTaskInfo: taskinfo=1 reads the task settings from hostinfo.php (ADR-0023)
+tests/checks/register-continue.sh   # continueIntoTask: deploy-now after registration without a reboot, and when it must reboot instead; loadTaskInfo: taskinfo=1 reads the task settings from hostinfo.php (ADR-0023); continueIntoFirmware: a Firmware Update task queued behind a deploy runs before the final action (fogproject#3147)
 tests/checks/tls-trust.sh           # fog.curl: fogpin= pinning, CA-bundle verification, warn-once -k fallback (fos#102)
 tests/checks/partclone-status-patch.sh  # FOG's partclone patch: fogLogStatusFile() never ends the restore, and the hunks are countable
 
@@ -225,6 +225,7 @@ tests/checks/mdraid-gate.sh          # md arrays auto-assemble only with mdraid=
 tests/checks/firmware-raid.sh        # Intel firmware RAID assembles without mdraid=true; getHardDisk skips held members; no disk behind a RAID-mode controller names it and AHCI (fogproject#2269)
 tests/checks/nvme-remap-patch.sh     # linux.patch carries intel-nvme-remap with the Endless fixup and the ahci hunk; -b: linked into vmlinux (ADR-0024)
 tests/checks/multicast-receiver.sh    # udp-receiver gets --start-timeout from mcastMaxWait; an empty stream says no sender answered (fos#48)
+tests/checks/multicast-connect-first.sh  # a multicast deploy joins the session and sees the right first stream before preparePartitions; writeImage() takes the open stream; mcFindFirstFile() agrees with the real restore order for each image layout (fogproject#3538)
 
 tests/checks/fixparts-binary-present.sh  # fs.patch builds fixparts, which runFixparts() calls (fos#194)
 tests/checks/fogzchunk.sh                # fogzchunk (host cc + libzstd): one zstd frame per content-defined chunk, empty input is one frame, -0 works, same bytes for any -T or read() size, one inserted byte keeps >= 95% of frames, error exits (fogproject#2331)
@@ -240,7 +241,7 @@ tests/checks/fos-secrets.sh              # the secrets of the post-init and post
 tests/checks/kernel-line.sh              # the kernel-line loop in funcs.sh and S40network: a failing word (a=x;b=1, i915.modeset=0) never ends a set -e shell, and the next word still sets (fos#254)
 tests/checks/firmware-inventory.sh       # fog.firmware: scan, one line per device, post through a file, every failure completes (fogproject#2457)
 tests/checks/firmware-update.sh          # fog.fwupdate: per-blob LVFS signature check, CAB SHA-256, capsule staged on the ESP then judged after the reboot, BitLocker/ESP/no-cod skips, dbx left to fog.fwdbx, verdict from the re-scan (ADR-0025); CABs from a storage node named by hostinfo fwcacheurl/fwcachepin (never the metadata), hash-checked, one fallback to the FOG server (fogproject#2874); -b: overlay remotes vs fwupd's built ones
-tests/checks/firmware-first.sh           # firmware-first deploy: fog.download with fwfirst=1 runs fwRunUpdates after its check-in; capsule reboot with or without the marker; an ESP that stays mounted stops the deploy; fog.checkin waits on ##@WAIT (fogproject#2457 phase 4)
+tests/checks/firmware-first.sh           # firmware-first deploy: fog.download with fwfirst=1 runs fwRunUpdates after its check-in; capsule reboot with or without the marker; an ESP that stays mounted stops the deploy; fog.checkin waits on ##@WAIT (fogproject#2457 phase 4); what did not work goes to the task log as one warning, and ##@GO nofirmware leaves the step out; fwafter=1 after a deploy: no prompt, own final action (fogproject#3147); fwfirst=mc (multicast): the step runs through fwStageCheckIn before the check-in that joins the session, never after it, because the server refuses a rejoin, and ##@FAIL fails the task (fogproject#3147)
 tests/checks/firmware-dbx.sh             # fog.fwdbx: refused on BitLocker, on a revoked FOG shim or ESP *.efi (hash or X.509, real openssl), on an unchecked entry type; no --force; the dbx CAB from a storage node with the same hash check and fallback (ADR-0025, fos#248)
 tests/checks/openssl-binary-present.sh   # the fs configs that build fwupd also build the openssl tool fog.fwdbx runs (fos#248)
 tests/checks/network-discovery.sh        # fog.netdiscovery: LLDP listen on every physical NIC, one reason line when nothing is heard, post through a file, every failure completes (fogproject#2477)
@@ -525,6 +526,8 @@ and add a new ADR for any similarly hard-to-reverse decision:
   unsets the four kernel-line `fogcontent*` names (`clearCmdlineContentNames()`).
   Each unset is probed in a subshell first. A readonly name stays set and is
   never read. FOS makes one `hostinfo.php` call per boot, plus that re-fetch.
+  `continueIntoFirmware()` makes one more after a deploy completed, for the
+  Firmware Update task that the server queued behind it (fogproject#3147).
   Every call ends the task's token on the server, so do not add a caller. A
   failed HTTPS stream or restore runs
   `wipefs -a` on its target before `handleError`; NFS is unchanged. Do not read

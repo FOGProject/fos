@@ -195,6 +195,35 @@ msg=$(
 ck "a $hdr_next record is refused by a $hdr_magic client" "$([[ $rc -eq 42 ]] && echo 1 || echo 0)"
 ck "and the refusal names the version it met" "$([[ $msg == *$hdr_next* ]] && echo 1 || echo 0)"
 
+# --- the first stream, checked twice (fogproject#3538) ----------------
+
+# mcConnectFirst reads the header before the disk is written. writeImage
+# checks the same header again, against the file it really restores. The
+# second check must not take a second header's width off the payload, and its
+# refusal must not claim that the disk is untouched. By then it is not.
+printf "$hdr_fmt" 'd1p1.img' > "$tmp/stream"
+printf 'PAYLOADSTARTSHERE' >> "$tmp/stream"
+twice() {
+    handleError() { printf '%s\n' "$1"; exit 42; }
+    . "$tmp/fn.sh"
+    exec 9<"$tmp/stream"
+    mcFirstHdr=""
+    # As mcConnectFirst does: the sentence is set for its own check only.
+    mcUntouched="\n   This deploy wrote nothing to the disk."
+    checkStreamIdentity "$1" 720 first
+    unset mcUntouched
+    checkStreamIdentity "$2"
+    cat <&9
+}
+rest=$(twice 'd1p1.img' 'd1p1.img' | tail -n 1)
+ck "a second check of the first stream reads no payload" "$([[ $rest == PAYLOADSTARTSHERE ]] && echo 1 || echo 0)"
+msg=$(twice 'd1p2.img' 'd1p2.img')
+ck "a refusal before the disk is written says so" \
+    "$([[ $msg == *'too late'*'wrote nothing to the disk'* ]] && echo 1 || echo 0)"
+msg=$(twice 'd1p1.img' 'd1p2.img')
+ck "the second check still refuses another file, and does not say that the disk is untouched" \
+    "$([[ $msg == *mismatch* && $msg != *'wrote nothing'* ]] && echo 1 || echo 0)"
+
 # An unheadered stream must NOT be reported as a version skew -- it starts
 # with image bytes, and echoing those would print binary to the console.
 printf 'partclone-image and then some binary rubbish' > "$tmp/stream"
