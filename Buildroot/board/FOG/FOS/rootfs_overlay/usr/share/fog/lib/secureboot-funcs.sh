@@ -467,14 +467,17 @@ sbAuthPayloadHex() {
 # Echo, as hex, what the firmware holds in an EFI variable.
 #
 # efivarfs reads through GetVariable, so this is what the firmware stored, not
-# what dd was handed. The 4-byte attribute mask efivarfs puts first is skipped.
+# what dd was handed. The 4-byte attribute mask efivarfs puts first is cut off
+# here, not with "od -j4": od seeks in a file over 4096 bytes, and efivarfs does
+# not support that. od then exits 1 and prints the mask too.
 # Returns 1 when the variable cannot be read.
 #
 # $1 efivarfs entry name, "<Name>-<guid>"
 sbVarHex() {
     local hex
-    hex=$(od -An -tx1 -v -j4 "${sbEfiVarDir}/$1" 2>/dev/null) || return 1
-    tr -d '[:space:]' <<< "$hex"
+    hex=$(od -An -tx1 -v "${sbEfiVarDir}/$1" 2>/dev/null) || return 1
+    hex=$(tr -d '[:space:]' <<< "$hex")
+    echo "${hex:8}"
 }
 # Read the platform's PK back and compare it to the one in the given PK.auth.
 #

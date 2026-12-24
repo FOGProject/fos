@@ -258,6 +258,25 @@ fi
 exit 0
 EOF
 
+# od double: the real od, except on an efivarfs file over 4096 bytes. There od
+# seeks to honor -j, efivarfs refuses, and od exits 1 with nothing skipped.
+# Measured on the FOS kernel and init under OVMF (fos#141).
+cat > "$STUBBIN/od" <<'EOF'
+#!/bin/bash
+file="${!#}"
+if [[ $file == */efivars/* && $(stat -c %s "$file" 2>/dev/null) -gt 4096 ]]; then
+    args=(); skip=""
+    for a in "$@"; do
+        [[ $a == -j* ]] && { skip=1; continue; }
+        args+=("$a")
+    done
+    /usr/bin/od "${args[@]}" || exit 1
+    [[ -z $skip ]]
+    exit
+fi
+exec /usr/bin/od "$@"
+EOF
+
 # mount double: records the efivarfs mount into the fake /proc/mounts.
 cat > "$STUBBIN/mount" <<'EOF'
 #!/bin/bash
@@ -876,6 +895,14 @@ new_case; make_firmware 1 0; set_var db "$LA"; set_var KEK "$LB"
 check "65e. ... and the task says so" "$(lib 'sbEnroll handleError' | grep -E 'Kept|WARN')" \
     " * Kept 1 db entries this computer already had.
  * Kept 1 KEK entries this computer already had."
+
+# 65f. A real db and KEK are larger than 4096 bytes, where od cannot skip the
+# attribute mask on efivarfs.
+new_case; make_firmware 1 0
+BIG="$(siglist $X509 "$OEM$(printf 'dd%.0s' {1..5000})")"
+set_var db "$BIG"; set_var KEK "$BIG"
+check "65f. a variable over 4096 bytes is kept" "$(enroll)" "rc=0 db=1/ KEK=1/"
+check "65g. ... byte for byte" "$(get_var db)|$(get_var KEK)" "$FOGDB$BIG|$FOGKEK$BIG"
 
 # 66. An entry FOG's payload already carries is not written twice, and neither
 # is one the machine holds twice.
