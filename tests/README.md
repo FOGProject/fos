@@ -367,7 +367,11 @@ tests/checks/network-static-ip.sh
                               # DHCP request of either family. A card that fails
                               # loses the address before the next card gets it.
                               # A bad value touches no card and stops. Without
-                              # staticip= the boot is DHCP, as before
+                              # staticip= the boot is DHCP, as before.
+                              # staticip=ask asks for the card and the values,
+                              # repeats a question after a bad answer, asks
+                              # again when the server does not answer, and stops
+                              # when there is no keyboard input
 tests/checks/network-ipv6-storage-v4boot.sh
                               # ensureStorageFamily() in funcs.sh, called before
                               # each NFS mount. A PC that booted over IPv4 has
