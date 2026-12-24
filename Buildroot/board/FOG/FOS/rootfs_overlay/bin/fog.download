@@ -344,6 +344,13 @@ else
 fi
 # The disk chosen at the client must still be the disk in $hd before the first write (#2419)
 verifySelectedDisk
+# The partition IDs that this deploy is about to replace, for the boot entry
+# cleanup in completeTasking() (fogproject#3567). Before every write to the
+# partition table, an NVMe reformat included.
+if [[ $cleanbootentries == 1 ]]; then
+    . /usr/share/fog/lib/bootentry-funcs.sh
+    if [[ $imgType == mpa ]]; then beSnapshot $disks; else beSnapshot "$hd"; fi
+fi
 # Multicast: join the session and see its first data before the disk is written,
 # so a computer that misses the start keeps its disk (fogproject#3538). An MBR
 # only deploy restores no stream.
