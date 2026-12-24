@@ -389,7 +389,7 @@ t_main() {
    Removed Boot0003 (Fedora): its boot file \EFI\fedora\shimx64.efi is not on the disk
    Kept Boot0005 (UEFI: USB stick): it starts from a USB or network device
    Kept Boot0006 (UEFI Shell): it does not start from a disk partition
-   Kept Boot0007 (opensuse-secureboot): a partition on another disk has the same ID
+   Kept Boot0007 (opensuse-secureboot): its partition is on another disk
    Kept Boot0008 (Old disk): its partition has no GPT ID
    Kept Boot0009 (Two disks): its device path has a form that FOS does not check
    Kept Boot000A: FOS cannot read it
@@ -791,7 +791,7 @@ t_proof() {
 /dev/sdb1 part /dev/sdb $(tr a-f A-F <<< $OLD)"
     deploy
     check "the old ID on another disk" "$(line 0001)|$(gone)" \
-        "   Kept Boot0001 (ubuntu): a partition on another disk has the same ID|0003"
+        "   Kept Boot0001 (ubuntu): its partition is on another disk|0003"
     fresh
     devices <<< "/dev/sda1 part /dev/sda $NEW
 /dev/sdb1 part /dev/sdb -"
