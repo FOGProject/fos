@@ -891,6 +891,11 @@ INNER="$OEM$(printf 'aa%.0s' {1..32})"
 set_var db "$LA$(siglist $SHA256 $INNER)"
 check "66c. an entry found inside another one is kept" "$(enroll)" "rc=0 db=2/ KEK=0/"
 
+# 66d. The same data under another type is another entry.
+new_case; make_firmware 1 0
+set_var db "$(siglist $X509 $HASH1)$(siglist $SHA256 $HASH1)"
+check "66d. the type is part of the comparison" "$(enroll)" "rc=0 db=2/ KEK=0/"
+
 # 67. A certificate a FOG server enrolled before is not kept: a retired FOG key
 # must not stay trusted. The other entry of its list is, with the size rewritten.
 new_case; make_firmware 1 0
@@ -913,8 +918,9 @@ for how in refuse ignore; do
     check "68. KEK, $how -> only KEK loses its entries" "$(enroll)" "rc=0 db=1/ KEK=0/$REFUSED"
     check "68b. ... ($how)" "$(get_var db)|$(get_var KEK)" "$FOGDB$LA|$FOGKEK"
     new_case; make_firmware 1 0; FAKE_LIMIT="db 200 $how"
-    set_var db "$LA"
-    check "68c. db, $how -> FOG's own db" "$(enroll)|$(get_var db)" "rc=0 db=0/$REFUSED KEK=0/|$FOGDB"
+    set_var db "$LA"; set_var KEK "$LB"
+    check "68c. db, $how -> only db loses its entries" "$(enroll)" "rc=0 db=0/$REFUSED KEK=1/"
+    check "68c2. ... ($how)" "$(get_var db)|$(get_var KEK)" "$FOGDB|$FOGKEK$LB"
     new_case; make_firmware 1 0; FAKE_LIMIT="db 200 $how"; set_var db "$LA"
     check "68d. ... and the task warns ($how)" \
         "$(lib 'sbEnroll handleError' | grep -c '^HANDLEWARNING: Secure Boot keys that only')" "1"
@@ -936,6 +942,26 @@ check "68h. ... before KEK and PK" "$(ls "$EFIVARS" | grep -cE '^(KEK|PK)-')" "0
 new_case; make_firmware 1 0; FAKE_LIMIT="db 200 mangle"; set_var db "$LA"
 check "68i. ... and the failed task still names the lost entries" \
     "$(lib 'sbEnroll handleError' | grep -cE '^HANDLEWARNING: Secure Boot keys|^HANDLEERROR')" "2"
+
+
+# 68j. The same with maker entries in KEK too: the retry must read db back.
+new_case; make_firmware 1 0; FAKE_LIMIT="db 200 mangle"; set_var db "$LA"; set_var KEK "$LB"
+check "68j. a mangled db fails with KEK entries present" "$(enroll | cut -d' ' -f1)" "rc=1"
+check "68k. ... no PK, and KEK is untouched" \
+    "$(ls "$EFIVARS" | grep -c '^PK-')|$(get_var KEK)" "0|$LB"
+
+# 68l. A PK that is not FOG's (rc 2) is not retried: Setup Mode may be over.
+new_case; make_firmware 1 0; FAKE_PK_FOREIGN=1; set_var db "$LA"; set_var KEK "$LB"
+check "68l. rc 2 is returned after one attempt" \
+    "$(enroll)|$(grep -cE '^dd .*of=[^ ]*/(db|KEK|PK)-' "$SANDBOX/calls")" "rc=2 db=1/ KEK=1/|3"
+
+# 68m. Nothing was replaced, so nothing was lost, and no warning may say so.
+for state in "1 0" "0 1"; do
+    new_case; make_firmware $state; FAKE_DD_FAIL=db; set_var db "$LA"; set_var KEK "$LB"
+    check "68m. every db write refused (SetupMode SecureBoot: $state)" \
+        "$(lib 'sbEnrollDb; echo "rc=$?"; sbKeptReport' | grep -E 'rc=|WARN')" "rc=1"
+    check "68n. ... both keep what they held" "$(get_var db)|$(get_var KEK)" "$LA|$LB"
+done
 
 # 69. A variable that does not parse ends the loop, keeps nothing and still
 # enrolls: a zero list size, sizes past the end or near 2^32, a short header, a

@@ -659,11 +659,14 @@ sbWriteKeyDb() {
 # $2 signature lists to add to KEK, as hex
 # $3 1 to read db and KEK back before PK goes in
 #
-# Returns as sbEnrollDb does.
+# Returns as sbEnrollDb does. On a failure sbEnrollDbFailedVar names the variable.
 sbWriteKeys() {
     sbEnrollDbFailure=""
+    sbEnrollDbFailedVar=db
     sbWriteKeyDb db "$sbEfiSecurityGuid" "$1" "$3" || return 1
+    sbEnrollDbFailedVar=KEK
     sbWriteKeyDb KEK "$sbEfiGlobalGuid" "$2" "$3" || return 1
+    sbEnrollDbFailedVar=PK
     # The dd status is deliberately not acted on; see the sbEnrollDb header.
     sbWriteEfiAuthVar PK "$sbEfiGlobalGuid" "/tmp/PK.auth"
     sbPkReadback "/tmp/PK.auth"
@@ -680,9 +683,10 @@ sbWriteKeys() {
 # means it was cleared.
 #
 # Keeping the entries is best effort (ADR-0009). When a step fails and no PK is
-# stored, all three writes run again: first without the KEK entries, then with
-# FOG's own files alone. A longer variable can also use up the space the next
-# one needs. sbDbLost and sbKekLost then say why, and sbKeptReport warns.
+# stored, all three writes run again without some of the entries. A failed db
+# write drops the db entries. A failed KEK or PK write drops the KEK entries,
+# and then the db entries: a longer db can use up the space KEK or PK needs.
+# sbDbLost and sbKekLost say why, and sbKeptReport warns.
 #
 # Order is db, then KEK, then PK, and it is not interchangeable. Writing PK is
 # what takes the platform OUT of Setup Mode; from that moment every further
@@ -708,7 +712,7 @@ sbWriteKeys() {
 #   platform may have left Setup Mode, so the caller must not say it did not.
 # The caller reports; this does not print, so it stays testable.
 sbEnrollDb() {
-    local var authfile actual rc verify=0 dbExtra="" kekExtra=""
+    local var authfile actual rc verify=0 dbExtra kekExtra dbOld kekOld
     local refused="the firmware did not accept them"
     local -a hashes=("$@")
     sbEnrollDbFailure=""
@@ -741,6 +745,8 @@ sbEnrollDb() {
         return 1
     fi
     # Read both before the first write, because the writes replace them.
+    dbOld=$(sbVarHex "db-${sbEfiSecurityGuid}")
+    kekOld=$(sbVarHex "KEK-${sbEfiGlobalGuid}")
     sbCollect "db-${sbEfiSecurityGuid}" "/tmp/db.auth" || sbDbLost="FOS could not read the existing entries"
     dbExtra="$sbKept"
     sbDbKeptCount=$sbKeptCount
@@ -757,19 +763,25 @@ sbEnrollDb() {
     fi
     sbEnrollDbWriteStarted=1
     [[ -n $dbExtra$kekExtra ]] && verify=1
-    sbWriteKeys "$dbExtra" "$kekExtra" "$verify"
-    rc=$?
-    if [[ $rc -eq 1 && -n $kekExtra ]]; then
-        sbKekLost="$refused"
-        kekExtra=""; sbKekKeptCount=0
-        sbWriteKeys "$dbExtra" "" 1
+    while :; do
+        sbWriteKeys "$dbExtra" "$kekExtra" "$verify"
         rc=$?
-    fi
-    if [[ $rc -eq 1 && -n $dbExtra ]]; then
-        sbDbLost="$refused"
-        sbDbKeptCount=0
-        sbWriteKeys "" "" 1
-        rc=$?
+        [[ $rc -eq 1 ]] || break
+        # Each pass drops one variable's entries, so this ends.
+        if [[ -n $kekExtra && $sbEnrollDbFailedVar != db ]]; then
+            sbKekLost="$refused"
+            kekExtra=""; sbKekKeptCount=0
+        elif [[ -n $dbExtra ]]; then
+            sbDbLost="$refused"
+            dbExtra=""; sbDbKeptCount=0
+        else
+            break
+        fi
+    done
+    # A failed run may have replaced nothing. Then nothing was lost.
+    if [[ $rc -ne 0 ]]; then
+        [[ $(sbVarHex "db-${sbEfiSecurityGuid}") == "$dbOld" ]] && sbDbLost=""
+        [[ $(sbVarHex "KEK-${sbEfiGlobalGuid}") == "$kekOld" ]] && sbKekLost=""
     fi
     return $rc
 }

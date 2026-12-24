@@ -344,9 +344,10 @@ back.
   was cleared.
 - The added lists are outside the signature in the `.auth` file. That is valid
   only in Setup Mode, where the firmware does not check it.
-- If a step fails and no `PK` is stored, FOS writes all three again. It leaves out
-  the `KEK` entries first, then the `db` entries too, and warns. It also warns
-  when it cannot read or parse the old variable.
+- If a step fails and no `PK` is stored, FOS writes all three again without some
+  of the entries, and warns. A failed `db` write drops the `db` entries. A failed
+  `KEK` or `PK` write drops the `KEK` entries, then the `db` entries. FOS also
+  warns when it cannot read or parse the old variable.
 
 `dbx` is deliberately **not** baked into the shipped bundle. A stale revocation
 list shipped by FOG is worse than none and would make FOG responsible for keeping
