@@ -646,7 +646,12 @@ tests/checks/secureboot.sh    # secureboot-funcs.sh: derives the right firmware
                               # in a single full-block dd, PK is written LAST,
                               # a failed download writes nothing at all, and a
                               # SetupMode that does not flip 1 -> 0 is a refusal
-                              # rather than a success. And the User Mode path
+                              # rather than a success. db and KEK entries
+                              # only the maker added survive those writes, an
+                              # old FOG certificate does not, and a variable
+                              # that cannot be parsed or stored falls back to
+                              # FOG's own set
+                              # with a warning (fos#141). And the User Mode path
                               # (ADR-0019): Microsoft's signed 2023 CA updates
                               # are appended, not written over db, only where
                               # the 2011 counterpart and Microsoft's KEK are

@@ -464,11 +464,24 @@ sbAuthPayloadHex() {
     [[ $len =~ ^[0-9]+$ ]] || return 1
     od -An -tx1 -v -j$((16 + len)) "$authfile" 2>/dev/null | tr -d '[:space:]'
 }
+# Echo, as hex, what the firmware holds in an EFI variable.
+#
+# efivarfs reads through GetVariable, so this is what the firmware stored, not
+# what dd was handed. The 4-byte attribute mask efivarfs puts first is cut off
+# here, not with "od -j4": od seeks in a file over 4096 bytes, and efivarfs does
+# not support that. od then exits 1 and prints the mask too.
+# Returns 1 when the variable cannot be read.
+#
+# $1 efivarfs entry name, "<Name>-<guid>"
+sbVarHex() {
+    local hex
+    hex=$(od -An -tx1 -v "${sbEfiVarDir}/$1" 2>/dev/null) || return 1
+    hex=$(tr -d '[:space:]' <<< "$hex")
+    echo "${hex:8}"
+}
 # Read the platform's PK back and compare it to the one in the given PK.auth.
 #
-# This reads PK through GetVariable, so the answer is what the firmware stored,
-# not what dd was handed. efivarfs prefixes the 4-byte attribute mask, which is
-# skipped. A variable the firmware refused reads as empty or absent.
+# A variable the firmware refused reads as empty or absent.
 #
 # Returns 0 when PK is exactly the one in PK.auth.
 # Returns 1 when PK is absent or empty: the platform is in Setup Mode.
@@ -477,16 +490,206 @@ sbAuthPayloadHex() {
 # $1 path to PK.auth
 sbPkReadback() {
     local authfile="$1"
-    local path="${sbEfiVarDir}/PK-${sbEfiGlobalGuid}"
     local want got
-    [[ -r $path ]] || return 1
-    got=$(od -An -tx1 -v -j4 "$path" 2>/dev/null | tr -d '[:space:]')
+    got=$(sbVarHex "PK-${sbEfiGlobalGuid}")
     [[ -n $got ]] || return 1
     want=$(sbAuthPayloadHex "$authfile")
     [[ -n $want && $got == "$want" ]] && return 0
     return 2
 }
+# Echo the UINT32 whose 8 little-endian hex digits are $1.
+sbHexLe32() {
+    echo $((16#${1:6:2}${1:4:2}${1:2:2}${1:0:2}))
+}
+# Echo $1 as the 8 little-endian hex digits of a UINT32.
+sbLe32Hex() {
+    printf '%02x%02x%02x%02x' $(($1 & 255)) $((($1 >> 8) & 255)) \
+        $((($1 >> 16) & 255)) $((($1 >> 24) & 255))
+}
+# Echo one line for each entry of a signature database given as hex:
+# "<list number> <type> <type header, or -> <owner GUID and data>".
+#
+# The database is a sequence of EFI_SIGNATURE_LISTs. Each has a 28-byte header:
+# a 16-byte type, then the list size, the type header size and the entry size.
+# The type header follows, then the entries. All entries of a list are one size.
+#
+# Returns 1 when the bytes do not parse.
+sbSigEntries() {
+    local hex="$1"
+    local pos=0 list=0 e end listSize hdrSize sigSize hdr
+    # Positions count hex digits: two for each byte.
+    while [[ $pos -lt ${#hex} ]]; do
+        [[ $((${#hex} - pos)) -ge 56 ]] || return 1
+        listSize=$(sbHexLe32 "${hex:pos+32:8}")
+        hdrSize=$(sbHexLe32 "${hex:pos+40:8}")
+        sigSize=$(sbHexLe32 "${hex:pos+48:8}")
+        end=$((pos + listSize * 2))
+        e=$((pos + 56 + hdrSize * 2))
+        [[ $sigSize -gt 16 && $e -le $end && $end -le ${#hex} ]] || return 1
+        [[ $(((end - e) % (sigSize * 2))) -eq 0 ]] || return 1
+        hdr="${hex:pos+56:hdrSize*2}"
+        while [[ $e -lt $end ]]; do
+            echo "$list ${hex:pos:32} ${hdr:--} ${hex:e:sigSize*2}"
+            e=$((e + sigSize * 2))
+        done
+        list=$((list + 1))
+        pos=$end
+    done
+}
+# Collect the entries of a key database that FOG's update for it lacks.
+#
+# The Setup Mode writes replace db and KEK. Without this, an entry that only the
+# computer's maker added is lost (FOGProject/fos#141). In db that stops tools
+# such as Dell SupportAssist OS Recovery and HP Sure Recover. In KEK it stops
+# the maker's own signed updates to db and dbx.
+#
+# Dropped, not kept:
+#   - an entry FOG's payload already carries (Microsoft's CAs);
+#   - an entry owned by FOG's owner GUID. A FOG server enrolled it before.
+#     Keeping it would leave a retired or rotated FOG key trusted forever.
+#
+# Sets sbKept to the kept lists as hex, and sbKeptCount to the entry count.
+# Returns 1, with nothing kept, when the variable is there but cannot be read or
+# parsed.
+#
+# $1 efivarfs entry name, "<Name>-<guid>"
+# $2 path to FOG's .auth file for it
+sbCollect() {
+    local name="$1"
+    local authfile="$2"
+    # f062e444-51c9-41e8-8ea3-d4407ae38e04 as stored: the first three fields of
+    # a GUID are little-endian. fog-build-sb-authvars sets it on the server.
+    local fogOwner="44e462f0c951e8418ea3d4407ae38e04"
+    local hex ours theirs list type hdr entry i prev="" kept="" count=0
+    local -A have=()
+    local -a heads=() hdrs=() sizes=() bodies=()
+    sbKept=""
+    sbKeptCount=0
+    [[ -e ${sbEfiVarDir}/${name} ]] || return 0
+    hex=$(sbVarHex "$name") || return 1
+    [[ -n $hex ]] || return 0
+    theirs=$(sbSigEntries "$hex") || return 1
+    ours=$(sbSigEntries "$(sbAuthPayloadHex "$authfile")") || return 1
+    [[ -n $ours ]] || return 1
+    while read -r list type hdr entry; do
+        have["$type${entry:32}"]=1
+    done <<< "$ours"
+    while read -r list type hdr entry; do
+        [[ -n $entry && ${entry:0:32} != "$fogOwner" ]] || continue
+        [[ -z ${have["$type${entry:32}"]} ]] || continue
+        have["$type${entry:32}"]=1
+        if [[ $list != "$prev" ]]; then
+            heads+=("$type")
+            hdrs+=("${hdr#-}")
+            sizes+=("$((${#entry} / 2))")
+            bodies+=("")
+            prev=$list
+        fi
+        bodies[-1]+="$entry"
+        count=$((count + 1))
+    done <<< "$theirs"
+    for i in "${!heads[@]}"; do
+        kept+="${heads[i]}$(sbLe32Hex $((28 + (${#hdrs[i]} + ${#bodies[i]}) / 2)))"
+        kept+="$(sbLe32Hex $((${#hdrs[i]} / 2)))$(sbLe32Hex "${sizes[i]}")${hdrs[i]}${bodies[i]}"
+    done
+    sbKept="$kept"
+    sbKeptCount=$count
+    return 0
+}
+# Return 0 if a key database holds every entry of the one given as hex.
+#
+# Entries are compared, not the whole variable: a firmware may store the lists
+# in another order.
+#
+# $1 efivarfs entry name, "<Name>-<guid>"
+# $2 the entries to look for, as signature lists in hex
+sbVarHolds() {
+    local want got list type hdr entry
+    local -A have=()
+    want=$(sbSigEntries "$2") || return 1
+    got=$(sbVarHex "$1") || return 1
+    got=$(sbSigEntries "$got") || return 1
+    [[ -n $want ]] || return 1
+    while read -r list type hdr entry; do
+        have["$type$entry"]=1
+    done <<< "$got"
+    while read -r list type hdr entry; do
+        [[ -n ${have["$type$entry"]} ]] || return 1
+    done <<< "$want"
+    return 0
+}
+# Say what happened to the db and KEK entries this computer already had.
+sbKeptReport() {
+    local lost=""
+    [[ $sbDbKeptCount -gt 0 ]] && echo " * Kept $sbDbKeptCount db entries this computer already had."
+    [[ $sbKekKeptCount -gt 0 ]] && echo " * Kept $sbKekKeptCount KEK entries this computer already had."
+    [[ -n $sbDbLost ]] && lost+="\n   db: ${sbDbLost}. A maker's recovery or diagnostic tool may not\n   boot with Secure Boot on."
+    [[ -n $sbKekLost ]] && lost+="\n   KEK: ${sbKekLost}. Key updates that only the maker signed\n   will be refused."
+    [[ -z $lost ]] && return 0
+    handleWarning "Secure Boot keys that only this computer's maker added were not kept.${lost}\n   The firmware setup can restore the factory keys."
+}
+# Write one key database: FOG's signed update, plus extra signature lists.
+#
+# The signature does not cover the extra lists. In Setup Mode the firmware needs
+# the descriptor but does not check the signature, so a caller passes extra
+# lists only in Setup Mode.
+#
+# $1 variable name (db or KEK)
+# $2 namespace GUID
+# $3 the extra lists, as hex. Empty writes the .auth file as it is.
+# $4 1 to read the variable back and fail when an entry is missing
+sbWriteKeyDb() {
+    local name="$1" guid="$2" extra="$3" verify="$4"
+    local authfile="/tmp/${name}.auth"
+    local file="$authfile" rc=0
+    if [[ -n $extra ]]; then
+        file="/tmp/.sbmerged.${name}"
+        { cat "$authfile" && printf "$(sed 's/../\\x&/g' <<< "$extra")"; } > "$file" 2>/dev/null || rc=1
+    fi
+    if [[ $rc -ne 0 ]] || ! sbWriteEfiAuthVar "$name" "$guid" "$file"; then
+        sbEnrollDbFailure="Firmware refused the $name write"
+        rc=1
+    elif [[ $verify -eq 1 ]] && ! sbVarHolds "${name}-${guid}" "$(sbAuthPayloadHex "$authfile")${extra}"; then
+        sbEnrollDbFailure="Firmware did not store the $name that was written"
+        rc=1
+    fi
+    [[ -n $extra ]] && rm -f "$file" >/dev/null 2>&1
+    return $rc
+}
+# Write db, KEK and PK from the downloaded files, in that order.
+#
+# $1 signature lists to add to db, as hex
+# $2 signature lists to add to KEK, as hex
+# $3 1 to read db and KEK back before PK goes in
+#
+# Returns as sbEnrollDb does. On a failure sbEnrollDbFailedVar names the variable.
+sbWriteKeys() {
+    sbEnrollDbFailure=""
+    sbEnrollDbFailedVar=db
+    sbWriteKeyDb db "$sbEfiSecurityGuid" "$1" "$3" || return 1
+    sbEnrollDbFailedVar=KEK
+    sbWriteKeyDb KEK "$sbEfiGlobalGuid" "$2" "$3" || return 1
+    sbEnrollDbFailedVar=PK
+    # The dd status is deliberately not acted on; see the sbEnrollDb header.
+    sbWriteEfiAuthVar PK "$sbEfiGlobalGuid" "/tmp/PK.auth"
+    sbPkReadback "/tmp/PK.auth"
+    case $? in
+        0) return 0 ;;
+        1) sbEnrollDbFailure="Platform Key is absent or unreadable after the write"; return 1 ;;
+        *) sbEnrollDbFailure="Platform Key does not match the published PK"; return 2 ;;
+    esac
+}
 # Enroll this server's certificate into the platform's Secure Boot databases.
+#
+# db and KEK keep the entries the machine already had and FOG's sets lack; see
+# sbCollect. PK is always replaced: a platform holds exactly one, and Setup Mode
+# means it was cleared.
+#
+# Keeping the entries is best effort (ADR-0009). When a step fails and no PK is
+# stored, all three writes run again without some of the entries. A failed db
+# write drops the db entries. A failed KEK or PK write drops the KEK entries,
+# and then the db entries: a longer db can use up the space KEK or PK needs.
+# sbDbLost and sbKekLost say why, and sbKeptReport warns.
 #
 # Order is db, then KEK, then PK, and it is not interchangeable. Writing PK is
 # what takes the platform OUT of Setup Mode; from that moment every further
@@ -496,8 +699,8 @@ sbPkReadback() {
 #
 # A failure part-way through is NOT that trap: db and KEK written without a PK
 # leaves the platform still in Setup Mode, still booting anything, exactly as it
-# was found. So this aborts loudly on the first db or KEK failure (ADR-0003)
-# rather than pressing on to the write that would close the door.
+# was found. So a db or KEK failure with FOG's own files aborts loudly
+# (ADR-0003) rather than pressing on to the write that would close the door.
 #
 # sbEnrollDb confirms the PK write by reading PK back (sbPkReadback), not by
 # SetupMode. Some firmware stores the PK and still reports SetupMode=1 until
@@ -512,9 +715,14 @@ sbPkReadback() {
 #   platform may have left Setup Mode, so the caller must not say it did not.
 # The caller reports; this does not print, so it stays testable.
 sbEnrollDb() {
-    local var guid authfile actual
+    local var authfile actual rc verify=0 dbExtra kekExtra dbOld kekOld
+    local refused="the firmware did not accept them"
     local -a hashes=("$@")
     sbEnrollDbFailure=""
+    sbDbLost=""
+    sbKekLost=""
+    sbDbKeptCount=0
+    sbKekKeptCount=0
     sbEnrollDbWriteStarted=0
     # Fetch all three BEFORE writing any. A download that fails halfway would
     # otherwise leave the platform mid-enrollment for no better reason than a
@@ -539,22 +747,46 @@ sbEnrollDb() {
         sbEnrollDbFailure="Firmware no longer reports Setup Mode"
         return 1
     fi
+    # Read both before the first write, because the writes replace them.
+    dbOld=$(sbVarHex "db-${sbEfiSecurityGuid}")
+    kekOld=$(sbVarHex "KEK-${sbEfiGlobalGuid}")
+    sbCollect "db-${sbEfiSecurityGuid}" "/tmp/db.auth" || sbDbLost="FOS could not read the existing entries"
+    dbExtra="$sbKept"
+    sbDbKeptCount=$sbKeptCount
+    sbCollect "KEK-${sbEfiGlobalGuid}" "/tmp/KEK.auth" || sbKekLost="FOS could not read the existing entries"
+    kekExtra="$sbKept"
+    sbKekKeptCount=$sbKeptCount
+    # bin/fog.enrollsbforce also runs outside Setup Mode. There the firmware
+    # checks the signature, so only the files as signed can go in.
+    if [[ -n $dbExtra$kekExtra && $(sbState) != setup ]]; then
+        [[ -n $dbExtra ]] && sbDbLost="the computer is not in Setup Mode"
+        [[ -n $kekExtra ]] && sbKekLost="the computer is not in Setup Mode"
+        dbExtra=""; sbDbKeptCount=0
+        kekExtra=""; sbKekKeptCount=0
+    fi
     sbEnrollDbWriteStarted=1
-    for var in db KEK; do
-        [[ $var == db ]] && guid="$sbEfiSecurityGuid" || guid="$sbEfiGlobalGuid"
-        if ! sbWriteEfiAuthVar "$var" "$guid" "/tmp/${var}.auth"; then
-            sbEnrollDbFailure="Firmware refused the $var write"
-            return 1
+    [[ -n $dbExtra$kekExtra ]] && verify=1
+    while :; do
+        sbWriteKeys "$dbExtra" "$kekExtra" "$verify"
+        rc=$?
+        [[ $rc -eq 1 ]] || break
+        # Each pass drops one variable's entries, so this ends.
+        if [[ -n $kekExtra && $sbEnrollDbFailedVar != db ]]; then
+            sbKekLost="$refused"
+            kekExtra=""; sbKekKeptCount=0
+        elif [[ -n $dbExtra ]]; then
+            sbDbLost="$refused"
+            dbExtra=""; sbDbKeptCount=0
+        else
+            break
         fi
     done
-    # The dd status is deliberately not acted on; see the header.
-    sbWriteEfiAuthVar PK "$sbEfiGlobalGuid" "/tmp/PK.auth"
-    sbPkReadback "/tmp/PK.auth"
-    case $? in
-        0) return 0 ;;
-        1) sbEnrollDbFailure="Platform Key is absent or unreadable after the write"; return 1 ;;
-        *) sbEnrollDbFailure="Platform Key does not match the published PK"; return 2 ;;
-    esac
+    # A failed run may have replaced nothing. Then nothing was lost.
+    if [[ $rc -ne 0 ]]; then
+        [[ $(sbVarHex "db-${sbEfiSecurityGuid}") == "$dbOld" ]] && sbDbLost=""
+        [[ $(sbVarHex "KEK-${sbEfiGlobalGuid}") == "$kekOld" ]] && sbKekLost=""
+    fi
+    return $rc
 }
 # Add Microsoft's 2023 CAs to db on a machine that is NOT in Setup Mode.
 #
@@ -814,6 +1046,7 @@ sbEnroll() {
                 1)
                     echo "Failed"
                     debugPause
+                    sbKeptReport
                     # Deliberately spells out the state the machine is left in.
                     # rc 1 means PK reads back absent, so the platform is still in
                     # Setup Mode and still boots exactly what it booted before --
@@ -826,6 +1059,7 @@ sbEnroll() {
                 *)
                     echo "Failed"
                     debugPause
+                    sbKeptReport
                     # rc 2: a PK is present, and it is not this server's. The
                     # platform may have left Setup Mode, so the message must not
                     # say otherwise.
@@ -836,6 +1070,7 @@ sbEnroll() {
         elif [[ $dbResult -ne 0 ]]; then
             echo "Failed"
             debugPause
+            sbKeptReport
             "$fail" "Automatic Secure Boot enrollment failed: $sbEnrollDbFailure. Check the firmware state and the server's Secure Boot files."
             return 1
         fi
@@ -848,6 +1083,7 @@ sbEnroll() {
             echo " * The firmware still reports Setup Mode. It stored FOG's platform key,"
             echo "   so this is expected on firmware that updates that flag at the next reboot."
         fi
+        sbKeptReport
 
         echo
         echo "=============================================================================="

@@ -329,6 +329,26 @@ entries so vendor tooling (Dell SupportAssist OS Recovery, HP Sure Recover,
 Lenovo diagnostics) keeps working. Losing those is visible and non-destructive,
 so it warrants a warning, not a refusal.
 
+That enrichment is built, for `db` and for `KEK` (FOGProject/fos#141). Before the
+Setup Mode writes, `sbCollect()` reads this machine's `db` and `KEK`. It keeps
+each entry that FOG's `.auth` file for that variable lacks. `sbWriteKeyDb()`
+writes FOG's entries and the kept ones in one write, then reads the variable
+back.
+
+- The merge is per machine. Nothing is stored on the server or shared per model.
+- A kept `KEK` lets the maker's signed `db` and `dbx` updates still apply. It also
+  means the maker can still change `db`, as on a factory machine.
+- An entry with FOG's owner GUID is dropped, so a retired FOG key does not stay
+  trusted.
+- `PK` is always replaced. A platform holds exactly one, and Setup Mode means it
+  was cleared.
+- The added lists are outside the signature in the `.auth` file. That is valid
+  only in Setup Mode, where the firmware does not check it.
+- If a step fails and no `PK` is stored, FOS writes all three again without some
+  of the entries, and warns. A failed `db` write drops the `db` entries. A failed
+  `KEK` or `PK` write drops the `KEK` entries, then the `db` entries. FOS also
+  warns when it cannot read or parse the old variable.
+
 `dbx` is deliberately **not** baked into the shipped bundle. A stale revocation
 list shipped by FOG is worse than none and would make FOG responsible for keeping
 it current.
