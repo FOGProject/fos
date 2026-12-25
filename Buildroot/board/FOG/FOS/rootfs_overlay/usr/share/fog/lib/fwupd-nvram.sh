@@ -164,7 +164,7 @@ fwNvramStage() {
     # Keep the existing fwupd prompts suppressed, without --force.
     FWUPD_FOS_ONESHOT=$fwNvramTransaction FWUPD_FOS_DIRECT_DB=$fwNvramDirect \
         FWUPD_FOS_ESP_GEOMETRY=$fwNvramGeometry FWUPD_EFIAPPDIR=$fwNvramAssets timeout 1800 fwupdtool install "$cab" "$device" \
-        --no-safety-check --no-reboot-check < /dev/null
+        --no-reboot-check < /dev/null
     rc=$?
     if [[ $rc == 0 ]]; then
         caps=$(fwNvramUpdateVars) || caps=""
