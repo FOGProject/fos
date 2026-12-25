@@ -2,13 +2,15 @@
 
 ## Status
 
-Proposed for [FOS #318](https://github.com/FOGProject/fos/issues/318). The
+Architecture reviewed for [FOS #318](https://github.com/FOGProject/fos/issues/318).
+The implementation and compatibility checks are pending. The
 standalone firmware-maintenance flow is tracked in
 [FOG #3146](https://github.com/FOGProject/fogproject/issues/3146) and
 [Core PR #3182](https://github.com/FOGProject/fogproject/pull/3182).
 The [maintainer's architecture requirements](https://github.com/FOGProject/fogproject/pull/3182#issuecomment-8052143122)
 require review before runtime implementation. Core T13 has a separate
 open Capsule-on-Disk hardware test.
+[Maintainer review](https://github.com/FOGProject/fos/pull/319#issuecomment-8052260526)
 
 ## Existing behavior
 
@@ -31,21 +33,28 @@ account for those quirks even when the ordinary path only uses `BootNext`.
 
 ## Proposed integration
 
-1. Package a reproducible EFI application that is compatible with the pinned
-   fwupd application and update-info format. Include it only for tested
-   architectures. Record the source version, build inputs, file digest and
-   signing provenance. Use the existing FOS release and Secure Boot signing
-   process. Verify that the actual ESP boot path trusts the resulting
-   binary, including shim and SBAT where used. A successful signed PXE boot
-   alone does not establish trust for a subsequent ESP boot. With Secure Boot
-   enabled, an absent or untrusted signature causes a reported skip before
-   requesting a write grant.
-2. Select delivery from the native fwupd device result after ESP discovery.
+1. Build `fwupd-efi` from pinned source compatible with the shipped fwupd
+   and publish the unsigned x64 artifact and its SHA-256 with FOS. Track
+   arm64 separately when suitable hardware is available. The installer in
+   a separate fogproject `working-1.9` PR signs the artifact on the serving
+   FOG server with the same key used for its FOS kernels. FOS obtains that
+   signed helper from the server. This requires neither a new enrolled key
+   nor a release-wide signature. A missing helper or untrusted signature
+   produces a reported skip before requesting a write grant.
+2. Verify trust from the actual ESP boot path. A firmware `db` that trusts
+   the FOG key can start the signed helper directly. A MOK-only installation
+   must start the helper through a trusted shim on the ESP. Test the iPXE
+   shim already served by FOG before relying on that path. If it cannot
+   chain to the helper, report the reason and limit the first implementation
+   to firmware `db` trust. Check signature acceptance and applicable SBAT
+   handling in OVMF for both paths. A signed PXE boot alone does not establish
+   trust for the ESP boot.
+3. Select delivery from the native fwupd device result after ESP discovery.
    Keep the existing Capsule-on-Disk path and introduce NVRAM as a second
    supported native path. For the first qualification, exercise NVRAM only
    in the standalone #3146 firmware-maintenance flow. Report an unsupported
    mode or an unavailable helper before requesting a write grant.
-3. Use the existing write authorization. Keep the exact device and release
+4. Use the existing write authorization. Keep the exact device and release
    binding, signed metadata, SHA-256, a unique and writable ESP, BitLocker,
    power, vendor and version checks. Native fwupd stages the approved
    capsule and owns its EFI variables, boot entry and handoff. Preserve an
@@ -53,17 +62,18 @@ account for those quirks even when the ordinary path only uses `BootNext`.
    native backend or device quirk that requires changing permanent
    `BootOrder`.
    Keep `--force` out of the installation path.
-4. Persist the grant before staging and keep the original maintenance task
+5. Persist the grant before staging and keep the original maintenance task
    available for readback. Confirm that the staged request and one-shot
    handoff correspond to that grant before requesting a reboot. If staging
    is uncertain, use the existing recovery scope and deadline. Discovery
    after a successful or failed capsule attempt must return to the original
    network task as verification-only, report the running version and ESRT
    result, and avoid a second write. Prove that the
-   task, helper and recovery paths leave no pending FOG-owned capsule or
-   boot request after a terminal result. Retain the audit before native
+   task, helper and recovery paths remove the FOG-owned capsule, temporary
+   boot entry, EFI helper and any shim copy that FOG added, without modifying
+   files belonging to the installed system. Retain the audit before native
    release of the temporary host and MAC reservation.
-5. Test interactions with [boot entry cleanup](0026-remove-dead-uefi-boot-entries.md).
+6. Test interactions with [boot entry cleanup](0026-remove-dead-uefi-boot-entries.md).
    The deploy cleanup remains separate. It must not clear, reorder or
    consume the entry that a pending update needs. A caller that cannot
    establish the state of a prior update must preserve the evidence for
@@ -80,7 +90,7 @@ the hardware evidence.
 | Layer | Acceptance |
 | --- | --- |
 | FOS regression tests | Capsule-on-Disk selection and existing check-in, CAB handling, reboot and readback behavior pass the current tests. NVRAM tests cover helper absent or untrusted, foreign `BootNext`, Boot Order Lock, ambiguous ESP, rejected grant, partial staging and a replayed verification request. |
-| Firmware boot test | Use OVMF with a persistent variable store to check the native staging and one-shot handoff, helper signature acceptance and failure with an untrusted helper. Keep an existing unrelated boot request and ordinary boot order intact. |
+| Firmware boot test | Use OVMF with a persistent variable store to cover direct firmware DB trust and iPXE shim plus MOK trust. Verify the one-shot handoff, the explicit skip for an unsupported or untrusted helper, and recovery after a failed capsule. Preserve unrelated boot entries, boot order and installed system files. |
 | ThinkPad P53 | Reuse the read-only evidence for BIOS 2.00 to 2.01 and NVRAM delivery with Secure Boot enabled. Reconfirm the exact device, release and approval against the qualified image before any write. |
 | ThinkCentre M70q Gen 3 | Use the unit with M43KT32A and the native M43KT34A upgrade offer, with Secure Boot enabled. Reuse its diagnostic results and verify the exact CAB for approval. The unit already on M43KT34A supplies read-only evidence. |
 | Hardware completion | Record signed-helper acceptance, ESRT outcome, before and after BIOS versions and Secure Boot state, continuation of the same PXE task, exactly one install authorization, native audit, and release of the temporary MAC. Preserve the existing PXE entries and their default. |
@@ -88,7 +98,8 @@ the hardware evidence.
 ## Outstanding review
 
 - [x] Audit the Capsule-on-Disk and native fwupd paths.
-- [ ] Agree on the package, supported architectures and signing approach.
+- [x] Agree on the package, supported architectures and signing approach.
+- [ ] Implement server-side signing and delivery in a separate fogproject PR.
 - [ ] Implement native staging and the delivery-mode admission checks.
 - [ ] Run automated tests and the OVMF Secure Boot and recovery cases.
 - [ ] Qualify the P53 and M70q on the same recorded Core/FOS pair.
