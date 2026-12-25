@@ -829,9 +829,14 @@ jobs:
       - name: Build unsigned x64 fwupd EFI helper
         if: inputs.init_x64
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config python3-pefile
-          bash .github/scripts/build-fwupd-efi.sh distribution-files
+          # The FOG server treats this helper as optional, so a failure here
+          # must not stop the release of the kernels and inits.
+          if ! { sudo apt-get -o Acquire::Retries=3 update &&
+              sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends meson ninja-build pkg-config python3-pefile &&
+              bash .github/scripts/build-fwupd-efi.sh distribution-files; }; then
+            rm -f distribution-files/fwupdx64.efi distribution-files/fwupdx64.efi.sha256
+            echo "::warning title=No fwupd EFI helper::The unsigned x64 fwupd EFI helper did not build. This release has no fwupdx64.efi. FOG servers work without it, but they cannot offer NVRAM firmware updates."
+          fi
 
       - name: Run sha256 checksum on all files
         run: |
