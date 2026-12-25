@@ -18,6 +18,27 @@ fwNvramAsset() {
         --max-time 30 --max-filesize 2097152 -o "$2" "${web}$1" && [[ -s $2 ]]
 }
 
+# Only hardware that completed a physical, capsule-free BootNext test may use
+# fwupd's exception to its modify-bootorder refusal. Match all three DMI
+# attributes exactly; a BIOS change requires a new qualification.
+fwNvramDmiValue() {
+    cat "/sys/class/dmi/id/$1" 2>/dev/null
+}
+
+fwNvramBootNextTested() {
+    local vendor product model bios
+    vendor=$(fwNvramDmiValue sys_vendor) || return 1
+    product=$(fwNvramDmiValue product_name) || return 1
+    model=$(fwNvramDmiValue product_version) || return 1
+    bios=$(fwNvramDmiValue bios_version) || return 1
+    [[ $vendor == LENOVO ]] || return 1
+    case "${product:0:4}|$model|$bios" in
+        '20QN|ThinkPad P53|N2NET65W (2.00 )'|\
+        '11T3|ThinkCentre M70q Gen 3|M43KT32A') return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Prepare RAM-only assets before scanning, so native fwupd can report updates.
 fwNvramPrepare() {
     fwNvramWhy="the server did not advertise NVRAM maintenance"
@@ -226,6 +247,12 @@ fwNvramStage() {
     [[ ! -e $nextPath && ! -e $dir ]] || { echo "An EFI handoff or the task ESP directory already exists"; return 1; }
     before=$(fwNvramHex "$orderPath") || return 1
     mkdir -p -- "${dir%/*}" && mkdir -- "$dir" || return 1
+    unset FWUPD_FOS_BOOTNEXT_TESTED
+    if fwNvramBootNextTested; then
+        export FWUPD_FOS_BOOTNEXT_TESTED=1
+    else
+        fwNvramSay "BootNext has not been tested for this exact Lenovo machine type, model and BIOS; fwupd will retain its BootOrder restriction."
+    fi
     # No --force. --no-safety-check skips one question only, the one about disk
     # encryption (fwupd 2.0.4, src/fu-tool.c). fwupd asks it again and again when
     # stdin has ended, and FOS checks for BitLocker before this.
@@ -233,6 +260,7 @@ fwNvramStage() {
         FWUPD_EFIAPPDIR=$fwNvramAssets timeout 1800 fwupdtool install "$cab" "$device" \
         --no-safety-check --no-reboot-check < /dev/null
     rc=$?
+    unset FWUPD_FOS_BOOTNEXT_TESTED
     if [[ $rc == 0 ]]; then
         caps=$(fwNvramUpdateVars) || caps=""
         order=$(fwNvramHex "$orderPath")
@@ -257,7 +285,7 @@ fwNvramStage() {
 }
 
 fwNvramVerify() {
-    local task=$1 hash=${2-} esp name rc=0
+    local task=$1 hash=${2-} esp name index next rc=0
     local -a esps
     if [[ ! $task =~ ^[1-9][0-9]{0,18}$ || ! $hash =~ ^[0-9a-f]{64}$ ]]; then
         fwNvramSay "The verification boot did not provide a valid NVRAM grant and EFI directory hash for this maintenance task."
@@ -274,6 +302,15 @@ fwNvramVerify() {
         name=${fwNvramForeign##*/}
         fwNvramSay "${name%%-*} points to a different FOG EFI directory than the NVRAM grant. FOS did not remove that entry."
         [[ -n $fwNvramEntry ]] || rc=1
+    fi
+    if [[ -n $fwNvramEntry && -e $sbEfiVarDir/BootNext-$fwNvramGlobal ]]; then
+        name=${fwNvramEntry##*/}
+        index=${name:4:4}
+        next=$(od -An -tx2 -j4 "$sbEfiVarDir/BootNext-$fwNvramGlobal" | tr -d '[:space:]') || return 1
+        if [[ $next == "${index,,}" ]]; then
+            fwNvramSay "Firmware did not consume this task's BootNext selection; the EFI helper start is unverified."
+            rc=1
+        fi
     fi
     fwNvramReportStatus || return 1
     mapfile -t esps < <(fwFindEsps)

@@ -340,7 +340,7 @@ wrote, and nothing else.
  			g_debug("found %s at Boot%04X", desc, entry);
  			return TRUE;
  		}
-@@ -443,3 +449,355 @@
+@@ -443,3 +449,357 @@
  	/* save as BootNext */
  	return fu_uefi_bootmgr_setup_bootnext_with_loadopt(efivars, loadopt, flags, error);
  }
@@ -541,8 +541,10 @@ wrote, and nothing else.
 +	}
 +
 +	if (fu_device_has_private_flag(FU_DEVICE(device), FU_UEFI_DEVICE_FLAG_MODIFY_BOOTORDER)) {
-+		fu_uefi_bootmgr_fos_refuse(error, "this device needs a change of BootOrder");
-+		return NULL;
++		if (g_strcmp0(g_getenv("FWUPD_FOS_BOOTNEXT_TESTED"), "1") != 0) {
++			fu_uefi_bootmgr_fos_refuse(error, "BootNext has not been tested for this device; changing BootOrder remains prohibited");
++			return NULL;
++		}
 +	}
 +	if (fu_efivars_exists(efivars, FU_EFIVARS_GUID_EFI_GLOBAL, "BootNext")) {
 +		fu_uefi_bootmgr_fos_refuse(error, "BootNext is already set");

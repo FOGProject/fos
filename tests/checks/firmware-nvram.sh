@@ -27,6 +27,20 @@ web=https://fog.example/fog/
 mac=02:00:00:00:24:01
 fogtoken=$(printf 'a%.0s' {1..64})
 fwNvramDirect=1
+dmiVendor=LENOVO
+dmiProduct=20QN0006GE
+dmiModel='ThinkPad P53'
+dmiBios='N2NET65W (2.00 )'
+expectedTested=1
+fwNvramDmiValue() {
+    case $1 in
+        sys_vendor) printf '%s\n' "$dmiVendor" ;;
+        product_name) printf '%s\n' "$dmiProduct" ;;
+        product_version) printf '%s\n' "$dmiModel" ;;
+        bios_version) printf '%s\n' "$dmiBios" ;;
+        *) return 1 ;;
+    esac
+}
 fwNvramScope 42
 stagedHash=$fwNvramScopeHash
 
@@ -75,6 +89,12 @@ efiPath() {
 timeout() {
     [[ $* == *'fwupdtool install'* && $* != *--force* ]] || return 1
     [[ $FWUPD_FOS_ONESHOT == "$fwNvramTransaction" && $FWUPD_FOS_DIRECT_DB == 1 ]] || return 1
+    if [[ $expectedTested == 1 ]]; then
+        [[ ${FWUPD_FOS_BOOTNEXT_TESTED-} == 1 ]] || return 1
+    else
+        [[ -z ${FWUPD_FOS_BOOTNEXT_TESTED+x} ]] || return 1
+        return 95 # patched fwupd retains its modify-bootorder refusal
+    fi
     echo "$device" >> "$scratch/writes"
     mkdir -p "$dir/fw"
     printf 'capsule' > "$dir/fw/$cap"
@@ -96,6 +116,29 @@ installCapsule() {
 grantCode=404 stageRc=0
 installCapsule
 [[ $fwInstallRc == 1 && ! -e $scratch/writes && ! -e $dir ]]
+
+# The physical BootNext exception requires the exact DMI tuple. A stale or
+# user-supplied environment value must never enable another device.
+grantCode=204
+dmiProduct=11T3005SGE dmiModel='ThinkCentre M70q Gen 3' dmiBios=M43KT32A
+fwNvramBootNextTested
+dmiProduct=20QN0006GE dmiModel='ThinkPad P53' dmiBios='N2NET65W (2.00 )'
+fwNvramBootNextTested
+dmiProduct=11T3005SGE dmiModel='ThinkCentre M70q Gen 3' dmiBios=M43KT34A
+expectedTested=0
+FWUPD_FOS_BOOTNEXT_TESTED=1
+installCapsule
+[[ $fwInstallRc != 0 && ! -e $scratch/writes && ! -e $dir ]]
+dmiBios=M43KT32A dmiModel='ThinkCentre M70q Gen 2'
+FWUPD_FOS_BOOTNEXT_TESTED=true
+installCapsule
+[[ $fwInstallRc != 0 && ! -e $scratch/writes && ! -e $dir ]]
+dmiProduct=12T3005SGE dmiModel='ThinkCentre M70q Gen 3'
+installCapsule
+[[ $fwInstallRc != 0 && ! -e $scratch/writes && ! -e $dir ]]
+unset FWUPD_FOS_BOOTNEXT_TESTED
+dmiProduct=20QN0006GE dmiModel='ThinkPad P53' dmiBios='N2NET65W (2.00 )'
+expectedTested=1
 
 grantCode=204
 installCapsule
@@ -138,6 +181,15 @@ staged() {
 order() { od -An -v -tx1 "$fixtureOrder" | tr -d '[:space:]'; }
 clean() { [[ ! -e $fixtureBoot && ! -e $info && ! -e $dir && -f $foreign && -f $previous ]]; }
 refused() { if "$@" > /dev/null 2>&1; then return 1; fi; }
+
+# A firmware that ignores BootNext must be reported as a failed verification,
+# even though FOS safely removes its own handoff artifacts.
+staged
+printf '\7\0\0\0\11\0' > "$fixtureNext"
+refused fwNvramVerify 42 "$stagedHash"
+clean
+grep -F "Firmware did not consume this task's BootNext selection" "$scratch/reports" > /dev/null
+cmp "$fixtureOrder" "$scratch/original-order"
 
 # Firmware that adds our entry to BootOrder: only our number goes. The order and
 # the attributes of the rest stay. 0x000a is a line feed, so one write matters.
