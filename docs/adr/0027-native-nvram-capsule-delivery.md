@@ -3,7 +3,8 @@
 ## Status
 
 Architecture reviewed for [FOS #318](https://github.com/FOGProject/fos/issues/318).
-The implementation and compatibility checks are pending. The
+The x64 helper build and isolated trust checks are available. Runtime capsule
+staging and task recovery still need end-to-end validation. The
 standalone firmware-maintenance flow is tracked in
 [FOG #3146](https://github.com/FOGProject/fogproject/issues/3146) and
 [Core PR #3182](https://github.com/FOGProject/fogproject/pull/3182).
@@ -95,11 +96,29 @@ the hardware evidence.
 | Lenovo M70q Gen 3 | Use the unit with M43KT32A and the native M43KT34A upgrade offer, with Secure Boot enabled. Reuse its diagnostic results and verify the exact CAB for approval. The unit already on M43KT34A supplies read-only evidence. |
 | Hardware completion | Record signed-helper acceptance, ESRT outcome, before and after BIOS versions and Secure Boot state, continuation of the same PXE task, exactly one install authorization, native audit, and release of the temporary MAC. Preserve the existing PXE entries and their default. |
 
+## Helper build and isolated OVMF evidence
+
+The [release build](../../.github/scripts/build-fwupd-efi.sh) pins fwupd-efi 1.9
+and gnu-efi 4.0.4, verifies both source archives, runs the upstream self-test
+and publishes the unsigned x64 EFI image and its SHA-256. The separate
+[installer Draft #3742](https://github.com/FOGProject/fogproject/pull/3742)
+implements signing with the server key and publication after verification.
+
+The [OVMF probe](../../tests/ovmf-fwupd-helper.sh) uses disposable EFI
+variable stores and an isolated test certificate. The signed helper reached
+its version banner through direct firmware db trust and through the existing
+iPXE shim with MOK trust and the fwupd-style relative loader option. The
+unsigned helper was rejected. In all three cases OVMF consumed `BootNext`
+and the probe entry did not enter persistent `BootOrder`. The probe does
+not stage a capsule or exercise a live FOG task. It does not certify native
+staging, rollback, cleanup or physical delivery.
+
 ## Outstanding review
 
 - [x] Audit the Capsule-on-Disk and native fwupd paths.
 - [x] Agree on the package, supported architectures and signing approach.
-- [ ] Implement server-side signing and delivery in a separate fogproject PR.
+- [x] Build the unsigned x64 helper from pinned sources and test both trust paths in OVMF without staging a capsule.
+- [x] Prepare server-side signing and delivery in a separate fogproject Draft PR.
 - [ ] Implement native staging and the delivery-mode admission checks.
 - [ ] Run automated tests and the OVMF Secure Boot and recovery cases.
 - [ ] Qualify the P53 and M70q on the same recorded Core/FOS pair.
