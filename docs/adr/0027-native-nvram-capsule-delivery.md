@@ -92,7 +92,7 @@ the hardware evidence.
 | FOS regression tests | Capsule-on-Disk selection and existing check-in, CAB handling, reboot and readback behavior pass the current tests. NVRAM tests cover helper absent or untrusted, foreign `BootNext`, Boot Order Lock, ambiguous ESP, rejected grant, partial staging and a replayed verification request. |
 | Firmware boot test | Use OVMF with a persistent variable store to cover direct firmware DB trust and iPXE shim plus MOK trust. Verify the one-shot handoff, the explicit skip for an unsupported or untrusted helper, and recovery after a failed capsule. Preserve unrelated boot entries, boot order and installed system files. |
 | ThinkPad P53 | Reuse the read-only evidence for BIOS 2.00 to 2.01 and NVRAM delivery with Secure Boot enabled. Reconfirm the exact device, release and approval against the qualified image before any write. |
-| ThinkCentre M70q Gen 3 | Use the unit with M43KT32A and the native M43KT34A upgrade offer, with Secure Boot enabled. Reuse its diagnostic results and verify the exact CAB for approval. The unit already on M43KT34A supplies read-only evidence. |
+| Lenovo M70q Gen 3 | Use the unit with M43KT32A and the native M43KT34A upgrade offer, with Secure Boot enabled. Reuse its diagnostic results and verify the exact CAB for approval. The unit already on M43KT34A supplies read-only evidence. |
 | Hardware completion | Record signed-helper acceptance, ESRT outcome, before and after BIOS versions and Secure Boot state, continuation of the same PXE task, exactly one install authorization, native audit, and release of the temporary MAC. Preserve the existing PXE entries and their default. |
 
 ## Outstanding review
