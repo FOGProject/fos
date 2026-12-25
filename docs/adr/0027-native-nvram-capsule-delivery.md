@@ -142,8 +142,17 @@ still names. The ESP is synced before `BootNext` is written. After a later
 error, the patch removes only what this run wrote.
 
 `fwNvramStage` in `fwupd-nvram.sh` calls this path after the write grant, and
-`fwNvramCleanup` removes the artifacts of the task. Hardware qualification of
-the full flow is still open.
+`fwNvramCleanup` removes the artifacts of the task. If the firmware added the
+boot entry to `BootOrder`, the cleanup takes only that number out, in one write,
+before it deletes the entry. It never leaves an empty `BootOrder`. Before the
+cleanup, `fwNvramVerify` writes the status and the time in the update variable
+to the task log.
+
+The folder name depends on the server address and the MAC address. The server
+does not send the values that staged the update. If one of them changed, the
+verification finds a boot entry that it cannot prove to be its own. It keeps
+that entry, fails and says why. Hardware qualification of the full flow is
+still open.
 
 For the host-side OVMF probe, install QEMU, OVMF, python3-virt-firmware,
 sbsigntools, gdisk, dosfstools and mtools. Set `FOG_OVMF_LOG_DIR` to an

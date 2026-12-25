@@ -51,6 +51,16 @@ firmwareMaintenanceProof() { printf '&fogtoken=%s' "$fogtoken"; }
 dots() { :; }
 debugPause() { :; }
 chattr() { :; }
+reportToServer() { echo "$1 $2" >> "$scratch/reports"; }
+sbEnsureEfiVars() { :; }
+# A regular file keeps its old tail with conv=notrunc. An efivarfs file does not.
+dd() {
+    [[ -z ${ddFails-} ]] || return 1
+    command dd "${@/conv=notrunc/status=none}"
+}
+fwFindEsps() { echo /dev/fixture; }
+mount() { mv "$FWUPD_UEFI_ESP_PATH/EFI" "${@: -1}/"; }
+umount() { mv "$1/EFI" "$FWUPD_UEFI_ESP_PATH/"; }
 fog.curl() {
     local request
     request=$(cat)
@@ -117,4 +127,105 @@ installCapsule
 [[ $fwInstallRc == 7 && ! -e $fixtureBoot && ! -e $info && ! -e $dir && ! -e $fixtureNext ]]
 [[ $(wc -l < "$scratch/writes") == 2 && -f $foreign && -f $previous ]]
 cmp "$fixtureOrder" "$scratch/original-order"
+
+# The state after the reboot: staged, and BootNext is used.
+staged() {
+    grantCode=204 stageRc=0
+    installCapsule
+    rm -f -- "$fixtureNext" "$scratch/reports"
+}
+order() { od -An -v -tx1 "$fixtureOrder" | tr -d '[:space:]'; }
+clean() { [[ ! -e $fixtureBoot && ! -e $info && ! -e $dir && -f $foreign && -f $previous ]]; }
+refused() { if "$@" > /dev/null 2>&1; then return 1; fi; }
+
+# Firmware that adds our entry to BootOrder: only our number goes. The order and
+# the attributes of the rest stay. 0x000a is a line feed, so one write matters.
+staged
+printf '\3\0\0\0\12\0\11\0\1\0\11\0' > "$fixtureOrder"
+printf '\7\0\0\0\11\0' > "$fixtureNext"
+fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+clean
+[[ $(order) == 030000000a000100 && ! -e $fixtureNext ]]
+# The firmware refuses the write: the entry stays, so the next boot can retry.
+staged
+printf '\7\0\0\0\11\0\1\0' > "$fixtureOrder"
+ddFails=1
+refused fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+[[ -f $fixtureBoot && $(order) == 0700000009000100 ]]
+ddFails=""
+fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+clean
+# Our entry is the only one: nothing is deleted.
+staged
+printf '\7\0\0\0\11\0' > "$fixtureOrder"
+printf '\7\0\0\0\11\0' > "$fixtureNext"
+refused fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+[[ -f $fixtureBoot && -f $fixtureNext && -f $info && $(order) == 070000000900 ]]
+# No BootOrder variable: nothing names the entry.
+rm -- "$fixtureOrder"
+fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+clean
+cp "$scratch/original-order" "$fixtureOrder"
+
+# A power cut during a write leaves the temporary name of g_file_set_contents.
+staged
+touch "$dir/fwupdx64.efi.AB12CD" "$dir/shimx64.efi.ZZZZZ9" "$dir/fw/$cap.0AB1C2"
+fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+clean
+for name in other.efi fwupdx64.efi.ab12cd fwupdx64.efi.AB12C fwupdx64.efi.AB12CDE grub.efi.AB12CD "fw/$cap.txt" .hidden; do
+    staged
+    touch "$dir/$name"
+    refused fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+    [[ -f $dir/$name ]]
+    rm -- "$dir/$name"
+    fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+    clean
+done
+# A symlink refuses, and its target stays.
+staged
+ln -s "$foreign" "$dir/fwupdx64.efi.AB12CD"
+refused fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+rm -- "$dir/fwupdx64.efi.AB12CD"
+fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+staged
+mv "$dir/fw" "$scratch/elsewhere"
+ln -s "$scratch/elsewhere" "$dir/fw"
+refused fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+[[ -f $scratch/elsewhere/$cap && -f $foreign ]]
+rm -- "$dir/fw"
+fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
+clean
+
+# The server has another address at verification: the entry of the old address
+# stays, and the verification fails and says why.
+staged
+web=https://192.0.2.7/fog/
+refused fwNvramVerify 42
+[[ -f $fixtureBoot && -f $info && -f $dir/fwupdx64.efi ]]
+grep 'warning Boot0009 starts a FOG firmware update .* another server address' "$scratch/reports" > /dev/null
+web=https://fog.example/fog/
+fwNvramVerify 42 > /dev/null
+clean
+
+# The status and the time in the update variable are reported before it goes.
+# $1 is the status byte, $2 the time of the attempt.
+verifyStatus() {
+    staged
+    {
+        printf '\7\0\0\0\7\0\0\0'
+        head -c 28 /dev/zero
+        printf "$2"
+        head -c 9 /dev/zero
+        printf "$1"
+        efiPath "fw\\$cap"
+    } > "$info"
+    fwNvramVerify 42 > /dev/null
+    clean
+}
+verifyStatus '\2\0\0\0' '\352\7\14\31\13\66\5'
+grep -Fx 'warning Firmware update status 2 (2026-12-25 11:54:05 on the firmware clock): the EFI helper gave the capsule to the firmware. The installed version shows the result.' "$scratch/reports" > /dev/null
+verifyStatus '\1\0\0\0' '\0\0\0\0\0\0\0'
+grep -Fx 'warning Firmware update status 1 (no time recorded): the EFI helper did not give the capsule to the firmware.' "$scratch/reports" > /dev/null
+verifyStatus '\11\0\0\0' '\0\0\0\0\0\0\0'
+grep 'status not known (09000000, no time recorded)' "$scratch/reports" > /dev/null
 printf 'PASS: NVRAM grant, handoff, replay, and scoped recovery\n'
