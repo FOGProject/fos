@@ -91,6 +91,7 @@ case $url in
     *Pre_Stage1.php) body="##@GO" ;;
     *service/firmware.php)
         case ${FAKE_FWPOST:-ok} in
+            observed) body="##@OBSERVED" ;;
             bad) body="NOPE" ;;
             404) body="Not Found" code=404 ;;
         esac ;;
@@ -328,6 +329,50 @@ dec=$(printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null)
 [[ $dec == "$(jq -c . < "$FIX/devices.json")" ]] || why="${why:+$why; }the posted JSON differs from the clean device list"
 why="${why:+$why; }$(needs_complete)"
 note "a notice line before the JSON on stdout: scan Done, same JSON posted" "${why%; }"
+
+# Final deployment observation uses the same scan and report credential.
+# An advisory acknowledgment from an older server cannot acknowledge it.
+jq '.Devices[0].Releases = [{Version:"offered"}]' "$FIX/devices.json" > "$FIX/with-releases.json"
+run_final() {
+    OUT="$(
+        export PATH="$FWBIN:$STUBBIN:$PATH"
+        export SANDBOX FIX FAKE_FW_OUT FAKE_FW_RC FAKE_FW_ERR FAKE_TIMEOUT FAKE_FWPOST
+        export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug=""
+        . "$SANDBOX/funcs.sh"
+        if firmwareVerificationPost; then
+            echo 'verification=observed'
+        else
+            echo 'verification=failed'
+        fi
+    )" 2>&1
+}
+reset
+FAKE_FW_OUT=with-releases.json FAKE_FWPOST=observed
+printf "export fogreporttoken='%s'\n" "$REPORT_TOKEN" > "$SANDBOX/tmp/fogreport.vars"
+run_final
+why=""
+body=$(cat "$post" 2>/dev/null)
+[[ $OUT == *"verification=observed"* && $(fwposts) -eq 1 ]] || why="no successful final post"
+[[ $body == *"&fogreporttoken=$REPORT_TOKEN&firmware_verification=final" ]] || why="${why:+$why; }missing credential or final marker"
+enc=${body#*firmware=}
+enc=${enc%%&*}
+dec=$(printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null)
+[[ $dec == "$(jq -c . < "$FIX/devices.json")" ]] || why="${why:+$why; }the final post did not preserve the devices without offers"
+note "final report carries the current token and device list without offers" "$why"
+
+reset
+FAKE_FW_OUT=devices.json FAKE_FWPOST=ok
+run_final
+why=""
+[[ $OUT == *"verification=failed"* && $(fwposts) -eq 1 ]] || why="the advisory ACK should not confirm the final report"
+note "an older Core's advisory reply does not confirm the final report" "$why"
+
+reset
+FAKE_FW_OUT=empty.json FAKE_FWPOST=observed
+run_final
+why=""
+[[ $OUT == *"verification=failed"* && $(fwposts) -eq 0 ]] || why="the empty scan must not post final evidence"
+note "an empty scan supplies no final observation" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

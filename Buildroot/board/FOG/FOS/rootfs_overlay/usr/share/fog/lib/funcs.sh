@@ -3726,7 +3726,29 @@ firmwareScanPost() {
 # twice with the same token. Prints Done, or Skipped and one reason line; a post
 # that fails never ends the task. A 403 (no valid token) takes the same line.
 firmwareSend() {
+    if _firmwarePost "$1"; then
+        echo "Done"
+    else
+        echo "Skipped"
+        echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
+    fi
+    debugPause
+}
+# Report a fresh read-only scan after Core prepared the deployment and FOS
+# finished any firmware update or reboot. The caller still needs admission.
+firmwareVerificationPost() {
+    local fw
+    firmwareScan || return 1
+    fw=$(printf '%s' "$fwScan" | jq -ce 'del(.Devices[].Releases) | select(.Devices | length > 0)') || return 1
+    _firmwarePost "$fw" final
+}
+# Post either the advisory inventory or a final deployment observation.
+_firmwarePost() {
     local fwpost=/tmp/fog.firmware.post
+    local expected='##'
+    if [[ ${2:-} == final ]]; then
+        expected='##@OBSERVED'
+    fi
     # The body goes through a file, never an argument. Linux caps one
     # argument at 128 KB, and a host with many devices (a dock, Thunderbolt)
     # can pass that. urlEncode hands its value to jq as an argument, and
@@ -3736,17 +3758,14 @@ firmwareSend() {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
         reportTokenField
+        if [[ ${2:-} == final ]]; then
+            printf '&firmware_verification=final'
+        fi
     } > "$fwpost"
     # One attempt, no retry: callServer returns non-zero on a 404 (a server
     # without service/firmware.php) and on a network error, and neither stops
     # the task.
-    if callServer "${web}service/firmware.php" "@$fwpost" && [[ $serverBody == "##" ]]; then
-        echo "Done"
-    else
-        echo "Skipped"
-        echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
-    fi
-    debugPause
+    callServer "${web}service/firmware.php" "@$fwpost" && [[ $serverBody == "$expected" ]]
 }
 # Sends the releases that fwupd offers, from the scan in $fwScan, before any
 # install (fogproject#2457 phase 3). Each device keeps its fields and carries a
