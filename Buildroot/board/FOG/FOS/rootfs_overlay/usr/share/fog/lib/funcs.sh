@@ -4353,6 +4353,33 @@ resolveShutdown() {
     fi
     return 0
 }
+
+rebootConfirmationPrompt() {
+    local answer
+    [[ -t 0 && -t 1 ]] || return 1
+    # Discard input queued before the prompt appeared, such as a second
+    # Enter from a previous screen.
+    while IFS= read -rs -t 0.1 answer; do :; done
+    printf '\033[H\033[2J%s\n\nPress Enter to reboot: ' "$1"
+    IFS= read -rs answer && [[ -z $answer ]]
+}
+
+# Enter requests only a reboot. There is no task check-in or completion
+# here: the server may have canceled or replaced the task during the wait.
+# The next boot gets its own task from the server. Nothing returns to the
+# caller to resume imaging, write firmware or reach an automatic reboot.
+confirmIntermediateReboot() {
+    while :; do
+        if rebootConfirmationPrompt "$1"; then
+            sync
+            if reboot -f; then
+                while :; do sleep 60; done
+            fi
+            echo " * Reboot failed. Confirm to try again."
+        fi
+        sleep 1
+    done
+}
 # Runs the deploy in this session after a registration that asked for one.
 #
 # Registration used to end with a reboot, and the next PXE boot started the

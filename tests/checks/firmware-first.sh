@@ -68,6 +68,23 @@ cat >> "$SANDBOX/funcs.sh" <<'EOF'
 clearScreen() { :; }
 displayBanner() { :; }
 dots() { printf '%s... ' "$*"; }
+if [[ ${confirmreboot:-} == 1 ]]; then
+    rebootConfirmationPrompt() {
+        printf '%s\n' "$1"
+        echo "confirm" >> "$SANDBOX/order.log"
+        # The task is canceled while the console is waiting. The next
+        # Enter and the retry after a reboot failure may only reboot.
+        if [[ ! -e $SANDBOX/curl.before-confirm ]]; then
+            cp "$SANDBOX/curl.log" "$SANDBOX/curl.before-confirm"
+            cp "$SANDBOX/fwupdtool.calls" "$SANDBOX/fwupd.before-confirm"
+        fi
+        export FAKE_GO="No active task" FAKE_STAGE="No active task"
+        return 0
+    }
+    sleep() {
+        [[ $1 != 60 ]] || exit 0
+    }
+fi
 # The first imaging step of fog.download. The deploy is "reached" here: the log
 # keeps how many ESP mounts are still open, and nothing is written to a disk.
 stageContentImage() {
@@ -183,6 +200,9 @@ printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/sync"
 cat > "$STUBBIN/reboot" <<'EOF'
 #!/bin/bash
 echo "reboot" >> "$SANDBOX/order.log"
+if [[ ${confirmreboot:-} == 1 ]]; then
+    [[ $(grep -c '^reboot$' "$SANDBOX/order.log") -eq 2 ]] || exit 1
+fi
 exit 0
 EOF
 chmod +x "$STUBBIN"/*
@@ -232,7 +252,8 @@ jq --arg s "$COD_SUMMARY" '.Devices |= map(if .Plugin == "uefi_capsule" then .Su
 order() { tr '\n' ' ' < "$SANDBOX/order.log" 2> /dev/null; }
 clear_logs() {
     rm -f "$SANDBOX"/report.log "$SANDBOX"/order.log "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/usleep.calls \
-          "$SANDBOX"/lsblk.calls "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/fwpost.*
+          "$SANDBOX"/lsblk.calls "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/fwpost.* \
+          "$SANDBOX"/curl.before-confirm "$SANDBOX"/fwupd.before-confirm
     : > "$SANDBOX/order.log"
 }
 # reset DEVICES: a new host. DEVICES is nocap, cod or orig.
@@ -247,7 +268,7 @@ reset() {
         *) cp "$FIXTURE_ORIG" "$FIX/getdevices.json" ;;
     esac
     FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST="" FAKE_UMOUNT_FAIL=""
-    FAKE_META_WHY="" FAKE_GO="" FWAFTER="" FAKE_STAGE=""
+    FAKE_META_WHY="" FAKE_GO="" FWAFTER="" FAKE_STAGE="" CONFIRM_REBOOT=""
 }
 # The host restarts after a capsule run: /tmp is gone, the logs start again,
 # and the firmware applies each staged capsule. The ESP stays.
@@ -266,7 +287,8 @@ run() {
         export PATH="$FWBIN:$STUBBIN:$PATH"
         export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL FAKE_META_WHY FAKE_GO FAKE_STAGE
         export ORDER_LOG="$SANDBOX/order.log"
-        unset FWUPD_UEFI_ESP_PATH fwfirst fwafter
+        unset FWUPD_UEFI_ESP_PATH fwfirst fwafter confirmreboot
+        [[ -n $CONFIRM_REBOOT ]] && export confirmreboot="$CONFIRM_REBOOT"
         [[ -n $FWAFTER ]] && export fwafter="$FWAFTER"
         [[ -n $FWFIRST ]] && export fwfirst="$FWFIRST"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" img=testimg
@@ -609,6 +631,28 @@ why=$(in_order stage scan umount checkin report)
 report_has "type=error" "The multicast session started" || why=$(join_why "$why" "the report is '$(cat "$SANDBOX/report.log" 2> /dev/null)'")
 grep -q '##@FAIL' "$SANDBOX/report.log" && why=$(join_why "$why" "the report has the marker")
 note "##@FAIL: the task fails with the reason, before the deploy" "$why"
+
+# Cancellation during confirmation, reached through each real reboot caller.
+# No server call, install, completion or imaging may follow the first Enter.
+for workflow in standalone after-deploy first-unicast first-multicast; do
+    reset cod
+    host_windows
+    CONFIRM_REBOOT=1
+    script=fog.fwupdate
+    case $workflow in
+        after-deploy) FWAFTER=1 ;;
+        first-unicast) script=fog.download; FWFIRST=1 ;;
+        first-multicast) script=fog.download; FWFIRST=mc ;;
+    esac
+    run "$script"
+    why=$(in_order install umount confirm reboot confirm reboot)
+    [[ $(order) == *" confirm reboot confirm reboot " ]] || why=$(join_why "$why" "activity after confirmation: $(order)")
+    cmp -s "$SANDBOX/curl.before-confirm" "$SANDBOX/curl.log" || why=$(join_why "$why" "a server call followed confirmation")
+    cmp -s "$SANDBOX/fwupd.before-confirm" "$SANDBOX/fwupdtool.calls" || why=$(join_why "$why" "fwupd ran after confirmation")
+    [[ $(count complete) -eq 0 && $(count deploy) -eq 0 && $RC == 0 ]] || why=$(join_why "$why" "the task completed or continued")
+    [[ $OUT != *"Press [Enter] key to continue"* ]] || why=$(join_why "$why" "the old timed prompt also ran")
+    note "$workflow: confirming after cancellation only reboots, including retry" "$why"
+done
 
 echo
 echo "$PASS passed, $FAIL failed"

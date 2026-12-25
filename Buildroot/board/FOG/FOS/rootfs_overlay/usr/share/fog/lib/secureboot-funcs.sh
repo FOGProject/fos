@@ -872,6 +872,8 @@ sbEnroll() {
     [[ -z $fail ]] && handleError "No failure handler passed (${FUNCNAME[0]})\n   Args Passed: $*"
     sbOutcome=""
     sbFingerprint=""
+    sbMokRebootMessage=""
+    export -n sbMokRebootMessage
     # 1 once this run wrote firmware state that only takes effect after a reboot
     # (a db enrollment or a staged MOK request). continueIntoTask() in funcs.sh
     # then lets registration reboot instead of deploying in this boot.
@@ -1129,11 +1131,29 @@ sbEnroll() {
     # prompt discards the request rather than deferring it. Worth saying now
     # that registration can stage one ahead of an imaging reboot nobody is
     # watching.
-    echo
+    if [[ ${confirmreboot:-} == 1 ]] && sbEnrollmentWillReboot; then
+        sbMokRebootMessage=$(sbMokInstructions "$password")
+    else
+        echo
+        sbMokInstructions "$password"
+        # With sbmokpw set, the technician already knows the password.
+        if [[ -z $sbmokpw ]]; then
+            echo " * Write the password down. Press Enter to reboot (rebooting in 5 minutes)."
+            read -r -t 300 _ || :
+        fi
+    fi
+    # MokManager still has to confirm the request.
+    sbOutcome="mok"
+    return 0
+}
+
+# Keep the password on the console, including when the confirmation
+# redraws. The message is neither exported nor sent to the server.
+sbMokInstructions() {
     echo "=============================================================================="
     echo " A Secure Boot enrollment request is now pending on this machine."
     echo
-    echo "   ONE-TIME PASSWORD:   $password"
+    echo "   ONE-TIME PASSWORD:   $1"
     echo
     echo " On the next boot, a blue MOK Manager screen appears instead of the normal"
     echo " boot. Press a key within 10 seconds, or the request is discarded and has"
@@ -1150,19 +1170,6 @@ sbEnroll() {
     echo " and nothing has been enrolled."
     echo "=============================================================================="
     echo
-    # Held, not flashed. S99fog runs `reboot -f` the moment the script returns,
-    # so a random password was on screen for about two seconds -- measured in a
-    # VM through Quick Registration -- and nobody could answer MokManager with
-    # it. With $sbmokpw set, the technician already knows it, so nothing waits.
-    if [[ -z $sbmokpw ]]; then
-        echo " * Write the password down. Press Enter to reboot (rebooting in 5 minutes)."
-        read -r -t 300 _ || :
-    fi
-    # "mok", NOT "db": nothing is enrolled yet and will not be until a human
-    # works through MokManager. The server records this as pending for exactly
-    # that reason -- see ADR 0029 decision 6.
-    sbOutcome="mok"
-    return 0
 }
 # Only clients ready to use Route C open a server-side completion window.
 sbRegistrationRequest() {
@@ -1266,28 +1273,41 @@ sbEnrollAtRegistration() {
 # The client has finished enrollment and reporting before asking to reboot.
 # Never fall through to task continuation or S99fog's automatic reboot here.
 sbConfirmRegistrationReboot() {
-    [[ ${sbregconfirmreboot:-} == 1 && ${sbOutcome:-} == db ]] || return 0
-
-    while :; do
-        if sbRegistrationRebootPrompt; then
-            if reboot -f; then
-                while :; do sleep 60; done
-            fi
-            echo " * Reboot failed. Confirm to try again."
-        fi
-        sleep 1
-    done
+    if [[ ${sbregconfirmreboot:-} == 1 && ${sbOutcome:-} == db ]]; then
+        sbConfirmEnrollmentReboot
+    fi
+    sbMaybeConfirmEnrollmentReboot
 }
 
-sbRegistrationRebootPrompt() {
-    local message answer
-    [[ -t 0 && -t 1 ]] || return 1
-    message="Secure Boot enrollment completed. A reboot is required.
+# Match the normal reboot branch of S99fog. Standalone enrollment still
+# honors shutdown, and an enrollment run from a debug shell has no automatic
+# end action. The existing registration-only flag keeps its original path.
+sbEnrollmentWillReboot() {
+    local shutdown="${shutdown:-0}"
+    resolveShutdown
+    [[ $shutdown != 1 && ! ${isdebug:-} =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+sbMaybeConfirmEnrollmentReboot() {
+    [[ ${confirmreboot:-} == 1 && ${sbEnrollWrote:-0} == 1 ]] || return 0
+    sbEnrollmentWillReboot || return 0
+    sbConfirmEnrollmentReboot
+}
+
+sbConfirmEnrollmentReboot() {
+    case "${sbOutcome:-}" in
+        db)
+            confirmIntermediateReboot "Secure Boot enrollment completed. A reboot is required.
 
 If needed, enable Secure Boot in UEFI Setup. Boot from PXE again to continue."
-    # Discard lines typed before the prompt opened, for example an extra Enter
-    # during inventory. They must not confirm a prompt that nobody has seen.
-    while IFS= read -rs -t 0.1 answer; do :; done
-    printf '\033[H\033[2J%s\n\nPress Enter to reboot: ' "$message"
-    IFS= read -rs answer && [[ -z $answer ]]
+            ;;
+        mok)
+            confirmIntermediateReboot "$sbMokRebootMessage"
+            ;;
+        trusted)
+            confirmIntermediateReboot "Secure Boot already trusts FOG. A reboot is required for the updated firmware trust database.
+
+Boot from PXE again to continue."
+            ;;
+    esac
 }
