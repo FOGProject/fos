@@ -1,7 +1,7 @@
 #!/bin/bash
 echo " * Task Complete"
 # A leftover from an earlier run must not decide this one (fogproject#2286).
-rm -f /tmp/shutdown.fog
+rm -f /tmp/shutdown.fog /tmp/next.fog
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
 case $type in
@@ -34,6 +34,9 @@ while [[ $res != "##" ]]; do
         # at the end (fogproject#2286). No header (an old server) writes
         # nothing, so the kernel command line's shutdown= stands.
         [[ $serverShutdown == [01] ]] && echo "$serverShutdown" > /tmp/shutdown.fog
+        # A firmware update is queued behind this deploy; S99fog runs it before
+        # the final reboot or shutdown (fogproject#3147).
+        [[ $type == down && $serverNext == firmware ]] && echo "$serverNext" > /tmp/next.fog
         break
     fi
     echo "Failed"

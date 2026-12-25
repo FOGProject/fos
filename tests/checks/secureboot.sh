@@ -141,7 +141,13 @@ if [[ $url == *.auth ]]; then
         printf '\xea\x07\x08\x03\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
         printf '\x18\x00\x00\x00\x00\x02\xf1\x0e'
         printf '%-16.16s' "AUTHBODY-$name"
-        printf 'ESL-%s-SIGNATURELIST' "$name"
+        # db and KEK carry one real EFI_SIGNATURE_LIST: a 64-byte X509 list
+        # with one 36-byte entry (a 16-byte owner, then 20 bytes of data).
+        if [[ $name != PK ]]; then
+            printf '\xa1\x59\xc0\xa5\xe4\x94\xa7\x4a\x87\xb5\xab\x15\x5c\x2b\xf0\x72'
+            printf '\x40\x00\x00\x00\x00\x00\x00\x00\x24\x00\x00\x00MICROSOFT-OWNER.'
+        fi
+        printf '%-20.20s' "ESL-$name-SIGNATURELIST"
     } > "$dest"
     exit 0
 fi
@@ -204,7 +210,30 @@ for a in "$@"; do
     [[ $a == of=* ]] && a="of=$handed"
     args+=("$a")
 done
+# SetVariable replaces the whole variable, so a shorter second write must not
+# keep the tail of the first one (the call uses conv=notrunc).
+rm -f "$handed"
 /usr/bin/dd "${args[@]}" || exit 1
+# $FAKE_LIMIT is "<var> <bytes> <how>": what firmware does with a write to that
+# variable over that size. refuse fails it. ignore reports success and stores
+# nothing. mangle stores junk, then ignores every later write to it.
+read -r lvar lmax lhow <<< "$FAKE_LIMIT"
+if [[ $name == "$lvar" ]]; then
+    [[ -e $SANDBOX/mangled ]] && exit 0
+    if [[ $(stat -c %s "$handed") -gt $lmax ]]; then
+        case $lhow in
+            refuse) exit 1 ;;
+            mangle) printf '\x27\x00\x00\x00junk' > "$out"; : > "$SANDBOX/mangled" ;;
+        esac
+        exit 0
+    fi
+fi
+# $FAKE_SPACE is "<var> <bytes>": a write to that variable fails while db holds
+# more than that many bytes, as when the variable store is full.
+read -r svar smax <<< "$FAKE_SPACE"
+if [[ $name == "$svar" && $(stat -c %s "${out%/*}"/db-*) -gt $smax ]]; then
+    exit 1
+fi
 # $FAKE_PK_DECLINED: dd succeeds, firmware keeps nothing.
 [[ $name == PK && -n $FAKE_PK_DECLINED ]] && exit 0
 len=$(od -An -tu4 -j20 -N4 "$handed" | tr -d '[:space:]')
@@ -227,6 +256,25 @@ fi
 # write still reports an error.
 [[ -n $FAKE_DD_ERR_AFTER_STORE && $name == "$FAKE_DD_ERR_AFTER_STORE" ]] && exit 1
 exit 0
+EOF
+
+# od double: the real od, except on an efivarfs file over 4096 bytes. There od
+# seeks to honor -j, efivarfs refuses, and od exits 1 with nothing skipped.
+# Measured on the FOS kernel and init under OVMF (fos#141).
+cat > "$STUBBIN/od" <<'EOF'
+#!/bin/bash
+file="${!#}"
+if [[ $file == */efivars/* && $(stat -c %s "$file" 2>/dev/null) -gt 4096 ]]; then
+    args=(); skip=""
+    for a in "$@"; do
+        [[ $a == -j* ]] && { skip=1; continue; }
+        args+=("$a")
+    done
+    /usr/bin/od "${args[@]}" || exit 1
+    [[ -z $skip ]]
+    exit
+fi
+exec /usr/bin/od "$@"
 EOF
 
 # mount double: records the efivarfs mount into the fake /proc/mounts.
@@ -334,12 +382,14 @@ new_case() {
     FAKE_AUTH_FAIL=""; FAKE_DD_FAIL=""; FAKE_PK_KEEPS_SETUP=""
     FAKE_AUTH_GARBAGE=""; FAKE_APPEND_IGNORED=""
     FAKE_PK_DECLINED=""; FAKE_PK_FOREIGN=""; FAKE_DD_ERR_AFTER_STORE=""
+    FAKE_LIMIT=""; FAKE_SPACE=""
+    export FAKE_LIMIT FAKE_SPACE
     export FAKE_APPEND_IGNORED FAKE_PK_DECLINED FAKE_PK_FOREIGN FAKE_DD_ERR_AFTER_STORE
     export FAKE_GENHASH_FAIL FAKE_GENHASH_GARBAGE FAKE_IMPORT_FAIL \
            FAKE_IMPORT_NOOP FAKE_KEY_ENROLLED FAKE_KEY_IN_DB FAKE_CURL_BODY \
            FAKE_MOUNT_FAIL FAKE_UNMOUNTED FAKE_AUTH_FAIL FAKE_DD_FAIL \
            FAKE_PK_KEEPS_SETUP FAKE_AUTH_GARBAGE
-    rm -f "$SANDBOX/calls" "$SANDBOX/staged" "$SANDBOX/.mokpwhash" >/dev/null 2>&1
+    rm -f "$SANDBOX/calls" "$SANDBOX/staged" "$SANDBOX/mangled" "$SANDBOX/.mokpwhash" >/dev/null 2>&1
     rm -f "$SANDBOX"/*.auth "$SANDBOX"/.sbauth.* "$SANDBOX"/handed-* >/dev/null 2>&1
     : > "$SANDBOX/calls"
 }
@@ -796,6 +846,175 @@ check "40b. a real PK.auth: the payload is exactly the signed EFI_SIGNATURE_LIST
 { printf '\x27\x00\x00\x00'; cat "$FIXDIR/PK.esl"; } > "$EFIVARS/PK-$GLOBAL_GUID"
 check "40c. a real PK.auth matches the PK the firmware stored from it" \
     "$(lib "sbPkReadback '$FIXDIR/PK.auth'; echo rc=\$?")" "rc=0"
+
+# --- the maker's own db and KEK entries survive Setup Mode (fos#141) ---
+
+# Everything here is hex.
+hex() { od -An -tx1 -v | tr -d '[:space:]'; }
+X509="a159c0a5e494a74a87b5ab155c2bf072"
+SHA256="2616c4c14c509240aca941f936934328"
+OEM="00112233445566778899aabbccddeeff"
+FOGOWNER="44e462f0c951e8418ea3d4407ae38e04"
+le32() { printf '%02x%02x%02x%02x' $(($1 & 255)) $((($1 >> 8) & 255)) $((($1 >> 16) & 255)) $((($1 >> 24) & 255)); }
+# One signature list. $1 type; the rest are entries (owner + data), equal size.
+siglist() {
+    local type="$1"; shift
+    local all="" x
+    for x in "$@"; do all+="$x"; done
+    printf '%s%s00000000%s%s' "$type" "$(le32 $((28 + ${#all} / 2)))" "$(le32 $((${#1} / 2)))" "$all"
+}
+varfile() { [[ $1 == db ]] && echo "$EFIVARS/db-$SECURITY_GUID" || echo "$EFIVARS/$1-$GLOBAL_GUID"; }
+set_var() { printf "$(sed 's/../\\x&/g' <<< "27000000$2")" > "$(varfile "$1")"; }
+get_var() { tail -c +5 "$(varfile "$1")" | hex; }
+# What the curl double serves for db and KEK.
+DBDATA="$(printf 'ESL-db-SIGNATURELIST' | hex)"
+FOGDB="$(siglist $X509 "$(printf 'MICROSOFT-OWNER.' | hex)$DBDATA")"
+FOGKEK="$(siglist $X509 "$(printf 'MICROSOFT-OWNER.ESL-KEK-SIGNATURELIS' | hex)")"
+CERTA="$OEM$(printf 'aa%.0s' {1..300})"
+CERTB="$OEM$(printf 'bb%.0s' {1..200})"
+HASH1="$OEM$(printf '11%.0s' {1..32})"
+HASH2="$OEM$(printf '22%.0s' {1..32})"
+OLDFOG="$FOGOWNER$(printf 'cc%.0s' {1..300})"
+LA="$(siglist $X509 $CERTA)"
+LB="$(siglist $X509 $CERTB)"
+enroll() { lib 'sbEnrollDb; echo "rc=$? db=$sbDbKeptCount/$sbDbLost KEK=$sbKekKeptCount/$sbKekLost"'; }
+REFUSED="the firmware did not accept them"
+UNREAD="FOS could not read the existing entries"
+
+# 65. A certificate, a second list and a two-entry hash list survive in db, and a
+# certificate in KEK, each after FOG's own payload.
+new_case; make_firmware 1 0
+KEEP="$LA$LB$(siglist $SHA256 $HASH1 $HASH2)"
+set_var db "$KEEP"; set_var KEK "$LB"
+check "65. maker entries are kept" "$(enroll)" "rc=0 db=4/ KEK=1/"
+check "65b. ... db: after FOG's payload, byte for byte" "$(get_var db)" "$FOGDB$KEEP"
+check "65c. ... KEK too" "$(get_var KEK)" "$FOGKEK$LB"
+check "65d. ... in one replacing write each" \
+    "$(grep -cE '^dd .*of=[^ ]*/(db|KEK)-' "$SANDBOX/calls") $(head -c 4 "$SANDBOX/handed-db" | hex)" "2 27000000"
+new_case; make_firmware 1 0; set_var db "$LA"; set_var KEK "$LB"
+check "65e. ... and the task says so" "$(lib 'sbEnroll handleError' | grep -E 'Kept|WARN')" \
+    " * Kept 1 db entries this computer already had.
+ * Kept 1 KEK entries this computer already had."
+
+# 65f. A real db and KEK are larger than 4096 bytes, where od cannot skip the
+# attribute mask on efivarfs.
+new_case; make_firmware 1 0
+BIG="$(siglist $X509 "$OEM$(printf 'dd%.0s' {1..5000})")"
+set_var db "$BIG"; set_var KEK "$BIG"
+check "65f. a variable over 4096 bytes is kept" "$(enroll)" "rc=0 db=1/ KEK=1/"
+check "65g. ... byte for byte" "$(get_var db)|$(get_var KEK)" "$FOGDB$BIG|$FOGKEK$BIG"
+
+# 66. An entry FOG's payload already carries is not written twice, and neither
+# is one the machine holds twice.
+new_case; make_firmware 1 0
+set_var db "$(siglist $X509 "$OEM$DBDATA")$LA$LA"
+check "66. duplicates are dropped" "$(enroll)" "rc=0 db=1/ KEK=0/"
+check "66b. ... from db too" "$(get_var db)" "$FOGDB$LA"
+
+# 66c. Only a whole entry is a duplicate. This hash is part of a certificate that
+# is kept, so a search in the raw bytes would drop it.
+new_case; make_firmware 1 0
+INNER="$OEM$(printf 'aa%.0s' {1..32})"
+set_var db "$LA$(siglist $SHA256 $INNER)"
+check "66c. an entry found inside another one is kept" "$(enroll)" "rc=0 db=2/ KEK=0/"
+
+# 66d. The same data under another type is another entry.
+new_case; make_firmware 1 0
+set_var db "$(siglist $X509 $HASH1)$(siglist $SHA256 $HASH1)"
+check "66d. the type is part of the comparison" "$(enroll)" "rc=0 db=2/ KEK=0/"
+
+# 67. A certificate a FOG server enrolled before is not kept: a retired FOG key
+# must not stay trusted. The other entry of its list is, with the size rewritten.
+new_case; make_firmware 1 0
+set_var db "$(siglist $X509 $OLDFOG $CERTA)"; set_var KEK "$(siglist $X509 $OLDFOG)"
+check "67. old FOG certificates are dropped" "$(enroll)" "rc=0 db=1/ KEK=0/"
+check "67b. ... and the db list is rebuilt" "$(get_var db)" "$FOGDB$LA"
+check "67c. ... and KEK is FOG's own" "$(get_var KEK)" "$FOGKEK"
+
+# 67d. A list with a type header keeps it.
+new_case; make_firmware 1 0
+HDRLIST="$SHA256$(le32 80)$(le32 4)$(le32 48)deadbeef$HASH1"
+set_var db "$HDRLIST"
+check "67d. a type header is kept" "$(enroll)|$(get_var db)" "rc=0 db=1/ KEK=0/|$FOGDB$HDRLIST"
+
+# 68. Firmware that refuses the longer variable, or ignores it and reports
+# success: that variable gets FOG's own set, the other keeps its entries.
+for how in refuse ignore; do
+    new_case; make_firmware 1 0; FAKE_LIMIT="KEK 200 $how"
+    set_var db "$LA"; set_var KEK "$LB"
+    check "68. KEK, $how -> only KEK loses its entries" "$(enroll)" "rc=0 db=1/ KEK=0/$REFUSED"
+    check "68b. ... ($how)" "$(get_var db)|$(get_var KEK)" "$FOGDB$LA|$FOGKEK"
+    new_case; make_firmware 1 0; FAKE_LIMIT="db 200 $how"
+    set_var db "$LA"; set_var KEK "$LB"
+    check "68c. db, $how -> only db loses its entries" "$(enroll)" "rc=0 db=0/$REFUSED KEK=1/"
+    check "68c2. ... ($how)" "$(get_var db)|$(get_var KEK)" "$FOGDB|$FOGKEK$LB"
+    new_case; make_firmware 1 0; FAKE_LIMIT="db 200 $how"; set_var db "$LA"
+    check "68d. ... and the task warns ($how)" \
+        "$(lib 'sbEnroll handleError' | grep -c '^HANDLEWARNING: Secure Boot keys that only')" "1"
+done
+
+# 68e. The longer db goes in, and KEK or PK then has no space. The enrollment
+# must not fail for entries it only keeps as a favor.
+for var in KEK PK; do
+    new_case; make_firmware 1 0; FAKE_SPACE="$var 200"; set_var db "$LA"
+    check "68e. no space for $var -> enrolls without the db entries" "$(enroll)" "rc=0 db=0/$REFUSED KEK=0/"
+    check "68f. ... db is FOG's own ($var)" "$(get_var db)" "$FOGDB"
+done
+
+# 68g. db ends up without FOG's set, while every write reports success. PK must
+# not go in: the machine would enforce a db that does not trust FOG.
+new_case; make_firmware 1 0; FAKE_LIMIT="db 200 mangle"; set_var db "$LA"
+check "68g. a mangled db fails" "$(enroll)" "rc=1 db=0/$REFUSED KEK=0/"
+check "68h. ... before KEK and PK" "$(ls "$EFIVARS" | grep -cE '^(KEK|PK)-')" "0"
+new_case; make_firmware 1 0; FAKE_LIMIT="db 200 mangle"; set_var db "$LA"
+check "68i. ... and the failed task still names the lost entries" \
+    "$(lib 'sbEnroll handleError' | grep -cE '^HANDLEWARNING: Secure Boot keys|^HANDLEERROR')" "2"
+
+
+# 68j. The same with maker entries in KEK too: the retry must read db back.
+new_case; make_firmware 1 0; FAKE_LIMIT="db 200 mangle"; set_var db "$LA"; set_var KEK "$LB"
+check "68j. a mangled db fails with KEK entries present" "$(enroll | cut -d' ' -f1)" "rc=1"
+check "68k. ... no PK, and KEK is untouched" \
+    "$(ls "$EFIVARS" | grep -c '^PK-')|$(get_var KEK)" "0|$LB"
+
+# 68l. A PK that is not FOG's (rc 2) is not retried: Setup Mode may be over.
+new_case; make_firmware 1 0; FAKE_PK_FOREIGN=1; set_var db "$LA"; set_var KEK "$LB"
+check "68l. rc 2 is returned after one attempt" \
+    "$(enroll)|$(grep -cE '^dd .*of=[^ ]*/(db|KEK|PK)-' "$SANDBOX/calls")" "rc=2 db=1/ KEK=1/|3"
+
+# 68m. Nothing was replaced, so nothing was lost, and no warning may say so.
+for state in "1 0" "0 1"; do
+    new_case; make_firmware $state; FAKE_DD_FAIL=db; set_var db "$LA"; set_var KEK "$LB"
+    check "68m. every db write refused (SetupMode SecureBoot: $state)" \
+        "$(lib 'sbEnrollDb; echo "rc=$?"; sbKeptReport' | grep -E 'rc=|WARN')" "rc=1"
+    check "68n. ... both keep what they held" "$(get_var db)|$(get_var KEK)" "$LA|$LB"
+done
+
+# 69. A variable that does not parse ends the loop, keeps nothing and still
+# enrolls: a zero list size, sizes past the end or near 2^32, a short header, a
+# bad entry size.
+for bad in "$X509$(le32 0)$(le32 0)$(le32 48)" "$X509$(le32 9999)$(le32 0)$(le32 48)" \
+    "${X509}ffffffffffffffffffffffff" "$X509" "$X509$(le32 60)$(le32 0)$(le32 48)$HASH1"; do
+    new_case; make_firmware 1 0; set_var db "$bad"; set_var KEK "$bad"
+    check "69. malformed (${bad:32:24})" "$(enroll)" "rc=0 db=0/$UNREAD KEK=0/$UNREAD"
+    check "69b. ... both are FOG's own" "$(get_var db)|$(get_var KEK)" "$FOGDB|$FOGKEK"
+done
+
+# 70. Nothing to keep: no old entries is the common case, and it says nothing.
+new_case; make_firmware 1 0
+check "70. no existing db or KEK" "$(enroll)" "rc=0 db=0/ KEK=0/"
+new_case; make_firmware 1 0
+check "70b. ... and the task prints no line about it" \
+    "$(lib 'sbEnroll handleError' | grep -cE 'HANDLEWARNING|Kept')" "0"
+
+# 71. Outside Setup Mode (fog.enrollsbforce) the firmware checks the signature,
+# so the files go in as signed, and the loss is named.
+new_case; make_firmware 0 1; set_var db "$LA"; set_var KEK "$LB"
+NOTSETUP="the computer is not in Setup Mode"
+check "71. User Mode -> nothing is added" "$(enroll)" "rc=0 db=0/$NOTSETUP KEK=0/$NOTSETUP"
+check "71b. ... db is written as signed" "$(get_var db)" "$FOGDB"
+check "71c. fog.enrollsbforce reports it on success and on failure" \
+    "$(grep -c '^ *sbKeptReport$' "$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/bin/fog.enrollsbforce")" "2"
 
 # --- the Microsoft 2023 CA update (User Mode, append) ---
 

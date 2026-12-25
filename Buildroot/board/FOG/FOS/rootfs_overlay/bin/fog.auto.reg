@@ -109,7 +109,7 @@ sbRegistrationReply
 echo "$sbRegistrationMessage"
 debugPause
 . /bin/fog.inventory
-sbEnrollAtRegistration "$registrationIdentity"
+sbEnrollAtRegistration "$registrationIdentity" && sbConfirmRegistrationReboot
 # Deploy now without a reboot when the server says the next boot would be the
 # same as this one. Returns at once otherwise, and the host reboots as before.
 continueIntoTask

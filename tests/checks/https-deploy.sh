@@ -1558,6 +1558,8 @@ hasnt "$(cat "$SANDBOX/restored" 2>/dev/null)" "nfs bytes" 'a 503 on a partition
 # The source rule: every non-comment line under rootfs_overlay that names
 # fetchHostInfo, continueIntoTask or service/hostinfo.php, with the file and
 # the function it is in ("-" at top level). The definition lines do not count.
+# continueIntoFirmware() is allowed: it starts the next task, after the deploy
+# completed and its token is of no more use (fogproject#3147).
 # callSites <overlay root> <name>
 callSites() {
     local f
@@ -1574,7 +1576,7 @@ callSites() {
 }
 SRC_MSG="every hostinfo.php call ends the task's content token (ContentToken::forTask()), so a new call kills the deploy's token"
 check "$(callSites "$OVERLAY" service/hostinfo.php)" 'usr/share/fog/lib/funcs.sh fetchHostInfo' "service/hostinfo.php is requested from one line, in fetchHostInfo(): $SRC_MSG"
-check "$(callSites "$OVERLAY" fetchHostInfo)" "$(printf '%s\n' 'bin/fog -' 'usr/share/fog/lib/funcs.sh contentRefetch' 'usr/share/fog/lib/funcs.sh continueIntoTask' 'usr/share/fog/lib/funcs.sh loadTaskInfo')" "fetchHostInfo is called from bin/fog, loadTaskInfo, continueIntoTask and contentRefetch only: $SRC_MSG"
+check "$(callSites "$OVERLAY" fetchHostInfo)" "$(printf '%s\n' 'bin/fog -' 'usr/share/fog/lib/funcs.sh contentRefetch' 'usr/share/fog/lib/funcs.sh continueIntoFirmware' 'usr/share/fog/lib/funcs.sh continueIntoTask' 'usr/share/fog/lib/funcs.sh loadTaskInfo')" "fetchHostInfo is called from bin/fog, loadTaskInfo, continueIntoTask, contentRefetch and continueIntoFirmware (the deploy is complete by then) only: $SRC_MSG"
 check "$(callSites "$OVERLAY" continueIntoTask)" "$(printf '%s\n' 'bin/fog.auto.reg -' 'bin/fog.man.reg -' 'bin/fog.replacehost -')" "continueIntoTask is called from bin/fog.man.reg, bin/fog.auto.reg and bin/fog.replacehost only: $SRC_MSG"
 # The boots, with the real loadTaskInfo(), continueIntoTask(), contentRefetch()
 # and the section 12 copy of fog.download. fetchHostInfo, fog.curl, fog.mount

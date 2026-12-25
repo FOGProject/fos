@@ -66,7 +66,10 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refuses on a
                               # reformats an NVMe target to the image's sector
                               # size when it exposes a matching LBA format, and
                               # names the device class (eMMC/UFS/virtual/NVMe)
-                              # in the refusal when the target's size is fixed
+                              # in the refusal when the target's size is fixed.
+                              # With the first multicast stream open, one
+                              # countdown serves all disks, and each disk is
+                              # named before it is formatted (fogproject#3538)
 tests/checks/fill-engine.sh   # the whole-disk fill engine (processSfdisk +
                               # fillSfdiskWithPartitions + fill_disk in the awk):
                               # 4Kn sector-size rescaling keeps a small partition
@@ -276,7 +279,11 @@ tests/checks/firmware-first.sh
                               # with or without the marker); second pass after
                               # the reboot; failed install, BitLocker and ESP
                               # skips still deploy; an ESP that does not unmount
-                              # stops the deploy; fog.checkin waits on ##@WAIT
+                              # stops the deploy; fog.checkin waits on ##@WAIT;
+                              # fwfirst=mc (fogproject#3147): the step runs
+                              # before the check-in that joins the session, a
+                              # capsule reboots before it, and ##@FAIL fails
+                              # the task before the deploy
 tests/checks/firmware-dbx.sh
                               # the Secure Boot dbx Update task (fos#248), all
                               # of bin/fog.fwdbx with the real funcs.sh and
@@ -360,7 +367,11 @@ tests/checks/network-static-ip.sh
                               # DHCP request of either family. A card that fails
                               # loses the address before the next card gets it.
                               # A bad value touches no card and stops. Without
-                              # staticip= the boot is DHCP, as before
+                              # staticip= the boot is DHCP, as before.
+                              # staticip=ask asks for the card and the values,
+                              # repeats a question after a bad answer, asks
+                              # again when the server does not answer, and stops
+                              # when there is no keyboard input
 tests/checks/network-ipv6-storage-v4boot.sh
                               # ensureStorageFamily() in funcs.sh, called before
                               # each NFS mount. A PC that booted over IPv4 has
@@ -505,7 +516,8 @@ tests/checks/server-post-reporting.sh
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response
-                              # header into serverShutdown: 0 and 1 are kept,
+                              # header into serverShutdown (and X-FOG-Next into
+                              # serverNext, fogproject#3147): 0 and 1 are kept,
                               # absent or any other value is empty, and a
                               # multi-line body or a body ending in "1" is not
                               # mistaken for it. fog.imgcomplete writes 0 or 1
@@ -557,6 +569,11 @@ tests/checks/register-continue.sh
                               # written; otherwise (or on an old server) it
                               # returns and the host reboots as before. The
                               # host-info reply stays 0600 and is removed. Also
+                              # continueIntoFirmware (fogproject#3147): S99fog
+                              # runs the Firmware Update task that is queued
+                              # behind a deploy, with its own variables, before
+                              # the final action; no variables means a reboot.
+                              # Also
                               # loadTaskInfo (ADR-0023): with taskinfo=1 on a
                               # non-USB boot the task settings from hostinfo.php
                               # override the kernel arguments through
@@ -633,7 +650,12 @@ tests/checks/secureboot.sh    # secureboot-funcs.sh: derives the right firmware
                               # in a single full-block dd, PK is written LAST,
                               # a failed download writes nothing at all, and a
                               # SetupMode that does not flip 1 -> 0 is a refusal
-                              # rather than a success. And the User Mode path
+                              # rather than a success. db and KEK entries
+                              # only the maker added survive those writes, an
+                              # old FOG certificate does not, and a variable
+                              # that cannot be parsed or stored falls back to
+                              # FOG's own set
+                              # with a warning (fos#141). And the User Mode path
                               # (ADR-0019): Microsoft's signed 2023 CA updates
                               # are appended, not written over db, only where
                               # the 2011 counterpart and Microsoft's KEK are
@@ -645,6 +667,24 @@ tests/checks/secureboot.sh    # secureboot-funcs.sh: derives the right firmware
                               # registration enrolls only on sbenroll=true,
                               # skips BIOS and 32-bit UEFI quietly, and posts
                               # no report (fogproject#1860)
+tests/checks/boot-entries.sh  # the UEFI boot entry cleanup (fogproject#3567,
+                              # ADR-0026). Each case runs the end of the real
+                              # fog.download and the real completeTasking()
+                              # over doubles for the disk and efivarfs. 17
+                              # entries in fixtures/boot-entries/ give each
+                              # reason once: three go, 14 stay. Also: off
+                              # without cleanbootentries=1; the snapshot is
+                              # before the multicast join and the first write
+                              # for n, mps, mpa and dd; the cleanup is before
+                              # the completion post, also for a hostless run;
+                              # a file is missing only after a full read of its
+                              # partition; a failed disk read is not "not on
+                              # this disk"; one entry that can start remains;
+                              # readonly variables and functions that a
+                              # post-download script leaves change nothing;
+                              # BootOrder is written once and before the
+                              # deletes, a refused write deletes nothing, and
+                              # a wrong value is put back once
 tests/checks/secureboot-enrollment-report.sh
                               # sbReport() tells the FOG server WHICH of
                               # sbEnroll()'s three outcomes was reached -- all
@@ -790,6 +830,24 @@ tests/checks/multicast-receiver.sh
                               # reported as "no multicast sender answered"
                               # rather than a stream mismatch against ''.
                               # See fos#48
+tests/checks/multicast-connect-first.sh
+                              # A multicast deploy joins the session before the
+                              # disk is written. The end of the shipped
+                              # fog.download runs with stubs: with no data, or
+                              # with the second partition's stream,
+                              # preparePartitions is never reached. With the
+                              # right stream it is, writeImage() starts no
+                              # second receiver, and the stream arrives
+                              # complete. Debug, MBR only and unicast deploys
+                              # keep their order. mcFindFirstFile() is compared
+                              # with the first file of the real restore for
+                              # each image layout. FOS_TEST_FUNCS= and
+                              # FOS_TEST_DOWNLOAD= test other copies.
+                              # See fogproject#3538
+tests/checks/graphics-names.sh
+                              # getGraphics() keeps a vendor name that holds a
+                              # comma whole, and each product with its vendor.
+                              # See fogproject#3539
 tests/checks/fixparts-binary-present.sh
                               # runFixparts() calls fixparts, which Buildroot's
                               # gptfdisk package cannot build. fs.patch adds
@@ -925,7 +983,8 @@ a kernel without the feature.
 Sourced by the scripts in `checks/`, never run on their own.
 
 - `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
-  the tail of a curl reply from the `-w` string the caller really passed. The
+  the tail of a curl reply from the `-w` string the caller really passed.
+  `FAKE_NEXT` sets the `X-FOG-Next` value. The
   curl doubles in `checks/` use it, so a change to callServer's `-w` string
   changes what every double prints. A write-out variable it does not know makes
   the double exit 99, which callServer reports as a transport failure, so the

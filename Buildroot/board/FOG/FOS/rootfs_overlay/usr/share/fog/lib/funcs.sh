@@ -78,6 +78,12 @@ unset fogOpt fogShellOpts 2>/dev/null
 # (mode=manreg would otherwise send the deploy back into registration). Every
 # script sources this file again, so the override reaches each of them.
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
+# hostless=1: the server has no registered host for this machine, so FOS skips
+# the steps that need one (a check-in with no boot token, the hostname change).
+# FOG 1.8 and older send the same flag as capone=1, and fog.capone exports it.
+if [[ $capone == 1 ]]; then
+    export hostless=1
+fi
 # Unsets the four fogcontent* names that the kernel-line loop above can export
 # (fogcontenttoken=x). FOS reads the HTTPS content values only from
 # /tmp/fogcontent.vars (readContentVars()), so a kernel-line value is never
@@ -212,11 +218,13 @@ validResizeOS() {
 }
 # Gets the graphics information from the system
 getGraphics() {
-    local graphics_info=$(lshw -json -C display | jq -r '.[] | select(.vendor != null) | "\(.vendor),\(.product)"')
+    local graphics_info=$(lshw -json -C display | jq -r '.[] | select(.vendor != null) | "\(.vendor)\u001f\(.product)"')
 
     graphics_vendors_array=()
     graphics_products_array=()
-    while IFS=',' read -r vendor product; do
+    # A vendor name can hold a comma ("Red Hat, Inc."), so the unit separator
+    # splits the two names. Unlike a tab, it keeps an empty name.
+    while IFS=$'\x1f' read -r vendor product; do
         graphics_vendors_array+=("$vendor")
         graphics_products_array+=("$product")
     done <<< "$graphics_info"
@@ -1092,7 +1100,7 @@ mcStreamIdSupported() {
     [[ -n ${mcstreamidcap:-} ]] && return 0
     local servercaps=""
     if ! callServer "${web}service/getversion.php?caps=1"; then
-        handleError "Cannot confirm how the FOG server frames multicast streams: ${serverReason} (${FUNCNAME[0]})\n   Args Passed: $*"
+        handleError "Cannot confirm how the FOG server frames multicast streams: ${serverReason} (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
     fi
     servercaps="$serverBody"
     if [[ $servercaps == *mcstreamid* ]]; then
@@ -1125,6 +1133,14 @@ mcStartTimeout() {
     [[ $secs -lt 600 ]] && secs=600
     echo $((secs + 120))
 }
+# Ends the task because no multicast data came. The caller's name goes into the
+#    message.
+#
+# $1 = the receiver's start timeout in seconds, or empty
+# $2 = the caller's arguments, for the message
+mcNoSender() {
+    handleError "No multicast sender answered on port $port${1:+ within $1 seconds}. The session may have started without this host or been canceled (${FUNCNAME[1]})${mcUntouched:-}\n   Args Passed: ${2:-}"
+}
 # Reads the identity header off the front of a multicast stream and refuses
 #    the stream if it is not the image file this partition asked for.
 #
@@ -1142,6 +1158,10 @@ mcStartTimeout() {
 #
 # $1 = the image file this partition expects (may be a glob)
 # $2 = the receiver's start timeout in seconds, if it was given one (optional)
+# $3 = "first" when mcConnectFirst asks, before the disk is written (optional).
+#      The header then stays in $mcFirstHdr, so writeImage can check it again
+#      against the file it really restores. An error then also carries
+#      $mcUntouched, which mcConnectFirst sets for the functions it calls.
 checkStreamIdentity() {
     local wanted="$1"
     [[ -z $wanted ]] && handleError "No expected image file passed (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -1162,16 +1182,13 @@ checkStreamIdentity() {
     #    MulticastTask::STREAM_HEADER_FORMAT and ::STREAM_HEADER_BYTES.
     local mcHeaderMagic="FOGMC1"
     local mcHeaderBytes=128
-    local hdr=""
-    hdr=$(dd bs=1 count=$mcHeaderBytes status=none <&9)
+    # mcConnectFirst has already taken the first stream's header off fd 9.
+    local hdr="${mcFirstHdr:-}"
+    [[ -z $hdr ]] && hdr=$(dd bs=1 count=$mcHeaderBytes status=none <&9)
     # An empty read means the receiver ended without a single byte: it gave
     #    up waiting (--start-timeout), or no sender answered. Reporting that
     #    as a stream mismatch against '' would point at the wrong problem.
-    if [[ -z $hdr ]]; then
-        local waited=""
-        [[ -n ${2:-} ]] && waited=" within $2 seconds"
-        handleError "No multicast sender answered on port $port${waited}. The session may have started without this host or been canceled (${FUNCNAME[0]})\n   Args Passed: $*"
-    fi
+    [[ -z $hdr ]] && mcNoSender "${2:-}" "$*"
     local tag="${hdr%% *}"
     if [[ $tag != "$mcHeaderMagic" ]]; then
         # A stream that carries a record version this client does not read
@@ -1179,9 +1196,9 @@ checkStreamIdentity() {
         #    failed" into "update FOS". Only a well formed magic is echoed;
         #    an unheadered stream starts with image bytes.
         if [[ $tag =~ ^FOGMC[0-9]+$ ]]; then
-            handleError "Multicast stream for $wanted carries $tag records and this client reads $mcHeaderMagic; update FOS to match the FOG server (${FUNCNAME[0]})\n   Args Passed: $*"
+            handleError "Multicast stream for $wanted carries $tag records and this client reads $mcHeaderMagic; update FOS to match the FOG server (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
         fi
-        handleError "Multicast stream for $wanted did not start with a stream header; the server and this client disagree about the stream format (${FUNCNAME[0]})\n   Args Passed: $*"
+        handleError "Multicast stream for $wanted did not start with a stream header; the server and this client disagree about the stream format (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
     fi
     local got="${hdr#"$mcHeaderMagic" }"
     got="${got%%[[:space:]]*}"
@@ -1190,9 +1207,211 @@ checkStreamIdentity() {
     #    compared against, and the star-strip above would be doing the work
     #    by accident. Names with [ or ? would be worse.
     if [[ $got != "$wanted" ]]; then
-        handleError "Multicast stream mismatch: expected $wanted but the server is sending $got. The receiver is out of step with the sender, which would restore this image onto the wrong partition (${FUNCNAME[0]})\n   Args Passed: $*"
+        # Nothing is written yet, so the usual cause is a computer that came late.
+        if [[ ${3:-} == first ]]; then
+            handleError "This computer joined the multicast session too late: the server is already sending $got, and this deploy starts with $wanted. Start a new deploy for this computer (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
+        fi
+        handleError "Multicast stream mismatch: expected $wanted but the server is sending $got. The receiver is out of step with the sender, which would restore this image onto the wrong partition (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
     fi
+    [[ ${3:-} == first ]] && mcFirstHdr="$hdr"
     echo " * Multicast stream $got"
+}
+# Sets $rdvaddress and $mcsto, the two values every multicast receiver needs.
+#    The caller declares both local.
+mcReceiverSettings() {
+    rdvaddress="$storageip"
+    [[ -n $mcastrdv ]] && rdvaddress="$mcastrdv"
+    # udpcast needs a bare address: strip the brackets of an IPv6 [addr].
+    [[ $rdvaddress == \[*\] ]] && rdvaddress="${rdvaddress:1:-1}"
+    # Empty unless the server sent mcastMaxWait; see mcStartTimeout.
+    mcsto="$(mcStartTimeout)"
+}
+# Starts a multicast receiver and opens its output on fd 9.
+#
+# $1 = the rendezvous address
+# $2 = the receiver's start timeout in seconds (optional)
+mcOpenStream() {
+    rm -f /tmp/mcraw
+    mkfifo /tmp/mcraw
+    udp-receiver --nokbd --portbase $port --ttl 32 --mcast-rdv-address $1 ${2:+--start-timeout $2} 2>/dev/null >/tmp/mcraw &
+    exec 9</tmp/mcraw
+}
+# Succeeds when the image's saved partition table lists the partition of disk 1
+#    as extended (type 5 or f). restorePartition never restores such a
+#    partition, even when an old image holds a file for it (fos#150). The disk
+#    has no table yet, so the type comes from the saved one.
+#
+# $1 = the image path
+# $2 = the partition number
+mcSavedPartIsExtended() {
+    local sfdiskoriginalpartitionfilename=""
+    local sfdisklegacyoriginalpartitionfilename=""
+    sfdiskPartitionFileName "$1" 1
+    sfdiskLegacyOriginalPartitionFileName "$1" 1
+    local table="$sfdiskoriginalpartitionfilename"
+    [[ ! -r $table ]] && table="$sfdisklegacyoriginalpartitionfilename"
+    [[ ! -r $table ]] && return 1
+    grep -qiE "^[^ ]*[^0-9 ]$2 *:.*(type|Id)= *(5|f) *(,|\$)" "$table"
+}
+# Finds the image file this computer restores first, and sets $mcfirstfile to
+#    it (it may be a glob, as writeImage takes it).
+#
+#    The disk is not written yet, so its partitions say nothing. The answer
+#    comes from the image folder. It follows getValidRestorePartitions,
+#    restorePartition and restoreLVMPartition: disk 1 first, then the lowest
+#    partition number that has a file, then the order of the LVM sidecar. The
+#    server sends in the same order (MulticastTask::getCMD()). A change to the
+#    restore order in those functions must be made here too.
+#
+#    Returns 1 when this deploy restores no stream at all. The caller then
+#    leaves everything to the restore, as before.
+#
+# $1 = the image path
+mcFindFirstFile() {
+    local imagePath="$1"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local split=''
+    local numbers=""
+    local number=""
+    local file=""
+    local lvmfilename=""
+    local lvmformat=""
+    local field=0
+    local lvimage=""
+    local nostream=0
+    local -a files=()
+    mcfirstfile=""
+    if [[ $imgFormat -eq 6 || $imgFormat -eq 4 || $imgFormat -eq 2 ]]; then
+        split='*'
+    fi
+    case $imgType in
+        dd)
+            # restorePartition skips a raw image when one partition is chosen.
+            [[ -n $imgPartitionType && $imgPartitionType != all ]] && return 1
+            files=("$imagePath/${img}*")
+            ;;
+        n|mps|mpa)
+            [[ -z $imgPartitionType ]] && return 1
+            if [[ $osClass == @(xp|vista) && $imgType == n && $nombr -ne 1 && -f $imagePath/$img ]]; then
+                # preparePartitions makes this file the image path.
+                files=("$imagePath/$img")
+            elif [[ $osClass == @(xp|vista) && -f $imagePath ]]; then
+                files=("$imagePath")
+            elif [[ $osClass == @(win7|winmodern) && -f $imagePath/sys.img.000 ]]; then
+                # The legacy layout: rec.img.000 and rec.img.001 are one
+                # partition each, and sys.img.* is the last one.
+                [[ -r $imagePath/rec.img.000 || -r $imagePath/rec.img.001 ]] && files+=("$imagePath/rec.img.000")
+                [[ -r $imagePath/rec.img.001 ]] && files+=("$imagePath/rec.img.001")
+                files+=("$imagePath/sys.img.*")
+                [[ $imgPartitionType != all ]] && files=("${files[$((10#$imgPartitionType - 1))]}")
+            else
+                numbers="$imgPartitionType"
+                [[ $numbers == all ]] && numbers=$(ls "$imagePath" 2>/dev/null | sed -nE 's/^d1p([0-9]+)\.(img|lvm).*$/\1/p' | sort -nu)
+                for number in $numbers; do
+                    if mcSavedPartIsExtended "$imagePath" "$number"; then
+                        nostream=1
+                        continue
+                    fi
+                    lvmFileName "$imagePath" 1 "$number"
+                    if [[ ! -r $lvmfilename ]]; then
+                        files+=("$imagePath/d1p${number}.img${split}")
+                        continue
+                    fi
+                    lvmformat=$(head -n 1 "$lvmfilename")
+                    case $lvmformat in
+                        "LVMFORMAT 1")
+                            field=6
+                            ;;
+                        "LVMFORMAT 2")
+                            field=7
+                            ;;
+                        *)
+                            # Only an error when nothing comes before it: the
+                            # restore of this partition reports it otherwise.
+                            for file in "${files[@]}"; do
+                                ls $file >/dev/null 2>&1 && break 2
+                            done
+                            handleError "Image was captured with a newer LVM format ($lvmformat), update FOS (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
+                            ;;
+                    esac
+                    # The same volumes restoreLVMPartition skips: swap, and
+                    # a volume with no image file.
+                    lvimage=$(awk -v f=$field '$1 == "LV" && $(f - 1) != "swap" && $f != "" && $f != "-" { print $f; exit }' "$lvmfilename")
+                    if [[ -z $lvimage ]]; then
+                        nostream=1
+                        continue
+                    fi
+                    files+=("$imagePath/${lvimage}${split}")
+                done
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    for file in "${files[@]}"; do
+        # Unquoted: the name may be a glob. It is empty for a partition number
+        # the legacy layout does not have.
+        if [[ -n $file ]] && ls $file >/dev/null 2>&1; then
+            mcfirstfile="$file"
+            return 0
+        fi
+    done
+    [[ $nostream -eq 1 ]] && return 1
+    handleError "No image file(s) found that would match the partition(s) to be restored (${FUNCNAME[0]})${mcUntouched:-}\n   Args Passed: $*"
+}
+# Joins the multicast session before the disk is written (fogproject#3538).
+#
+#    The receiver used to start in writeImage, after the new partition table was
+#    on the disk. A computer that missed the start of the session had lost its
+#    disk by then. So the first stream is opened here, and this returns only
+#    when its first data is here. No data, or the stream of another file, ends
+#    the task with the disk untouched.
+#
+#    The stream stays open on fd 9 while the partitions are written, and
+#    writeImage takes it from there. The sender waits for a computer that takes
+#    no data, but not without end: measured with udpcast v20250223-fog.1, a wait
+#    of 150 seconds is safe and the sender drops the computer before 260
+#    seconds. Every other computer of the session waits too. So add nothing
+#    slow, and no prompt, between this call and the first writeImage. One slow
+#    step is there: the NVMe reformat (nvmeReformatToSectorSize) gives a person
+#    60 seconds to stop it. It counts down once for all disks while the stream
+#    is open.
+#
+#    Every child process started from here to writeImage inherits fd 9. None of
+#    them stays alive or reads it: fog.statusreporter and udevd start earlier.
+#
+# $1 = the image path
+mcConnectFirst() {
+    local rdvaddress=""
+    local mcsto=""
+    local mcfirstfile=""
+    # Every error up to the end of this function carries this sentence.
+    local mcUntouched="\n   This deploy wrote nothing to the disk."
+    mcFirstOpen=""
+    mcFirstHdr=""
+    nvmeWarned=""
+    mcFindFirstFile "$1" || return 0
+    mcReceiverSettings
+    mcStreamIdSupported
+    echo " * Waiting for the multicast session to start"
+    # The wait that putDataBack does before a later connect. It gives the server
+    # time to start the sender, and it must come before the receiver starts: the
+    # receiver asks to join once, and a receiver that asks before the sender
+    # runs never joins (measured with real udpcast).
+    usleep 10000000
+    mcOpenStream "$rdvaddress" "$mcsto"
+    : > /tmp/mcfirst
+    if [[ $mcstreamidcap == yes ]]; then
+        checkStreamIdentity "$mcfirstfile" "$mcsto" first
+    else
+        # An older server sends no header. The first byte proves that the
+        # session runs. It is kept in a file, because a shell variable cannot
+        # hold a NUL byte, and writeImage puts it back in front.
+        dd bs=1 count=1 status=none <&9 > /tmp/mcfirst
+        [[ ! -s /tmp/mcfirst ]] && mcNoSender "$mcsto" "$*"
+    fi
+    mcFirstOpen="yes"
 }
 # ---- Image data over HTTPS (fos#126, fogproject ADR 0046 step 1) ----------------
 #
@@ -2163,21 +2382,27 @@ writeImage()  {
     case $mc in
         yes)
             [[ -z $file ]] && handleError "No source file passed (${FUNCNAME[0]})\n   Args Passed: $*"
-            local rdvaddress="$storageip"
-            [[ -n $mcastrdv ]] && rdvaddress="$mcastrdv"
-            # udpcast needs a bare address: strip the brackets of an IPv6 [addr].
-            [[ $rdvaddress == \[*\] ]] && rdvaddress="${rdvaddress:1:-1}"
-            # Empty unless the server sent mcastMaxWait; see mcStartTimeout.
-            local mcsto="$(mcStartTimeout)"
+            local rdvaddress=""
+            local mcsto=""
+            mcReceiverSettings
             mcStreamIdSupported
-            if [[ $mcstreamidcap == yes ]]; then
+            if [[ ${mcFirstOpen:-} == yes ]]; then
+                # The first stream: mcConnectFirst opened it on fd 9 before the
+                #    disk was written. A second receiver would wait for the
+                #    next stream. Check the header again, now against the file
+                #    this partition really restores.
+                [[ $mcstreamidcap == yes ]] && checkStreamIdentity "$file"
+                mcFirstOpen=""
+                mcFirstHdr=""
+                # /tmp/mcfirst holds the byte that was read to see the stream
+                #    start. It is empty when the stream has a header.
+                cat /tmp/mcfirst - <&9 >/tmp/pigz1 &
+                exec 9<&-
+            elif [[ $mcstreamidcap == yes ]]; then
                 # The receiver's own output is read here first, so that the
                 #    header can be checked before anything reaches partclone
                 #    and the target partition is still untouched on a refusal.
-                rm -f /tmp/mcraw
-                mkfifo /tmp/mcraw
-                udp-receiver --nokbd --portbase $port --ttl 32 --mcast-rdv-address $rdvaddress ${mcsto:+--start-timeout $mcsto} 2>/dev/null >/tmp/mcraw &
-                exec 9</tmp/mcraw
+                mcOpenStream "$rdvaddress" "$mcsto"
                 checkStreamIdentity "$file" "$mcsto"
                 cat <&9 >/tmp/pigz1 &
                 exec 9<&-
@@ -2283,7 +2508,7 @@ writeImage()  {
         done
         rm -f /tmp/fogcontent.sum.*
     fi
-    rm -rf /tmp/pigz1 /tmp/mcraw >/dev/null 2>&1
+    rm -rf /tmp/pigz1 /tmp/mcraw /tmp/mcfirst >/dev/null 2>&1
 }
 # Gets the valid restore parts. They're only
 #    valid if the partition data exists for
@@ -3910,10 +4135,14 @@ completeTasking() {
                 . ${postdownpath}fog.postdownload
             fi
             removeFosSecrets
-            # A capone task with a boot token is a real hostless task on the
-            # server, so it still has to complete there. Without a token there
-            # is nothing to complete against.
-            if [[ $capone -eq 1 ]]; then
+            # A hostless run with a boot token is a real task on the server, so
+            # it still has to complete there. Without a token there is nothing
+            # to complete against.
+            if [[ $hostless -eq 1 ]]; then
+                # Dead UEFI boot entries (fogproject#3567). fog.download loads
+                # the function only with cleanbootentries=1. It comes before the
+                # completion post: the server drops a report with no active task.
+                declare -F beCleanBootEntries >/dev/null && { beCleanBootEntries || :; }
                 [[ -n $fogtoken ]] && . /bin/fog.imgcomplete
                 exit 0
             fi
@@ -3931,6 +4160,8 @@ completeTasking() {
                     done
                 done
             fi
+            # As in the hostless arm above.
+            declare -F beCleanBootEntries >/dev/null && { beCleanBootEntries || :; }
             . /bin/fog.imgcomplete
             ;;
     esac
@@ -4033,6 +4264,8 @@ reportToServer() {
 #   serverReason  a human-readable description, empty only on return 0
 #   serverShutdown  0 or 1 from the X-FOG-Shutdown response header, "" when the
 #                   header is absent or not 0/1 (fogproject#2286)
+#   serverNext    "firmware" from the X-FOG-Next response header, "" when the
+#                 header is absent or names anything else (fogproject#3147)
 #
 # GET when $2 is omitted or empty, POST otherwise -- the two are the same
 # exchange and splitting them would duplicate all of the parsing below.
@@ -4064,15 +4297,17 @@ callServer() {
     # (fogproject#2286). "" when the server sent none (an old server) or sent
     # anything but 0 or 1. fog.imgcomplete hands it to S99fog.
     serverShutdown=""
-    # The write-out appends two lines after the body: the header value, then the
-    # status. %header{} prints nothing when the header is absent, so the line is
-    # still there, empty, and the status stays the last field.
+    # The task that the server queued behind the one that just completed.
+    serverNext=""
+    # The write-out appends three lines after the body: two header values, then
+    # the status. %header{} prints nothing when the header is absent, so the line
+    # is still there, empty, and the status stays the last field.
     if [[ -n $data && ${4-} == stdin ]]; then
-        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
+        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     elif [[ -n $data ]]; then
-        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     else
-        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     if [[ $rc -eq 90 ]]; then
@@ -4086,13 +4321,16 @@ callServer() {
     fi
     serverStatus="${raw##*$'\n'}"
     serverBody="${raw%$'\n'*}"
-    # The header value is the last line left of the body; the body itself may
-    # hold newlines, so peel from the end only.
+    # The header values are the last two lines left of the body; the body itself
+    # may hold newlines, so peel from the end only.
     serverShutdown="${serverBody##*$'\n'}"
+    serverBody="${serverBody%$'\n'*}"
+    serverNext="${serverBody##*$'\n'}"
     serverBody="${serverBody%$'\n'*}"
     # Only 0 and 1 mean anything. Whitespace or a CR from the header is dropped
     # by the match failing, which leaves "" (no change to the shutdown choice).
     [[ $serverShutdown == [01] ]] || serverShutdown=""
+    [[ $serverNext == firmware ]] || serverNext=""
     # Trailing newlines are stripped to match what every caller had before, when
     # the body came straight out of `res=$(curl ...)` -- command substitution
     # strips them, and the callers compare the result against a bare sentinel
@@ -4135,6 +4373,33 @@ resolveShutdown() {
     fi
     return 0
 }
+
+rebootConfirmationPrompt() {
+    local answer
+    [[ -t 0 && -t 1 ]] || return 1
+    # Discard input queued before the prompt appeared, such as a second
+    # Enter from a previous screen.
+    while IFS= read -rs -t 0.1 answer; do :; done
+    printf '\033[H\033[2J%s\n\nPress Enter to reboot: ' "$1"
+    IFS= read -rs answer && [[ -z $answer ]]
+}
+
+# Enter requests only a reboot. There is no task check-in or completion
+# here: the server may have canceled or replaced the task during the wait.
+# The next boot gets its own task from the server. Nothing returns to the
+# caller to resume imaging, write firmware or reach an automatic reboot.
+confirmIntermediateReboot() {
+    while :; do
+        if rebootConfirmationPrompt "$1"; then
+            sync
+            if reboot -f; then
+                while :; do sleep 60; done
+            fi
+            echo " * Reboot failed. Confirm to try again."
+        fi
+        sleep 1
+    done
+}
 # Runs the deploy in this session after a registration that asked for one.
 #
 # Registration used to end with a reboot, and the next PXE boot started the
@@ -4171,6 +4436,42 @@ continueIntoTask() {
     # A registration that runs on into a deploy has a task now, so it fetches
     # the secrets here (fogproject#2607); bin/fog ran before it had one.
     [[ $ok -eq 1 ]] && { fetchFosSecrets; fog.download; }
+    return 0
+}
+# Runs the Firmware Update task that the server queued behind a deploy, in this
+# boot and before the final reboot or shutdown (fogproject#3147).
+#
+# fog.imgcomplete leaves /tmp/next.fog when the completion reply carried
+# X-FOG-Next: firmware. The server sends it only when the firmware task needs no
+# kernel, init or kernel argument of its own. The deploy is complete by now, and
+# fog.fwupdate is a task of its own: its result never changes the deploy's.
+#
+# The host's variables are fetched again, because the approval list and the
+# storage node belong to the new task. The kernel line still says type=down, so
+# type and mode are set over it. fwafter=1 tells fog.fwupdate that nobody waits
+# at its prompt.
+#
+# A failure here changes nothing: the server answered shutdown 0 for the deploy,
+# so the host reboots and network-boots into the waiting task.
+#
+# $1 is the marker file, /tmp/next.fog when omitted
+continueIntoFirmware() {
+    local marker="${1:-/tmp/next.fog}"
+    [[ -f $marker ]] || return 0
+    rm -f "$marker" /tmp/hinfo.continue /tmp/fogcontent.vars
+    if [[ -z $web ]] || ! fetchHostInfo strict; then
+        rm -f /tmp/hinfo.txt
+        echo " * The firmware update runs at the next network boot"
+        return 0
+    fi
+    writeHostInfoOverride
+    printf 'export type=\nexport mode=fwupdate\nexport fwafter=1\n' >> /tmp/hinfo.continue
+    # The reply can hold the join password.
+    # /tmp/shutdown.fog still holds the 0 of the deploy. fog.fwupdate writes its
+    # own answer when it completes. When it fails, there is none, and the
+    # shutdown=1 of the task counts.
+    rm -f /tmp/hinfo.txt /tmp/shutdown.fog
+    fog.fwupdate
     return 0
 }
 # Turns the hostinfo reply in /tmp/hinfo.txt into /tmp/hinfo.continue.
@@ -5286,24 +5587,20 @@ clearPartitionTables() {
     runPartprobe "$disk"
     debugPause
 }
-# Low-level reformats an NVMe namespace to a target logical sector size when the
-# device exposes a matching LBA format, so an image captured at that sector size
-# can deploy to it. Returns 0 only after the reformat is confirmed to have taken
-# effect; returns non-zero (leaving the disk untouched) for a non-NVMe device, a
-# device with no matching metadata-free LBA format, or any reformat failure, so
-# the caller can fall back to refusing the deploy.
+# Prints the number of the LBA format that gives an NVMe disk the wanted logical
+# sector size, or nothing: not an NVMe disk, or no metadata-free match.
 #
 # $1 is the disk (e.g. /dev/nvme0n1)
-# $2 is the wanted logical sector size in bytes (the image's sector size)
-nvmeReformatToSectorSize() {
+# $2 is the wanted logical sector size in bytes
+nvmeMatchingLbaf() {
     local disk="$1"
     local wantsize="$2"
-    [[ $disk == *[Nn][Vv][Mm][Ee]* ]] || return 1
+    [[ $disk == *[Nn][Vv][Mm][Ee]* ]] || return 0
     # `nvme id-ns` prints one line per LBA format, e.g.
     #   lbaf  1 : ms:0   lbads:12 rp:0x2 (in use)
     # where the logical block size is 2^lbads bytes. Pick the first metadata-free
     # (ms:0) format whose size equals the image's sector size.
-    local lbaf=$(nvme id-ns "$disk" 2>/dev/null | awk -v want="$wantsize" '
+    nvme id-ns "$disk" 2>/dev/null | awk -v want="$wantsize" '
         $1 == "lbaf" {
             idx = $2; sub(/:$/, "", idx); ms = ""; lbads = ""
             for (i = 3; i <= NF; i++) {
@@ -5311,22 +5608,70 @@ nvmeReformatToSectorSize() {
                 if ($i ~ /^lbads:/) lbads = substr($i, 7)
             }
             if (ms == 0 && lbads != "" && 2 ^ lbads == want) { print idx; exit }
-        }')
+        }'
+}
+# Low-level reformats an NVMe namespace to a target logical sector size when the
+# device exposes a matching LBA format, so an image captured at that sector size
+# can deploy to it. Returns 0 only after the reformat is confirmed to have taken
+# effect; returns non-zero (leaving the disk untouched) for a non-NVMe device, a
+# device with no matching metadata-free LBA format, or any reformat failure, so
+# the caller can fall back to refusing the deploy.
+#
+# Each disk has its own warning and countdown of 60 seconds. The exception is a
+# multicast deploy with its first stream open (mcConnectFirst). The whole
+# session waits then, and the sender drops this computer when it waits too long.
+# So the first warning names every disk of an mpa deploy that needs a reformat,
+# and one countdown serves them all. $nvmeWarned holds the disks it named. A
+# disk that is not in it gets its own warning and countdown, because no disk may
+# be formatted before a person could stop it.
+#
+# $1 is the disk (e.g. /dev/nvme0n1)
+# $2 is the wanted logical sector size in bytes (the image's sector size)
+nvmeReformatToSectorSize() {
+    local disk="$1"
+    local wantsize="$2"
+    local lbaf=$(nvmeMatchingLbaf "$disk" "$wantsize")
     [[ -z $lbaf ]] && return 1
-    echo ""
-    echo " *** Logical sector-size mismatch on $disk ***"
-    echo "   This image was captured with ${wantsize}-byte logical sectors."
-    echo "   $disk is an NVMe device that exposes a matching ${wantsize}-byte LBA format (lbaf $lbaf)."
-    echo "   FOS will LOW-LEVEL REFORMAT this namespace to ${wantsize}-byte sectors so the image can deploy."
-    echo "   This ERASES the drive (the deploy would erase it regardless) and cannot be undone."
-    echo ""
-    echo " You have 60 seconds to power off this computer to cancel!"
-    local s=""
-    for ((s = 60; s > 0; s--)); do
-        printf "\r   Reformatting %s in %2d second(s)...  " "$disk" "$s"
-        usleep 1000000
-    done
-    printf "\n"
+    if [[ ${mcFirstOpen:-} != yes || " ${nvmeWarned:-} " != *" $disk "* ]]; then
+        local names="$disk"
+        local label="$disk"
+        local other=""
+        local othernumber=0
+        local othersize=""
+        local otherwant=""
+        echo ""
+        echo " *** Logical sector-size mismatch on $disk ***"
+        echo "   This image was captured with ${wantsize}-byte logical sectors."
+        echo "   $disk is an NVMe device that exposes a matching ${wantsize}-byte LBA format (lbaf $lbaf)."
+        echo "   FOS will LOW-LEVEL REFORMAT this namespace to ${wantsize}-byte sectors so the image can deploy."
+        echo "   This ERASES the drive (the deploy would erase it regardless) and cannot be undone."
+        if [[ ${mcFirstOpen:-} == yes && $imgType == mpa ]]; then
+            # preparePartitions numbers $disks from 1 in this order, and
+            # validateImageSectorSize makes the same comparison for each.
+            for other in $disks; do
+                let othernumber+=1
+                [[ $other == "$disk" ]] && continue
+                othersize=$(blockdev --getss $other 2>/dev/null)
+                otherwant=$(imageSectorSize "$imagePath" "$othernumber")
+                [[ -z $othersize || -z $otherwant || $otherwant -eq $othersize ]] && continue
+                [[ -z $(nvmeMatchingLbaf "$other" "$otherwant") ]] && continue
+                echo "   FOS will also REFORMAT and ERASE $other, to ${otherwant}-byte sectors."
+                names="$names $other"
+                # The countdown rewrites one line. A list of disks could wrap
+                # there, and each second would push the warning off the screen.
+                label="all disks named above"
+            done
+            nvmeWarned="${nvmeWarned:-} $names"
+        fi
+        echo ""
+        echo " You have 60 seconds to power off this computer to cancel!"
+        local s=""
+        for ((s = 60; s > 0; s--)); do
+            printf "\r   Reformatting %s in %2d second(s)...  " "$label" "$s"
+            usleep 1000000
+        done
+        printf "\n"
+    fi
     dots "Reformatting $disk to ${wantsize}-byte sectors"
     nvme format "$disk" --lbaf="$lbaf" --force >/dev/null 2>&1
     local fmtexit=$?
@@ -5652,6 +5997,25 @@ sectorSizeMismatchHint() {
             ;;
     esac
 }
+# Prints the logical sector size the image's stored partition table records for a
+# disk, or nothing when it records none.
+#
+# $1 is the image path
+# $2 is the disk number
+imageSectorSize() {
+    local sfdiskminimumpartitionfilename=""
+    local sfdiskoriginalpartitionfilename=""
+    local sfdisklegacyoriginalpartitionfilename=""
+    sfdiskMinimumPartitionFileName "$1" "$2"
+    sfdiskPartitionFileName "$1" "$2"
+    sfdiskLegacyOriginalPartitionFileName "$1" "$2"
+    local candidate=""
+    for candidate in "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename"; do
+        [[ -r $candidate ]] || continue
+        awk '/^sector-size:/{print $2; exit}' "$candidate"
+        return
+    done
+}
 # Refuses a deploy when the target disk's logical sector size does not match the
 # sector size the image was captured with. Partition-table LBA units and
 # filesystem metadata bake in the source disk's logical sector size at capture
@@ -5682,22 +6046,10 @@ validateImageSectorSize() {
     local targetsectorsize=$(blockdev --getss $disk 2>/dev/null)
     # If the target size can't be read, don't introduce a new failure.
     [[ -z $targetsectorsize ]] && return 0
-    local sfdiskminimumpartitionfilename=""
-    local sfdiskoriginalpartitionfilename=""
-    local sfdisklegacyoriginalpartitionfilename=""
-    sfdiskMinimumPartitionFileName "$imagePath" "$disk_number"
-    sfdiskPartitionFileName "$imagePath" "$disk_number"
-    sfdiskLegacyOriginalPartitionFileName "$imagePath" "$disk_number"
-    local sfdiskfilename=""
-    local candidate=""
-    for candidate in "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename"; do
-        [[ -r $candidate ]] && sfdiskfilename="$candidate" && break
-    done
     # The source size is only known if the dump recorded it. With no dump, or a
     # pre-util-linux-2.35 dump that has no "sector-size:" line, the source size
     # is unknown; allow the deploy rather than guess and risk a wrong refusal.
-    local imagesectorsize=""
-    [[ -n $sfdiskfilename ]] && imagesectorsize=$(awk '/^sector-size:/{print $2; exit}' "$sfdiskfilename")
+    local imagesectorsize=$(imageSectorSize "$imagePath" "$disk_number")
     [[ -z $imagesectorsize ]] && return 0
     if [[ $imagesectorsize -ne $targetsectorsize ]]; then
         nvmeReformatToSectorSize "$disk" "$imagesectorsize" && return 0

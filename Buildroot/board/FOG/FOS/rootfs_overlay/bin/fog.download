@@ -1,6 +1,17 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
-. /bin/fog.checkin
+# A multicast deploy runs the firmware updates before fog.checkin, which joins
+# its session (fogproject#3147): a host that joined cannot reboot for a capsule
+# and join again. Such a deploy has fwfirst=mc, which an older FOS ignores.
+fwStep=""
+if [[ $fwfirst == mc ]]; then
+    . /usr/share/fog/lib/fwupd-funcs.sh
+    fwStageCheckIn && fwStep=1
+else
+    . /bin/fog.checkin
+    # fog.checkin sets fwfirst=0 when the server took the step away.
+    [[ $fwfirst == 1 ]] && fwStep=1
+fi
 # A deploy with fwfirst=1 runs the approved firmware updates first, on this
 # check-in (fogproject#2457 phase 4). It returns with the ESP unmounted, before
 # any disk is written, and whatever the per-device results are the deploy goes
@@ -8,12 +19,18 @@
 # images; the next PXE boot runs the same deploy, and the second pass verifies
 # the capsule. An ESP that stays mounted stops the deploy: it must not write the
 # disk under it.
-if [[ $fwfirst == 1 ]]; then
+if [[ $fwStep == 1 ]]; then
     . /usr/share/fog/lib/fwupd-funcs.sh
     fwRunUpdates
-    [[ -n $fwCapsuleStaged ]] && fwReboot
+    # The deploy goes on, so this is a warning in the log of its task
+    # (fogproject#3147). Not handleWarning: it holds the deploy for a minute.
+    # reportToServer expands backslashes, so they are doubled.
+    fwReport=${fwReport%$'\n'}
+    [[ -n $fwReport ]] && reportToServer warning "Firmware updates before the deploy:\n${fwReport//\\/\\\\}"
+    [[ -n $fwCapsuleStaged ]] && fwReboot "Boot from PXE again to continue deployment."
     [[ -n $fwEspBusy ]] && handleError "Could not unmount the EFI system partition after the firmware updates, so the deploy does not write the disk ($0)\n   Args Passed: $*"
 fi
+[[ $fwfirst == mc ]] && . /bin/fog.checkin
 . /bin/fog.checkimgvar
 hd=""
 disks=""
@@ -276,7 +293,14 @@ putDataBack() {
     echo "   +--------------------------------+"
     [[ $imgFormat -eq 1 || $imgLegacy -eq 1 ]] && echo "   |         Using Partimage        |" || echo "   |         Using Partclone        |"
     echo "   +--------------------------------+"
-    [[ $mc == yes ]] && usleep 10000000 || usleep 3000000
+    # The multicast wait gives the sender time to start. With the first stream
+    # open, mcConnectFirst has already waited, and the whole session now waits
+    # for this computer.
+    if [[ $mc != yes ]]; then
+        usleep 3000000
+    elif [[ $mcFirstOpen != yes ]]; then
+        usleep 10000000
+    fi
     case $imgType in
         dd)
             restorePartition "$hd" 1 "$imagePath/${img}*" "$mc"
@@ -320,6 +344,23 @@ else
 fi
 # The disk chosen at the client must still be the disk in $hd before the first write (#2419)
 verifySelectedDisk
+# The partition IDs that this deploy is about to replace, for the boot entry
+# cleanup in completeTasking() (fogproject#3567). Before every write to the
+# partition table, an NVMe reformat included.
+if [[ $cleanbootentries == 1 ]]; then
+    . /usr/share/fog/lib/bootentry-funcs.sh
+    if [[ $imgType == mpa ]]; then beSnapshot $disks; else beSnapshot "$hd"; fi
+fi
+# Multicast: join the session and see its first data before the disk is written,
+# so a computer that misses the start keeps its disk (fogproject#3538). An MBR
+# only deploy restores no stream.
+# A debug task keeps the old order: write first, connect later. debugPause waits
+# for a person at each step. With the stream open, that wait stalls every other
+# computer of the session, and then the sender drops this one.
+mcFirstOpen=""
+if [[ $mc == yes && $imgPartitionType != mbr && $isdebug != @([Yy][Ee][Ss]|[Yy]) ]]; then
+    mcConnectFirst "$imagePath"
+fi
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
 if [[ $imgPartitionType != mbr ]]; then
     putDataBack

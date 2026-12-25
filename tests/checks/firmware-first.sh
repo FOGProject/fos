@@ -68,6 +68,23 @@ cat >> "$SANDBOX/funcs.sh" <<'EOF'
 clearScreen() { :; }
 displayBanner() { :; }
 dots() { printf '%s... ' "$*"; }
+if [[ ${confirmreboot:-} == 1 ]]; then
+    rebootConfirmationPrompt() {
+        printf '%s\n' "$1"
+        echo "confirm" >> "$SANDBOX/order.log"
+        # The task is canceled while the console is waiting. The next
+        # Enter and the retry after a reboot failure may only reboot.
+        if [[ ! -e $SANDBOX/curl.before-confirm ]]; then
+            cp "$SANDBOX/curl.log" "$SANDBOX/curl.before-confirm"
+            cp "$SANDBOX/fwupdtool.calls" "$SANDBOX/fwupd.before-confirm"
+        fi
+        export FAKE_GO="No active task" FAKE_STAGE="No active task"
+        return 0
+    }
+    sleep() {
+        [[ $1 != 60 ]] || exit 0
+    }
+fi
 # The first imaging step of fog.download. The deploy is "reached" here: the log
 # keeps how many ESP mounts are still open, and nothing is written to a disk.
 stageContentImage() {
@@ -83,7 +100,10 @@ cat >> "$SANDBOX/fwupd-funcs.sh" <<'EOF'
 # Trust is checked by firmware-update.sh. Here both steps succeed.
 # fog.conf names a metadata file, as the real step leaves it, so the fwupdtool
 # double lists Releases.
+# FAKE_META_WHY: the metadata does not arrive, for this reason.
 fwLoadMetadata() {
+    fwMetaWhy=$FAKE_META_WHY
+    [[ -n $fwMetaWhy ]] && return 1
     mkdir -p "$lvfs"
     : > "$FIX/firmware.xml.zst"
     printf 'MetadataURI=file://%s\n' "$FIX/firmware.xml.zst" > "$SANDBOX/etc/fwupd/remotes.d/fog.conf"
@@ -109,7 +129,9 @@ echo 'echo "complete" >> "$SANDBOX/order.log"' > "$SANDBOX/nonimgcomplete.stub"
 {
     echo 'sysuuid=$(dmidecode -s system-uuid)'
     sed -n '/^checkin() {$/,/^}$/p' "$CHK"
-    echo 'checkin "sysuuid=${sysuuid}&mac=$mac&type=$type" Pre_Stage1.php'
+    echo 'poststring="sysuuid=${sysuuid}&mac=$mac&type=$type"'
+    grep -F '&fwfirst=1' "$CHK"
+    echo 'checkin "$poststring" Pre_Stage1.php'
 } | sed "s#/tmp/#$SANDBOX/tmp/#g" > "$SANDBOX/fog.checkin.stub"
 
 sed "s#^statefile=.*#statefile=\"$SANDBOX/fog.tls\"#" "$OVERLAY/bin/fog.curl" > "$STUBBIN/fog.curl"
@@ -122,10 +144,11 @@ cp "$HERE/../lib/curl-writeout.sh" "$SANDBOX/curl-writeout.sh"
 cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 . "$SANDBOX/curl-writeout.sh"
-data="" url="" out="" prev=""
+data="" url="" out="" prev="" fields=""
 for a in "$@"; do
     [[ $prev == --data ]] && data="$a"
     [[ $prev == -o ]] && out="$a"
+    [[ $prev == --data-urlencode ]] && fields+="$a"$'\n'
     prev="$a"
     url="$a"
 done
@@ -134,13 +157,21 @@ body="##" code=200
 case $url in
     *Pre_Stage1.php)
         n=$(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log")
-        body="##@GO"
+        body="${FAKE_GO:-##@GO}"
         if [[ -n $FAKE_CHECKIN_N && $n -le $FAKE_CHECKIN_N ]]; then
             body="$FAKE_CHECKIN_BODY"
             echo "checkin-hold" >> "$SANDBOX/order.log"
         else
             echo "checkin" >> "$SANDBOX/order.log"
         fi ;;
+    *service/mc_checkin.php)
+        # The firmware step of a multicast deploy. Anything else is wrong here:
+        # the check-in stub posts to Pre_Stage1.php.
+        [[ $data == *'&fwstage=1' ]] && echo "stage" >> "$SANDBOX/order.log"
+        body="${FAKE_STAGE:-##@GO}" ;;
+    *service/taskerror.php)
+        printf '%s' "$fields" >> "$SANDBOX/report.log"
+        echo "report" >> "$SANDBOX/order.log" ;;
     *service/firmware.php)
         if [[ $data == @* ]]; then
             n=$(ls "$SANDBOX"/fwpost.* 2>/dev/null | wc -l)
@@ -169,6 +200,9 @@ printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/sync"
 cat > "$STUBBIN/reboot" <<'EOF'
 #!/bin/bash
 echo "reboot" >> "$SANDBOX/order.log"
+if [[ ${confirmreboot:-} == 1 ]]; then
+    [[ $(grep -c '^reboot$' "$SANDBOX/order.log") -eq 2 ]] || exit 1
+fi
 exit 0
 EOF
 chmod +x "$STUBBIN"/*
@@ -217,8 +251,9 @@ jq --arg s "$COD_SUMMARY" '.Devices |= map(if .Plugin == "uefi_capsule" then .Su
 
 order() { tr '\n' ' ' < "$SANDBOX/order.log" 2> /dev/null; }
 clear_logs() {
-    rm -f "$SANDBOX"/order.log "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/usleep.calls \
-          "$SANDBOX"/lsblk.calls "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/fwpost.*
+    rm -f "$SANDBOX"/report.log "$SANDBOX"/order.log "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/usleep.calls \
+          "$SANDBOX"/lsblk.calls "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/fwpost.* \
+          "$SANDBOX"/curl.before-confirm "$SANDBOX"/fwupd.before-confirm
     : > "$SANDBOX/order.log"
 }
 # reset DEVICES: a new host. DEVICES is nocap, cod or orig.
@@ -233,6 +268,7 @@ reset() {
         *) cp "$FIXTURE_ORIG" "$FIX/getdevices.json" ;;
     esac
     FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST="" FAKE_UMOUNT_FAIL=""
+    FAKE_META_WHY="" FAKE_GO="" FWAFTER="" FAKE_STAGE="" CONFIRM_REBOOT=""
 }
 # The host restarts after a capsule run: /tmp is gone, the logs start again,
 # and the firmware applies each staged capsule. The ESP stays.
@@ -249,9 +285,11 @@ run() {
     OUT="$(
         set +u
         export PATH="$FWBIN:$STUBBIN:$PATH"
-        export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL
+        export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL FAKE_META_WHY FAKE_GO FAKE_STAGE
         export ORDER_LOG="$SANDBOX/order.log"
-        unset FWUPD_UEFI_ESP_PATH fwfirst
+        unset FWUPD_UEFI_ESP_PATH fwfirst fwafter confirmreboot
+        [[ -n $CONFIRM_REBOOT ]] && export confirmreboot="$CONFIRM_REBOOT"
+        [[ -n $FWAFTER ]] && export fwafter="$FWAFTER"
         [[ -n $FWFIRST ]] && export fwfirst="$FWFIRST"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" img=testimg
         bash "$SANDBOX/$1" < /dev/null
@@ -267,6 +305,12 @@ in_order() {
         [[ $o == *" $w "* ]] || { echo "no '$w' in the right place"; return; }
         o=" ${o#*" $w "}"
     done
+}
+# Every $@ is in the reports that went to the task log.
+report_has() {
+    local r w
+    r=$(cat "$SANDBOX/report.log" 2> /dev/null)
+    for w; do [[ $r == *"$w"* ]] || return 1; done
 }
 count() { grep -c "^$1\( \|\$\)" "$SANDBOX/order.log" 2> /dev/null; }
 esp_file() { [[ -e $SANDBOX/devs/sda1.fs/$1 ]]; }
@@ -320,6 +364,7 @@ run fog.download
 why=$(in_order checkin scan post install scan post umount checkimgvar deploy)
 [[ $(count checkin) -eq 1 && $(count reboot) -eq 0 && $(count complete) -eq 0 ]] || why=$(join_why "$why" "counts checkin/reboot/complete: $(count checkin)/$(count reboot)/$(count complete)")
 [[ $(order) == *"deploy mounts=0 " ]] || why=$(join_why "$why" "the ESP was still mounted at the deploy")
+[[ $(count report) -eq 0 ]] || why=$(join_why "$why" "a clean run reported '$(cat "$SANDBOX/report.log")'")
 [[ $OUT == *"Firmware Update Results"* && $RC == 0 ]] || why=$(join_why "$why" "no results table or the deploy did not start")
 note "fwfirst=1, no capsule: check-in, firmware installs and posts, ESP unmounted, then the deploy" "$why"
 
@@ -357,7 +402,10 @@ FAKE_AFTER=same
 run fog.download
 why=$(in_order install scan post umount deploy)
 [[ $OUT == *"failed"* ]] || why=$(join_why "$why" "the failure is not in the results")
-note "a failed install still deploys" "$why"
+[[ $(count report) -eq 1 ]] || why=$(join_why "$why" "$(count report) reports, not 1")
+report_has "type=warning" "Firmware updates before the deploy:" ": failed: " || why=$(join_why "$why" "the report is '$(cat "$SANDBOX/report.log" 2> /dev/null)'")
+[[ -z $(in_order report deploy) && ! $(cat "$SANDBOX/usleep.calls" 2> /dev/null) == *60000000* ]] || why=$(join_why "$why" "the report held the deploy, or came after it")
+note "a failed install still deploys, and the task log gets one warning" "$why"
 
 # 9. A BitLocker volume skips the capsule, and the deploy goes on.
 reset cod
@@ -367,7 +415,8 @@ run fog.download
 why=$(in_order checkin scan post umount deploy)
 [[ $OUT == *"BitLocker"* ]] || why=$(join_why "$why" "no BitLocker reason")
 [[ $(count reboot) -eq 0 && $(count "install uefi_capsule") -eq 0 ]] || why=$(join_why "$why" "staged a capsule")
-note "a BitLocker skip still deploys" "$why"
+report_has "type=warning" "BitLocker volume" || why=$(join_why "$why" "no warning in the task log")
+note "a BitLocker skip still deploys, and the task log says so" "$why"
 
 # 10. No ESP skips the capsule, and the deploy goes on.
 reset cod
@@ -454,6 +503,156 @@ why=""
 [[ $OUT == *"Could not unmount the EFI system partition"* && $OUT != *"An error has been detected"* ]] || why="the task did not print its line, or it raised an error"
 [[ $(count complete) -eq 1 ]] || why=$(join_why "$why" "the task did not complete")
 note "an unmount failure in a Firmware Update task prints a line and completes" "$why"
+
+# 17. No metadata: the deploy goes on, and the task log says why. A backslash in
+# the reason arrives as it is.
+reset nocap
+host_windows
+FWFIRST=1
+FAKE_META_WHY='HTTP 404 for firmware.xml.zst a\nb'
+run fog.download
+why=$(in_order checkin report checkimgvar deploy)
+report_has "type=warning" 'No firmware updates: HTTP 404 for firmware.xml.zst a\nb' || why=$(join_why "$why" "the report is '$(cat "$SANDBOX/report.log" 2> /dev/null)'")
+note "no metadata: the deploy goes on, and the task log says why" "$why"
+
+# 18. "##@GO nofirmware": the server took the step away. FOS said it had the
+# step, does no firmware work, reports nothing, and deploys.
+reset nocap
+host_windows
+FWFIRST=1
+FAKE_GO="##@GO nofirmware"
+run fog.download
+why=""
+[[ $(order) == "checkin checkimgvar deploy mounts=0 " && ! -e $SANDBOX/fwupdtool.calls ]] || why="order is '$(order)'"
+grep -q 'Pre_Stage1.php.*&fwfirst=1' "$SANDBOX/curl.log" || why=$(join_why "$why" "the check-in did not say fwfirst=1")
+note "##@GO nofirmware: no firmware step, no report, then the deploy" "$why"
+
+# 19. A deploy without the step does not send fwfirst.
+reset nocap
+host_windows
+run fog.download
+why=""
+grep -q 'fwfirst' "$SANDBOX/curl.log" && why="the check-in sent fwfirst"
+note "a deploy without the firmware step does not send fwfirst" "$why"
+
+# 19. fwafter=1 (fogproject#3147): the update follows a deploy in the same boot.
+# No prompt, and its own answer replaces the one the deploy left for S99fog.
+reset nocap
+host_windows
+FWAFTER=1
+echo 0 > "$SANDBOX/tmp/shutdown.fog"
+echo 'echo "complete" >> "$SANDBOX/order.log"; serverShutdown=1' > "$SANDBOX/nonimgcomplete.stub"
+run fog.fwupdate
+why=$(in_order checkin scan post install scan post complete)
+[[ $OUT != *"Press [Enter]"* ]] || why=$(join_why "$why" "it waits at the prompt")
+[[ $(cat "$SANDBOX/tmp/shutdown.fog") == 1 ]] || why=$(join_why "$why" "shutdown.fog is '$(cat "$SANDBOX/tmp/shutdown.fog")'")
+note "after a deploy: no prompt, and the firmware task decides the final action" "$why"
+
+# 20. The same with a capsule: the reboot comes first, and the task log says
+# that the result is still open.
+reset cod
+host_windows
+FWAFTER=1
+echo 0 > "$SANDBOX/tmp/shutdown.fog"
+run fog.fwupdate
+why=$(in_order checkin report reboot)
+[[ $(count complete) -eq 0 ]] || why=$(join_why "$why" "the task completed before the capsule was judged")
+report_has "type=warning" "The result is not verified" || why=$(join_why "$why" "the report is '$(cat "$SANDBOX/report.log" 2> /dev/null)'")
+note "after a deploy, with a capsule: the task log says the result is open, then the reboot" "$why"
+
+# 21. A Firmware Update task of its own keeps its prompt, sends no such report
+# and leaves shutdown.fog alone.
+reset nocap
+host_windows
+run fog.fwupdate
+why=""
+[[ $OUT == *"Press [Enter]"* ]] || why="no prompt"
+[[ ! -e $SANDBOX/tmp/shutdown.fog && $(count report) -eq 0 ]] || why=$(join_why "$why" "it wrote shutdown.fog or a report")
+note "a Firmware Update task without a deploy is unchanged" "$why"
+
+# 22. fwfirst=mc (fogproject#3147): a multicast deploy updates before the
+# check-in that joins its session, and that check-in does not ask again.
+reset nocap
+host_windows
+FWFIRST=mc
+run fog.download
+why=$(in_order stage scan post install scan post umount checkin checkimgvar deploy)
+[[ $(count stage) -eq 1 && $(count checkin) -eq 1 && $(count reboot) -eq 0 ]] || why=$(join_why "$why" "counts stage/checkin/reboot: $(count stage)/$(count checkin)/$(count reboot)")
+grep -q 'fwfirst' "$SANDBOX/curl.log" && why=$(join_why "$why" "a check-in sent fwfirst")
+note "multicast: the firmware step, then one check-in that joins, then the deploy" "$why"
+
+# 23. A capsule: the host reboots and has not joined.
+reset cod
+host_windows
+FWFIRST=mc
+run fog.download
+why=$(in_order stage scan post install scan post umount reboot)
+[[ $(count checkin) -eq 0 && $(count deploy) -eq 0 ]] || why=$(join_why "$why" "joined or deployed before the capsule reboot")
+note "multicast, capsule staged: the reboot comes before the host joins" "$why"
+
+# 24. The next boot judges the capsule, then joins.
+next_boot applied
+FWFIRST=mc
+run fog.download
+why=$(in_order stage scan post umount checkin checkimgvar deploy)
+[[ $(count reboot) -eq 0 && $OUT == *"Checking the capsules staged before the reboot"* ]] || why=$(join_why "$why" "no second pass, or a second reboot")
+note "multicast, back from the capsule reboot: second pass, then the host joins" "$why"
+
+# 25. The server leaves the step out.
+reset nocap
+host_windows
+FWFIRST=mc
+FAKE_STAGE="##@GO nofirmware"
+run fog.download
+why=""
+[[ $(order) == "stage checkin checkimgvar deploy mounts=0 " && ! -e $SANDBOX/fwupdtool.calls ]] || why="order is '$(order)'"
+note "multicast, ##@GO nofirmware: no firmware step, the host joins" "$why"
+
+# 26. No usable answer: the host does not wait for firmware for ever.
+reset nocap
+host_windows
+FWFIRST=mc
+FAKE_STAGE="Failed to update Task"
+run fog.download
+why=""
+[[ $(count stage) -eq 10 && $(count checkin) -eq 1 && $(count scan) -eq 0 && $(order) == *"checkin checkimgvar deploy mounts=0 " ]] || why="order is '$(order)'"
+[[ $OUT == *"No firmware updates: "*"Failed to update Task"* ]] || why=$(join_why "$why" "no reason on the screen")
+note "multicast, no usable answer: ten tries, then the host joins" "$why"
+
+# 27. ##@FAIL: the session started without the host. The task fails with the
+# server's reason, and the disk is not touched.
+reset nocap
+host_windows
+FWFIRST=mc
+FAKE_GO="##@FAIL The multicast session started"
+run fog.download
+why=$(in_order stage scan umount checkin report)
+[[ $(count deploy) -eq 0 && $(count checkin) -eq 1 ]] || why=$(join_why "$why" "it deployed or asked again")
+report_has "type=error" "The multicast session started" || why=$(join_why "$why" "the report is '$(cat "$SANDBOX/report.log" 2> /dev/null)'")
+grep -q '##@FAIL' "$SANDBOX/report.log" && why=$(join_why "$why" "the report has the marker")
+note "##@FAIL: the task fails with the reason, before the deploy" "$why"
+
+# Cancellation during confirmation, reached through each real reboot caller.
+# No server call, install, completion or imaging may follow the first Enter.
+for workflow in standalone after-deploy first-unicast first-multicast; do
+    reset cod
+    host_windows
+    CONFIRM_REBOOT=1
+    script=fog.fwupdate
+    case $workflow in
+        after-deploy) FWAFTER=1 ;;
+        first-unicast) script=fog.download; FWFIRST=1 ;;
+        first-multicast) script=fog.download; FWFIRST=mc ;;
+    esac
+    run "$script"
+    why=$(in_order install umount confirm reboot confirm reboot)
+    [[ $(order) == *" confirm reboot confirm reboot " ]] || why=$(join_why "$why" "activity after confirmation: $(order)")
+    cmp -s "$SANDBOX/curl.before-confirm" "$SANDBOX/curl.log" || why=$(join_why "$why" "a server call followed confirmation")
+    cmp -s "$SANDBOX/fwupd.before-confirm" "$SANDBOX/fwupdtool.calls" || why=$(join_why "$why" "fwupd ran after confirmation")
+    [[ $(count complete) -eq 0 && $(count deploy) -eq 0 && $RC == 0 ]] || why=$(join_why "$why" "the task completed or continued")
+    [[ $OUT != *"Press [Enter] key to continue"* ]] || why=$(join_why "$why" "the old timed prompt also ran")
+    note "$workflow: confirming after cancellation only reboots, including retry" "$why"
+done
 
 echo
 echo "$PASS passed, $FAIL failed"
