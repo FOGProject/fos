@@ -262,9 +262,10 @@ fwNvramVerify() {
     if [[ -n $fwNvramForeign ]]; then
         # The scope contains the server address. The server does not send the
         # address that staged the update, so FOS cannot prove whose entry it is.
+        # An entry of our own proves that this one is not ours: then only say it.
         name=${fwNvramForeign##*/}
         fwNvramSay "${name%%-*} starts a FOG firmware update that was staged by another task, or with another server address or MAC address. FOS did not remove it. Boot with the address that staged it, or delete the entry in the firmware setup."
-        rc=1
+        [[ -n $fwNvramEntry ]] || rc=1
     fi
     fwNvramReportStatus || return 1
     mapfile -t esps < <(fwFindEsps)

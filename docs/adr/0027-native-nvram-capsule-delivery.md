@@ -151,7 +151,8 @@ to the task log.
 The folder name depends on the server address and the MAC address. The server
 does not send the values that staged the update. If one of them changed, the
 verification finds a boot entry that it cannot prove to be its own. It keeps
-that entry, fails and says why. Hardware qualification of the full flow is
+that entry, fails and says why. When it finds its own entry too, it only says
+so. Hardware qualification of the full flow is
 still open.
 
 For the host-side OVMF probe, install QEMU, OVMF, python3-virt-firmware,

@@ -207,6 +207,18 @@ web=https://fog.example/fog/
 fwNvramVerify 42 > /dev/null
 clean
 
+# An old entry of another task beside our own: it stays, and it does not fail
+# the verification of this task.
+staged
+abandoned="$sbEfiVarDir/Boot00AA-$fwNvramGlobal"
+LC_ALL=C sed 's/\(d\x00\\\x00\)[0-9a-f]\x00/\1z\x00/' "$fixtureBoot" > "$abandoned"
+! cmp -s "$fixtureBoot" "$abandoned"
+fwNvramVerify 42 > /dev/null
+[[ -f $abandoned && ! -f $fixtureBoot ]]
+grep 'warning Boot00AA starts a FOG firmware update' "$scratch/reports" > /dev/null
+rm -- "$abandoned"
+clean
+
 # The status and the time in the update variable are reported before it goes.
 # $1 is the status byte, $2 the time of the attempt.
 verifyStatus() {
