@@ -50,8 +50,8 @@ fi
 sbverify --cert fixture.pem approved.efi
 virt-fw-vars -i "$blank" --enroll-cert fixture.pem --no-microsoft --secure-boot \
     --add-db "$owner" fixture.pem -o db.fd
-virt-fw-vars -i "$ms" --add-mok "$owner" fixture.pem --set-shim-verbose -o mok.fd
-virt-fw-vars -i "$ms" --set-shim-verbose -o no-mok.fd
+virt-fw-vars -i "$ms" --add-mok "$owner" fixture.pem -o mok.fd
+virt-fw-vars -i "$ms" -o no-mok.fd
 
 boot_probe() {
     local mode=$1 log=$2 status=0 disk
@@ -59,7 +59,7 @@ boot_probe() {
     if [[ $mode == db-malformed ]]; then
         disk="$scratch/$mode/esp-disk.img"
     fi
-    timeout 35 qemu-system-x86_64 -accel tcg -machine q35,smm=on -m 256 \
+    timeout "${FOG_OVMF_TIMEOUT:-35}" qemu-system-x86_64 -accel tcg -machine q35,smm=on -m 256 \
         -display none -vga none -serial stdio -monitor none -nic none -no-reboot \
         -global driver=cfi.pflash01,property=secure,value=on \
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$code" \
@@ -124,8 +124,15 @@ index = variables.add_boot_entry(
     "FOS one-time helper probe", DevicePath.filepath(directory + image_name), options
 )
 variables.set_boot_next(index)
+vendor = uuid.UUID("0abba7dc-e516-4167-bbf5-4d9d1c739416")
+if mode in ("db-signed", "mok-shim"):
+    # The physical no-capsule probe uses the helper's own persistent log.
+    # BootNext consumption alone also occurs when an image is refused.
+    name = "FWUPDATE_VERBOSE"
+    variables[name] = efivar.EfiVar(
+        ucs16.from_string(name), guid=vendor, attr=7, data=b"\x01"
+    )
 if mode == "db-malformed":
-    vendor = uuid.UUID("0abba7dc-e516-4167-bbf5-4d9d1c739416")
     fixture = uuid.UUID("30aff962-e57c-4c57-bda4-54062f7d8ec7")
     name = f"fwupd-{fixture}-0"
     capsule = Path(mode, "disk", "EFI", "fog-fwupd", "fw", f"fwupd-{fixture}.cap")
@@ -173,7 +180,7 @@ PY
             # The firmware denies the image itself. The shim starts, and then
             # reports that it could not verify the helper.
             if [[ $mode == *shim* ]]; then
-                grep -q 'Verification failed: Security Policy Violation' "$mode/run.log" || return 1
+                grep -Eq 'Verification failed: (Security Policy Violation|\(0x1A\) Security Violation)' "$mode/run.log" || return 1
             else
                 grep -q 'FOS one-time helper probe.*Access Denied' "$mode/run.log" || return 1
             fi
@@ -183,6 +190,18 @@ PY
             ;;
         *) [[ $(grep -c 'fwupd-efi version' "$mode/run.log") == 1 ]] || return 1 ;;
     esac
+    if [[ $mode == db-signed || $mode == mok-shim ]]; then
+        python3 - "$mode" <<'PY'
+import sys
+
+from virt.firmware.varstore.edk2 import Edk2VarStore
+
+variables = Edk2VarStore(sys.argv[1] + "/vars.fd").get_varlist()
+assert not any(str(name).startswith("fwupd-") for name in variables)
+log = bytes(variables["FWUPDATE_DEBUG_LOG"].data).decode("utf-16-le")
+assert "fwupd-efi version" in log and "No updates to process" in log, log
+PY
+    fi
     if [[ $mode == db-malformed ]]; then
         grep -q 'Invalid capsule size' "$mode/run.log"
         grep -q 'Could not build update list' "$mode/run.log"
@@ -193,7 +212,10 @@ PY
             return 1
         fi
     fi
-    grep -q 'UEFI QEMU' "$mode/run.log"
+    # On a Shim rejection the console can wait for acknowledgement.
+    if [[ $mode != mok-shim-*-refused ]]; then
+        grep -q 'UEFI QEMU' "$mode/run.log"
+    fi
     echo "$mode passed"
 }
 

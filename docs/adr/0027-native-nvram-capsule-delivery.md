@@ -148,12 +148,24 @@ before it deletes the entry. It never leaves an empty `BootOrder`. Before the
 cleanup, `fwNvramVerify` writes the status and the time in the update variable
 to the task log.
 
-The folder name depends on the server address and the MAC address. The server
-does not send the values that staged the update. If one of them changed, the
-verification finds a boot entry that it cannot prove to be its own. It keeps
-that entry, fails and says why. When it finds its own entry too, it only says
-so. Hardware qualification of the full flow is
-still open.
+The staging folder is derived from the server URL, MAC address and task ID.
+FOS sends its hash as `nvramScopeHash` with the native write grant. Core
+stores it in the same grant and returns it as `fwnvramhash` alongside the
+original `fwnvramtask` and the fresh verification proof. Verification uses
+the recorded hash even if the server URL changed. A missing or malformed
+association, ambiguous matching entry, or foreign-only boot entry leaves the
+task open. A foreign entry beside the matching entry remains untouched.
+
+The `nvramScope` policy capability is required for new NVRAM staging. Older
+FOS can still use its original grant and verify on its original path. Use the
+original FOS build to finish an in-flight legacy NVRAM grant without a stored
+scope. Capsule-on-Disk uses the same grant and verification format as before.
+
+For the Lenovo BootNext-only probe, the signed helper's native
+`FWUPDATE_DEBUG_LOG` proves execution without an update variable or capsule.
+The OVMF firmware-db and Shim/MOK cases assert that the log reports no updates.
+The physical probe and the actual firmware-update qualification are separate
+open items. The `modify-bootorder` check stays in place.
 
 For the host-side OVMF probe, install QEMU, OVMF, python3-virt-firmware,
 sbsigntools, gdisk, dosfstools and mtools. Set `FOG_OVMF_LOG_DIR` to an
@@ -168,7 +180,10 @@ the Core installer. Use disposable test keys when generating fixtures.
 - [x] Agree on the package, supported architectures and signing approach.
 - [x] Build the unsigned x64 helper from pinned sources and test both trust paths in OVMF without staging a capsule.
 - [x] Prepare server-side signing and delivery in a separate fogproject Draft PR.
-- [ ] Implement native staging and the delivery-mode admission checks.
-- [ ] Run automated tests and the OVMF Secure Boot and recovery cases.
-- [ ] Qualify the P53 and M70q on the same recorded Core/FOS pair.
+- [x] Implement native staging and the delivery-mode admission checks.
+- [x] Bind verification cleanup to the hash saved with the original grant.
+- [x] Complete paired regression and the OVMF cases.
+- [ ] Complete CI on the follow-up heads.
+- [ ] Run the no-capsule BootNext probe on the P53 and M70q separately.
+- [ ] Qualify actual firmware updates on the same recorded Core/FOS pair.
 - [ ] Integrate the qualified revision and evidence into T13.

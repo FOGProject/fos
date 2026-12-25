@@ -46,6 +46,10 @@ tests/ovmf-fwupd-helper.sh fwupdx64.efi shimx64.efi OVMF_CODE.secboot.fd OVMF_VA
 ```
 
 Set `FOG_OVMF_LOG_DIR` to an existing directory to keep the logs.
+Set `FOG_OVMF_TIMEOUT` in seconds if the emulator needs more time. The
+capsule-free firmware `db` and Shim/MOK cases also read back the helper's
+persistent debug log, which is the execution evidence used by the physical
+BootNext probe.
 
 ## golden/ — output differential harness
 

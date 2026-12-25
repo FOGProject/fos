@@ -28,6 +28,7 @@ mac=02:00:00:00:24:01
 fogtoken=$(printf 'a%.0s' {1..64})
 fwNvramDirect=1
 fwNvramScope 42
+stagedHash=$fwNvramScopeHash
 
 device=$(printf 'c%.0s' {1..40})
 sha=$(printf 'b%.0s' {1..64})
@@ -64,7 +65,7 @@ umount() { mv "$1/EFI" "$FWUPD_UEFI_ESP_PATH/"; }
 fog.curl() {
     local request
     request=$(cat)
-    [[ $request == *'&delivery=nvram&fogtoken='* && $1 == --strict ]] || return 1
+    [[ $request == *"&delivery=nvram&nvramScopeHash=$stagedHash&fogtoken="* && $1 == --strict ]] || return 1
     printf '%s' "$grantCode"
 }
 efiPath() {
@@ -196,16 +197,33 @@ rm -- "$dir/fw"
 fwNvramCleanup "$FWUPD_UEFI_ESP_PATH"
 clean
 
-# The server has another address at verification: the entry of the old address
-# stays, and the verification fails and says why.
+# The current URL would find the wrong directory. Only the original grant's
+# hash may select the staging directory, including after a partial power cut.
 staged
 web=https://192.0.2.7/fog/
+wrongHash=$(printf '%s' "$web|${mac,,}|42" | sha256sum)
+wrongHash=${wrongHash%% *}
 refused fwNvramVerify 42
+refused fwNvramVerify 42 "../$stagedHash"
+refused fwNvramVerify "" "$stagedHash"
+refused fwNvramVerify 42 "$wrongHash"
 [[ -f $fixtureBoot && -f $info && -f $dir/fwupdx64.efi ]]
-grep 'warning Boot0009 starts a FOG firmware update .* another server address' "$scratch/reports" > /dev/null
-web=https://fog.example/fog/
-fwNvramVerify 42 > /dev/null
+grep 'warning The verification boot did not provide a valid NVRAM grant' "$scratch/reports" > /dev/null
+grep 'warning Boot0009 points to a different FOG EFI directory' "$scratch/reports" > /dev/null
+cp "$fixtureBoot" "$sbEfiVarDir/Boot000A-$fwNvramGlobal"
+refused fwNvramVerify 42 "$stagedHash"
+[[ -f $fixtureBoot && -f $info && -f $dir/fwupdx64.efi ]]
+rm -- "$sbEfiVarDir/Boot000A-$fwNvramGlobal"
+fwNvramVerify 42 "$stagedHash" > /dev/null
 clean
+web=https://fog.example/fog/
+staged
+rm -- "$fixtureBoot"
+touch "$dir/fwupdx64.efi.AB12CD"
+web=https://192.0.2.7/fog/
+fwNvramVerify 42 "$stagedHash" > /dev/null
+clean
+web=https://fog.example/fog/
 
 # An old entry of another task beside our own: it stays, and it does not fail
 # the verification of this task.
@@ -213,9 +231,9 @@ staged
 abandoned="$sbEfiVarDir/Boot00AA-$fwNvramGlobal"
 LC_ALL=C sed 's/\(d\x00\\\x00\)[0-9a-f]\x00/\1z\x00/' "$fixtureBoot" > "$abandoned"
 ! cmp -s "$fixtureBoot" "$abandoned"
-fwNvramVerify 42 > /dev/null
+fwNvramVerify 42 "$stagedHash" > /dev/null
 [[ -f $abandoned && ! -f $fixtureBoot ]]
-grep 'warning Boot00AA starts a FOG firmware update' "$scratch/reports" > /dev/null
+grep 'warning Boot00AA points to a different FOG EFI directory' "$scratch/reports" > /dev/null
 rm -- "$abandoned"
 clean
 
@@ -231,7 +249,7 @@ verifyStatus() {
         printf "$1"
         efiPath "fw\\$cap"
     } > "$info"
-    fwNvramVerify 42 > /dev/null
+    fwNvramVerify 42 "$stagedHash" > /dev/null
     clean
 }
 verifyStatus '\2\0\0\0' '\352\7\14\31\13\66\5'

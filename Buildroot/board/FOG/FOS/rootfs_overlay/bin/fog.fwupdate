@@ -48,12 +48,13 @@ if [[ -n ${fwmaintenance-} && ( $web != https://* || ! ${fogtoken-} =~ ^[0-9a-f]
     handleError "Temporary firmware updates need the server's secure connection and a boot proof."
     exit 1
 fi
-if [[ ${fwmaintenance-} == update || -n ${fwnvramtask-} ]]; then
+if [[ ${fwmaintenance-} == update || -n ${fwnvramtask-} || -n ${fwnvramhash-} ]]; then
     . /usr/share/fog/lib/secureboot-funcs.sh
     . /usr/share/fog/lib/fwupd-nvram.sh
 fi
 if [[ ${fwmaintenance-} == verify ]]; then
-    if [[ -n ${fwnvramtask-} ]] && ! fwNvramVerify "$fwnvramtask"; then
+    if [[ -n ${fwnvramtask-} || -n ${fwnvramhash-} ]] &&
+        ! fwNvramVerify "${fwnvramtask-}" "${fwnvramhash-}"; then
         echo " * EFI cleanup could not be verified. The maintenance task stays open."
         exit 1
     fi

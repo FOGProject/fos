@@ -257,22 +257,28 @@ fwNvramStage() {
 }
 
 fwNvramVerify() {
-    local task=$1 esp name rc=0
+    local task=$1 hash=${2-} esp name rc=0
     local -a esps
-    fwNvramScope "$task" && sbEnsureEfiVars || return 1
-    fwNvramBootEntry || return 1
+    if [[ ! $task =~ ^[1-9][0-9]{0,18}$ || ! $hash =~ ^[0-9a-f]{64}$ ]]; then
+        fwNvramSay "The verification boot did not provide a valid NVRAM grant and EFI directory hash for this maintenance task."
+        return 1
+    fi
+    fwNvramScopeHash=$hash
+    fwNvramRelative="EFI/fog-fwupd/$hash"
+    sbEnsureEfiVars || return 1
+    if ! fwNvramBootEntry; then
+        fwNvramSay "FOS could not identify a unique EFI boot entry for the NVRAM grant."
+        return 1
+    fi
     if [[ -n $fwNvramForeign ]]; then
-        # The scope contains the server address. The server does not send the
-        # address that staged the update, so FOS cannot prove whose entry it is.
-        # An entry of our own proves that this one is not ours: then only say it.
         name=${fwNvramForeign##*/}
-        fwNvramSay "${name%%-*} starts a FOG firmware update that was staged by another task, or with another server address or MAC address. FOS did not remove it. Boot with the address that staged it, or delete the entry in the firmware setup."
+        fwNvramSay "${name%%-*} points to a different FOG EFI directory than the NVRAM grant. FOS did not remove that entry."
         [[ -n $fwNvramEntry ]] || rc=1
     fi
     fwNvramReportStatus || return 1
     mapfile -t esps < <(fwFindEsps)
     [[ ${#esps[@]} == 1 ]] || return 1
-    esp=$(mktemp -d /tmp/fog-nvram-esp.XXXXXXXX) || return 1
+    esp=$(mktemp -d -t fog-nvram-esp.XXXXXXXX) || return 1
     if ! mount -t vfat -o rw "${esps[0]}" "$esp"; then
         rmdir -- "$esp"
         return 1

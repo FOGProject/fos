@@ -179,7 +179,7 @@ fwMaintenancePolicy() {
     fwDecisions=$(jq -er 'select(.recovery == 1 and .fwapproval == "required") | .fwdecisions | @base64d | fromjson | select(type == "array")' "$policy") || return
     fwDecisionsBad=""
     fwRecoveryProtocol=1
-    fwNvramTask=$(jq -r '.nvramTask // empty' "$policy")
+    fwNvramTask=$(jq -r 'select(.nvramScope == 1) | .nvramTask // empty' "$policy")
 }
 
 fwGrantWrite() {
@@ -189,6 +189,10 @@ fwGrantWrite() {
     [[ ${fwRecoveryProtocol-} == 1 ]] || return 1
     local request="action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")&device=$(urlEncode "$device")"
     [[ -z $delivery ]] || request+="&delivery=$(urlEncode "$delivery")"
+    if [[ $delivery == nvram ]]; then
+        [[ ${fwNvramScopeHash-} =~ ^[0-9a-f]{64}$ ]] || return 1
+        request+="&nvramScopeHash=$fwNvramScopeHash"
+    fi
     code=$(fwMaintenanceRequest "$request" -o /dev/null) || return 1
     [[ $code == 204 ]]
 }
