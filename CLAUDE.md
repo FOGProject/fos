@@ -224,6 +224,7 @@ tests/checks/udhcpc6-resolv.sh       # default6.script: untagged nameserver/sear
 tests/checks/udpcast-ipv6.sh         # udpcast comes from the FOGProject/udpcast release, hash pinned, old patches 0002-0004 gone; built udp-receiver has the IPv6 text (UDP_RECEIVER=); writeImage() strips [] from the rendezvous address
 tests/checks/mdraid-gate.sh          # md arrays auto-assemble only with mdraid=true (forums 18202)
 tests/checks/firmware-raid.sh        # Intel firmware RAID assembles without mdraid=true; getHardDisk skips held members; no disk behind a RAID-mode controller names it and AHCI (fogproject#2269)
+tests/checks/fwupd-patch-applies.sh  # FOS's fwupd patches apply to the fwupd that Buildroot pins, with no fuzz; hash-checked download, SKIP without network (ADR-0027)
 tests/checks/nvme-remap-patch.sh     # linux.patch carries intel-nvme-remap with the Endless fixup and the ahci hunk; -b: linked into vmlinux (ADR-0024)
 tests/checks/multicast-receiver.sh    # udp-receiver gets --start-timeout from mcastMaxWait; an empty stream says no sender answered (fos#48)
 tests/checks/multicast-connect-first.sh  # a multicast deploy joins the session and sees the right first stream before preparePartitions; writeImage() takes the open stream; mcFindFirstFile() agrees with the real restore order for each image layout (fogproject#3538)
