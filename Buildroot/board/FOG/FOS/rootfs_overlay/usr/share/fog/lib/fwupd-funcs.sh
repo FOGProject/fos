@@ -934,7 +934,7 @@ fwRunUpdates() {
                 bitlocker=no
                 if fwHasBitLocker; then
                     bitlocker=yes
-                elif fwNvramPrepare; then
+                elif fwNvramPrepare "${esps[0]}"; then
                     export FWUPD_EFIAPPDIR=$fwNvramAssets
                 fi
             fi

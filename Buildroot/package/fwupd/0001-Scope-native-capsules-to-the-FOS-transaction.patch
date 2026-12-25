@@ -236,3 +236,39 @@ Capsule-on-Disk and installed-system paths intact.
  	if (!fu_uefi_bootmgr_bootnext(efivars, esp, bootmgr_desc, bootmgr_flags, error))
  		return FALSE;
  
+--- a/libfwupdplugin/fu-efi-hard-drive-device-path.c
++++ b/libfwupdplugin/fu-efi-hard-drive-device-path.c
+@@ -350,6 +350,33 @@
+ 
+ 	g_return_val_if_fail(FU_IS_VOLUME(volume), NULL);
+ 	g_return_val_if_fail(error == NULL || *error == NULL, NULL);
++
++	/* A mounted ESP supplied by FOS has no udisks partition proxy. */
++	if (g_getenv("FWUPD_FOS_ONESHOT") != NULL) {
++		const gchar *geometry = g_getenv("FWUPD_FOS_ESP_GEOMETRY");
++		g_auto(GStrv) fields = geometry != NULL ? g_strsplit(geometry, ",", -1) : NULL;
++		guint64 partition = 0;
++		if (fields == NULL || g_strv_length(fields) != 4) {
++			g_set_error_literal(error,
++					    FWUPD_ERROR,
++					    FWUPD_ERROR_NOT_SUPPORTED,
++					    "FOS requires the mounted GPT ESP geometry");
++			return NULL;
++		}
++		if (!fwupd_guid_from_string(fields[0],
++					    &self->partition_signature,
++					    FWUPD_GUID_FLAG_MIXED_ENDIAN,
++					    error) ||
++		    !fu_strtoull(fields[1], &partition, 1, G_MAXUINT32, FU_INTEGER_BASE_10, error) ||
++		    !fu_strtoull(fields[2], &self->partition_start, 1, G_MAXUINT64, FU_INTEGER_BASE_10, error) ||
++		    !fu_strtoull(fields[3], &self->partition_size, 1, G_MAXUINT64, FU_INTEGER_BASE_10, error))
++			return NULL;
++		self->partition_number = partition;
++		self->partition_format =
++		    FU_EFI_HARD_DRIVE_DEVICE_PATH_PARTITION_FORMAT_GUID_PARTITION_TABLE;
++		self->signature_type = FU_EFI_HARD_DRIVE_DEVICE_PATH_SIGNATURE_TYPE_GUID;
++		return g_steal_pointer(&self);
++	}
+ 
+ 	/* common to both */
+ 	block_size = fu_volume_get_block_size(volume, &error_local);

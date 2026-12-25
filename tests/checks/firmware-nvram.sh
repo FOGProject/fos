@@ -28,6 +28,19 @@ mac=02:00:00:00:24:01
 fogtoken=$(printf 'a%.0s' {1..64})
 fwNvramDirect=1
 fwNvramScope 42
+partFixture="$scratch/block/disk/esp"
+mkdir -p "$partFixture" "$partFixture/../queue"
+ln -s "$partFixture" "$scratch/block/8:1"
+printf '1\n' > "$partFixture/partition"
+printf '2048\n' > "$partFixture/start"
+printf '65536\n' > "$partFixture/size"
+printf '4096\n' > "$partFixture/../queue/logical_block_size"
+lsblk() { printf '8:1\n'; }
+blkid() { printf 'ID_PART_ENTRY_UUID=70c2cbbe-d898-4c0b-aa03-a0fb82a8640b\n'; }
+fwNvramGeometry=$(fwNvramEspGeometry /dev/example "$scratch/block")
+[[ $fwNvramGeometry == 70c2cbbe-d898-4c0b-aa03-a0fb82a8640b,1,256,8192 ]]
+printf '2049\n' > "$partFixture/start"
+if fwNvramEspGeometry /dev/example "$scratch/block"; then exit 1; fi
 
 device=$(printf 'c%.0s' {1..40})
 sha=$(printf 'b%.0s' {1..64})

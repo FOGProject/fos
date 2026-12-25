@@ -18,10 +18,32 @@ fwNvramAsset() {
         --max-time 30 --max-filesize 2097152 -o "$2" "${web}$1" && [[ -s $2 ]]
 }
 
+# Kernel start/size are in 512-byte sectors. UEFI's hard-drive device
+# path uses the parent disk's logical sectors, including for 4Kn devices.
+fwNvramEspGeometry() {
+    local dev=$1 sysfs="${2:-/sys/dev/block}" mm part uuid number start size logical ratio
+    mm=$(lsblk -dnro MAJ:MIN -- "$dev") || return 1
+    [[ $mm =~ ^[0-9]+:[0-9]+$ ]] || return 1
+    part=$(readlink -f -- "$sysfs/$mm") || return 1
+    uuid=$(blkid -po udev "$dev" | awk -F= '$1 == "ID_PART_ENTRY_UUID" {print tolower($2)}')
+    [[ $uuid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ &&
+        $uuid != 00000000-0000-0000-0000-000000000000 ]] || return 1
+    read -r number < "$part/partition" && read -r start < "$part/start" &&
+        read -r size < "$part/size" && read -r logical < "$part/../queue/logical_block_size" || return 1
+    [[ $number =~ ^[1-9][0-9]{0,8}$ && $start =~ ^[1-9][0-9]{0,17}$ &&
+        $size =~ ^[1-9][0-9]{0,17}$ && $logical =~ ^[1-9][0-9]{2,6}$ ]] || return 1
+    (( logical >= 512 && logical % 512 == 0 )) || return 1
+    ratio=$((logical / 512))
+    (( start % ratio == 0 && size % ratio == 0 )) || return 1
+    printf '%s,%s,%s,%s\n' "$uuid" "$number" "$((start / ratio))" "$((size / ratio))"
+}
+
 # Prepare RAM-only assets before scanning, so native fwupd can report updates.
 fwNvramPrepare() {
     fwNvramWhy="the server did not advertise NVRAM maintenance"
     fwNvramScope "${fwNvramTask-}" || return 1
+    fwNvramWhy="the mounted GPT ESP's partition metadata could not be established"
+    fwNvramGeometry=$(fwNvramEspGeometry "$1") || return 1
     fwNvramWhy="native NVRAM maintenance requires x64 UEFI and enforcing Secure Boot"
     [[ $(uname -m) == x86_64 && $(sbPlatformBits) == 64 && $(sbState strict) == enforcing ]] || return 1
     fwNvramWhy="the FOS fwupd build lacks scoped NVRAM staging"
@@ -94,7 +116,7 @@ fwNvramDropVar() {
 }
 
 fwNvramCleanup() {
-    local esp=$1 dir="$1/$fwNvramRelative" name index order next file contents prefix
+    local esp=$1 dir="$1/$fwNvramRelative" name index order next file
     local nextPath="$sbEfiVarDir/BootNext-$fwNvramGlobal"
     fwNvramBootEntry || return 1
     if [[ -n $fwNvramEntry ]]; then
@@ -141,7 +163,7 @@ fwNvramStage() {
     mkdir -p -- "${dir%/*}" && mkdir -- "$dir" || return 1
     # Keep the existing fwupd prompts suppressed, without --force.
     FWUPD_FOS_ONESHOT=$fwNvramTransaction FWUPD_FOS_DIRECT_DB=$fwNvramDirect \
-        FWUPD_EFIAPPDIR=$fwNvramAssets timeout 1800 fwupdtool install "$cab" "$device" \
+        FWUPD_FOS_ESP_GEOMETRY=$fwNvramGeometry FWUPD_EFIAPPDIR=$fwNvramAssets timeout 1800 fwupdtool install "$cab" "$device" \
         --no-safety-check --no-reboot-check < /dev/null
     rc=$?
     if [[ $rc == 0 ]]; then
