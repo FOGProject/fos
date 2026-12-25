@@ -744,6 +744,11 @@ fwCertBlocked() {
 # task stays open, so the host returns to it after the capsule applies. reboot,
 # not S99fog's shutdown choice: a power-off would not come back to the task.
 fwReboot() {
+    if [[ ${confirmreboot:-} == 1 ]]; then
+        confirmIntermediateReboot "A firmware capsule has been staged and will apply at the next boot.
+
+$1"
+    fi
     echo " * Rebooting so the firmware applies the capsule; the task stays open"
     sync
     reboot -f

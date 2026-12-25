@@ -27,7 +27,7 @@ if [[ $fwStep == 1 ]]; then
     # reportToServer expands backslashes, so they are doubled.
     fwReport=${fwReport%$'\n'}
     [[ -n $fwReport ]] && reportToServer warning "Firmware updates before the deploy:\n${fwReport//\\/\\\\}"
-    [[ -n $fwCapsuleStaged ]] && fwReboot
+    [[ -n $fwCapsuleStaged ]] && fwReboot "Boot from PXE again to continue deployment."
     [[ -n $fwEspBusy ]] && handleError "Could not unmount the EFI system partition after the firmware updates, so the deploy does not write the disk ($0)\n   Args Passed: $*"
 fi
 [[ $fwfirst == mc ]] && . /bin/fog.checkin
