@@ -123,7 +123,9 @@ the same task and cleaning up its artifacts during readback.
 For the host-side OVMF probe, install QEMU, OVMF, python3-virt-firmware,
 sbsigntools, gdisk, dosfstools and mtools. Set `FOG_OVMF_LOG_DIR` to an
 existing directory to retain the serial logs and final EFI variable
-listings for each case.
+listings for each case. The optional final arguments take a signed helper
+and its test anchor, so the same probe can check the artifact published by
+the Core installer. Use disposable test keys when generating fixtures.
 
 ## Outstanding review
 

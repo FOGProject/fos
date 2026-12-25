@@ -2,8 +2,8 @@
 # Trust and one-shot fallback probe using a deliberately invalid capsule in a disposable VM.
 set -euo pipefail
 
-if (( $# != 5 )); then
-    echo "Usage: $0 fwupdx64.efi ipxe-shimx64.efi OVMF_CODE.secboot.fd OVMF_VARS.fd OVMF_VARS.ms.fd" >&2
+if (( $# != 5 && $# != 7 )); then
+    echo "Usage: $0 fwupdx64.efi ipxe-shimx64.efi OVMF_CODE.secboot.fd OVMF_VARS.fd OVMF_VARS.ms.fd [signed-helper.efi anchor.pem]" >&2
     exit 2
 fi
 
@@ -12,6 +12,11 @@ shim=$(realpath -- "$2")
 code=$(realpath -- "$3")
 blank=$(realpath -- "$4")
 ms=$(realpath -- "$5")
+signed=""
+if (( $# == 7 )); then
+    signed=$(realpath -- "$6")
+    anchor=$(realpath -- "$7")
+fi
 scratch=$(mktemp -d)
 save_logs() {
     local status=$? output log
@@ -34,9 +39,14 @@ trap save_logs EXIT
 cd "$scratch"
 
 owner=191f5af0-98ce-4314-8c31-3bd89cf5d791
-openssl req -new -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=FOS OVMF fixture/' \
-    -keyout fixture.key -out fixture.pem >/dev/null 2>&1
-sbsign --key fixture.key --cert fixture.pem --output approved.efi "$helper"
+if [[ -n $signed ]]; then
+    cp -- "$signed" approved.efi
+    cp -- "$anchor" fixture.pem
+else
+    openssl req -new -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=FOS OVMF fixture/' \
+        -keyout fixture.key -out fixture.pem >/dev/null 2>&1
+    sbsign --key fixture.key --cert fixture.pem --output approved.efi "$helper"
+fi
 sbverify --cert fixture.pem approved.efi
 virt-fw-vars -i "$blank" --enroll-cert fixture.pem --no-microsoft --secure-boot \
     --add-db "$owner" fixture.pem -o db.fd
