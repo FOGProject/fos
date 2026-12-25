@@ -74,6 +74,14 @@ account for those quirks even when the ordinary path only uses `BootNext`.
    boot entry, EFI helper and any shim copy that FOG added, without modifying
    files belonging to the installed system. Retain the audit before native
    release of the temporary host and MAC reservation.
+
+   The helper can also fail by itself, for example on a capsule that it cannot
+   read. It then returns to the firmware before it changes the status in the
+   update variable. The firmware has used `BootNext`, but the update variable
+   still says that an attempt is pending. The capsule, the helper, the shim and
+   the boot entry are still there. The verification boot must treat this state
+   as a failed attempt. It must remove all of these artifacts, and it must not
+   report a pending update or stage again.
 6. Test interactions with [boot entry cleanup](0026-remove-dead-uefi-boot-entries.md).
    The deploy cleanup remains separate. It must not clear, reorder or
    consume the entry that a pending update needs. A caller that cannot
@@ -107,18 +115,45 @@ implements signing with the server key and publication after verification.
 The [OVMF probe](../../tests/ovmf-fwupd-helper.sh) uses disposable EFI
 variable stores and an isolated test certificate. It covers the signed
 helper via firmware db and the existing iPXE shim with MOK, rejection of
-the unsigned helper, and one-time BootNext consumption. The capsule
-failure case uses a synthetic payload on a GPT ESP and runs a second boot
-with the same EFI variables. It also exposed a GUID formatting bug in the
+the unsigned helper, and one-time BootNext consumption. Through the shim it
+also covers two refusals: the unsigned helper, and a signed helper whose key
+is not enrolled. Before the other cases, the probe proves that Secure Boot is
+on. The capsule failure case uses a synthetic payload on a GPT ESP and runs a
+second boot with the same EFI variables. It checks that the update variable,
+the boot entry and the capsule stay behind. It also exposed a GUID formatting bug in the
 pinned helper. The build applies a targeted correction to the failure log.
 
 The [Buildroot patch](../../Buildroot/package/fwupd/0001-Scope-native-capsules-to-the-FOS-transaction.patch)
 adds an opt-in native staging scope with a dedicated ESP path and a fresh
-one-time boot entry. It refuses to overwrite a pending BootNext or use a
-quirk that changes permanent BootOrder. The normal Capsule-on-Disk mode
-uses the existing native behavior. The full qualification still requires
-calling the scoped path from the maintenance write grant, then checking
-the same task and cleaning up its artifacts during readback.
+one-time boot entry. The normal Capsule-on-Disk mode uses the existing native
+behavior. The caller sets these variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `FWUPD_FOS_ONESHOT` | The text that names the transaction. Its SHA-256 names the folder `EFI/fog-fwupd/<hash>`. Unset or empty is off. |
+| `FWUPD_FOS_DIRECT_DB` | `1` says that the firmware `db` trusts the signed helper, so no shim is used. With any other value the shim is required. |
+| `FWUPD_UEFI_ESP_PATH` | The mount point of the ESP. The patch reads the partition values from the partition behind this mount, and refuses anything but a GPT ESP. |
+
+All checks run before the first write to the ESP or to an EFI variable. The
+patch refuses a pending `BootNext`, a missing `BootOrder`, a quirk that changes
+permanent `BootOrder`, a pending update of the same device, and a file with
+other content in the task folder. It skips a free boot slot that `BootOrder`
+still names. The ESP is synced before `BootNext` is written. After a later
+error, the patch removes only what this run wrote.
+
+`fwNvramStage` in `fwupd-nvram.sh` calls this path after the write grant, and
+`fwNvramCleanup` removes the artifacts of the task. If the firmware added the
+boot entry to `BootOrder`, the cleanup takes only that number out, in one write,
+before it deletes the entry. It never leaves an empty `BootOrder`. Before the
+cleanup, `fwNvramVerify` writes the status and the time in the update variable
+to the task log.
+
+The folder name depends on the server address and the MAC address. The server
+does not send the values that staged the update. If one of them changed, the
+verification finds a boot entry that it cannot prove to be its own. It keeps
+that entry, fails and says why. When it finds its own entry too, it only says
+so. Hardware qualification of the full flow is
+still open.
 
 For the host-side OVMF probe, install QEMU, OVMF, python3-virt-firmware,
 sbsigntools, gdisk, dosfstools and mtools. Set `FOG_OVMF_LOG_DIR` to an

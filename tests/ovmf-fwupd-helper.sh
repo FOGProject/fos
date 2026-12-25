@@ -51,6 +51,7 @@ sbverify --cert fixture.pem approved.efi
 virt-fw-vars -i "$blank" --enroll-cert fixture.pem --no-microsoft --secure-boot \
     --add-db "$owner" fixture.pem -o db.fd
 virt-fw-vars -i "$ms" --add-mok "$owner" fixture.pem --set-shim-verbose -o mok.fd
+virt-fw-vars -i "$ms" --set-shim-verbose -o no-mok.fd
 
 boot_probe() {
     local mode=$1 log=$2 status=0 disk
@@ -67,11 +68,37 @@ boot_probe() {
     [[ $status == 0 || $status == 124 ]] || { cat "$log"; return 1; }
 }
 
+# Each update-info variable, and the capsule, must still be what run_case wrote:
+# the helper gives up before it records an attempt (ADR 0027).
+malformed_left_behind() {
+    python3 - "$1" <<'PY'
+import sys
+from pathlib import Path
+
+from virt.firmware.varstore.edk2 import Edk2VarStore
+
+mode = sys.argv[1]
+index = Path(mode, "boot-index").read_text(encoding="ascii")
+variables = Edk2VarStore(mode + "/vars.fd").get_varlist()
+updates = [name for name in variables if str(name).startswith("fwupd-")]
+if len(updates) != 1:
+    sys.exit(f"{mode}: expected one update variable, found {updates}")
+if bytes(variables[updates[0]].data) != Path(mode, "update-info").read_bytes():
+    sys.exit(f"{mode}: the helper changed the update variable")
+if f"Boot{index.upper()}" not in [str(name) for name in variables]:
+    sys.exit(f"{mode}: Boot{index} is gone")
+PY
+    mcopy -n -i "$1/esp-disk.img@@1M" "::EFI/fog-fwupd/fw/*.cap" "$1/left.cap"
+    cmp "$1/left.cap" "$1"/disk/EFI/fog-fwupd/fw/*.cap
+    echo "$1: the update variable (attempt pending), the boot entry and the capsule stay behind"
+}
+
+# Modes with "shim" in the name start the helper through the shim.
 run_case() {
     local mode=$1 baseline=$2 image=$3
     mkdir -p "$mode/disk/EFI/fog-fwupd"
     cp "$image" "$mode/disk/EFI/fog-fwupd/fwupdx64.efi"
-    if [[ $mode == mok ]]; then
+    if [[ $mode == *shim* ]]; then
         cp "$shim" "$mode/disk/EFI/fog-fwupd/shimx64.efi"
     fi
     # Use the same Shim load option as fwupd. This exercises the trust path
@@ -91,8 +118,8 @@ store = Edk2VarStore(source)
 variables = store.get_varlist()
 directory = "\\EFI\\fog-fwupd\\"
 helper_name = "fwupdx64.efi"
-image_name = "shimx64.efi" if mode == "mok" else helper_name
-options = (helper_name + "\0").encode("utf-16-le") if mode == "mok" else None
+image_name = "shimx64.efi" if "shim" in mode else helper_name
+options = (helper_name + "\0").encode("utf-16-le") if "shim" in mode else None
 index = variables.add_boot_entry(
     "FOS one-time helper probe", DevicePath.filepath(directory + image_name), options
 )
@@ -111,10 +138,11 @@ if mode == "db-malformed":
     device_path.insert(0, partition)
     path = bytes(device_path)
     # FWUP_UPDATE_INFO v7, ATTEMPT_UPDATE, followed by the EFI device path.
-    data = struct.pack("<I16sIQ16sI", 7, fixture.bytes_le, 0, 0, bytes(16), 1)
+    data = struct.pack("<I16sIQ16sI", 7, fixture.bytes_le, 0, 0, bytes(16), 1) + path
     variables[name] = efivar.EfiVar(
-        ucs16.from_string(name), guid=vendor, attr=7, data=data + path
+        ucs16.from_string(name), guid=vendor, attr=7, data=data
     )
+    Path(mode, "update-info").write_bytes(data)
 store.write_varstore(mode + "/vars.fd", variables)
 with open(mode + "/boot-index", "w", encoding="ascii") as output:
     output.write(f"{index:04x}")
@@ -140,18 +168,26 @@ PY
     index=$(cat "$mode/boot-index")
     [[ -n $order && ! $order =~ (^|[[:space:],])$index($|[[:space:],]) ]] || return 1
     grep -q 'FOS one-time helper probe' "$mode/run.log"
-    if [[ $mode == db-unsigned ]]; then
-        grep -q 'FOS one-time helper probe.*Access Denied' "$mode/run.log"
-        if grep -q 'fwupd-efi version' "$mode/run.log"; then
-            return 1
-        fi
-    else
-        [[ $(grep -c 'fwupd-efi version' "$mode/run.log") == 1 ]]
-    fi
+    case $mode in
+        *-refused)
+            # The firmware denies the image itself. The shim starts, and then
+            # reports that it could not verify the helper.
+            if [[ $mode == *shim* ]]; then
+                grep -q 'Verification failed: Security Policy Violation' "$mode/run.log" || return 1
+            else
+                grep -q 'FOS one-time helper probe.*Access Denied' "$mode/run.log" || return 1
+            fi
+            if grep -q 'fwupd-efi version' "$mode/run.log"; then
+                return 1
+            fi
+            ;;
+        *) [[ $(grep -c 'fwupd-efi version' "$mode/run.log") == 1 ]] || return 1 ;;
+    esac
     if [[ $mode == db-malformed ]]; then
         grep -q 'Invalid capsule size' "$mode/run.log"
         grep -q 'Could not build update list' "$mode/run.log"
         boot_probe "$mode" "$mode/second.log"
+        malformed_left_behind "$mode"
         grep -q 'UEFI QEMU' "$mode/second.log"
         if grep -Eq 'fwupd-efi version|FOS one-time helper probe' "$mode/second.log"; then
             return 1
@@ -161,20 +197,36 @@ PY
     echo "$mode passed"
 }
 
-pids=()
-for mode in db-signed db-unsigned mok db-malformed; do
-    case $mode in
-        db-signed|db-malformed) run_case "$mode" db.fd approved.efi & ;;
-        db-unsigned) run_case "$mode" db.fd "$helper" & ;;
-        mok) run_case "$mode" mok.fd approved.efi & ;;
-    esac
-    pids+=("$!")
-done
-failed=0
-for pid in "${pids[@]}"; do
-    wait "$pid" || failed=1
-done
-if (( failed )); then
-    for log in */*.log; do echo "$log"; tail -20 "$log"; done
-    exit 1
-fi
+run_cases() {
+    local mode pid failed=0 pids=()
+    for mode in "$@"; do
+        case $mode in
+            db-signed|db-malformed) run_case "$mode" db.fd approved.efi & ;;
+            db-unsigned-refused) run_case "$mode" db.fd "$helper" & ;;
+            mok-direct-refused) run_case "$mode" mok.fd "$helper" & ;;
+            mok-shim) run_case "$mode" mok.fd approved.efi & ;;
+            mok-shim-unsigned-refused) run_case "$mode" mok.fd "$helper" & ;;
+            mok-shim-not-enrolled-refused) run_case "$mode" no-mok.fd approved.efi & ;;
+        esac
+        pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do
+        wait "$pid" || failed=1
+    done
+    if (( failed )); then
+        for mode in "$@"; do
+            for log in "$mode"/*.log; do echo "$log"; tail -20 "$log"; done
+        done
+        [[ -z $hint ]] || echo "$hint" >&2
+        exit 1
+    fi
+}
+
+# With Secure Boot off, every image starts and the other cases prove nothing.
+# So the firmware must first refuse an unsigned image with each set of keys.
+# Do not call run_cases in a condition: that turns errexit off inside it.
+hint="Secure Boot is not on: the firmware did not refuse an unsigned image"
+run_cases db-unsigned-refused mok-direct-refused
+hint=""
+run_cases db-signed mok-shim db-malformed
+run_cases mok-shim-unsigned-refused mok-shim-not-enrolled-refused

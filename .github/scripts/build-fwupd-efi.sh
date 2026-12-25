@@ -13,9 +13,11 @@ cd "$scratch"
 fwupd_efi_version=1.9
 gnu_efi_commit=37cd8f069bde6715eebdc5e38a8f15ee6de5edcf
 curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
+    --retry 4 --retry-all-errors --retry-delay 5 \
     "https://github.com/fwupd/fwupd-efi/releases/download/$fwupd_efi_version/fwupd-efi-$fwupd_efi_version.tar.xz" \
     -o fwupd-efi.tar.xz
 curl -qfsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
+    --retry 4 --retry-all-errors --retry-delay 5 \
     "https://codeload.github.com/ncroxon/gnu-efi/tar.gz/$gnu_efi_commit" -o gnu-efi.tar.gz
 sha256sum --strict -c <<'CHECKSUMS'
 0a03491d07be2ad05798cc7fecb495ac5b9d77e046b7e56988515204bea1a9ea  fwupd-efi.tar.xz
