@@ -39,6 +39,8 @@ SCOPE=(
 ALLOWED=(
     # Three files here and one in fogproject reference this ADR by name.
     '0009-secure-boot-enrolment-paths'
+    # Lenovo's exact DMI model name is required for the physical BootNext gate.
+    'ThinkCentre'
 )
 
 # An explicit list, not a blanket -ise -> -ize rule: advertise, exercise,
