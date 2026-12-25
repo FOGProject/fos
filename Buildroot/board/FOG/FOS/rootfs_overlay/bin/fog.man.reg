@@ -109,7 +109,8 @@ idsListed() {
     IFS=',' read -ra wanted <<< "$2"
     for id in "${wanted[@]}"; do
         [[ -z $id || $id =~ ^0+$ ]] && continue
-        if [[ $known != *",$((10#$id)),"* ]]; then
+        # As text: a number past 64 bits would wrap onto a listed ID.
+        if [[ $known != *",${id#"${id%%[!0]*}"},"* ]]; then
             echo " * There is no $str with ID $id, please try again"
             return 1
         fi

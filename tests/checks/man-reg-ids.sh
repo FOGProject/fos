@@ -59,6 +59,8 @@ ask $'abc\n22' ""
 check "$GOT" "22" 'text is asked again, as before'
 ask $'022' ""
 check "$REFUSED" "0" 'a leading zero names the same ID'
+ask $'18446744073709551644\n22' ""
+check "$GOT/$REFUSED" "22/1" 'a number that wraps past 64 bits onto a listed ID is asked again'
 ask $'28,999\n28,18' true
 check "$GOT/$REFUSED" "28,18/1" 'one unknown ID in several asks again'
 ask $',28,,18,' true
