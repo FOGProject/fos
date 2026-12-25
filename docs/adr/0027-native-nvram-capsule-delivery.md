@@ -6,6 +6,9 @@ Proposed for [FOS #318](https://github.com/FOGProject/fos/issues/318). The
 standalone firmware-maintenance flow is tracked in
 [FOG #3146](https://github.com/FOGProject/fogproject/issues/3146) and
 [Core PR #3182](https://github.com/FOGProject/fogproject/pull/3182).
+The [maintainer's architecture requirements](https://github.com/FOGProject/fogproject/pull/3182#issuecomment-8052143122)
+require review before runtime implementation. Core T13 has a separate
+open Capsule-on-Disk hardware test.
 
 ## Existing behavior
 
@@ -34,7 +37,9 @@ account for those quirks even when the ordinary path only uses `BootNext`.
    signing provenance. Use the existing FOS release and Secure Boot signing
    process. Verify that the actual ESP boot path trusts the resulting
    binary, including shim and SBAT where used. A successful signed PXE boot
-   alone does not establish trust for a subsequent ESP boot.
+   alone does not establish trust for a subsequent ESP boot. With Secure Boot
+   enabled, an absent or untrusted signature causes a reported skip before
+   requesting a write grant.
 2. Select delivery from the native fwupd device result after ESP discovery.
    Keep the existing Capsule-on-Disk path and introduce NVRAM as a second
    supported native path. For the first qualification, exercise NVRAM only
@@ -44,15 +49,17 @@ account for those quirks even when the ordinary path only uses `BootNext`.
    binding, signed metadata, SHA-256, a unique and writable ESP, BitLocker,
    power, vendor and version checks. Native fwupd stages the approved
    capsule and owns its EFI variables, boot entry and handoff. Preserve an
-   existing unrelated `BootNext`. Defer devices that require a permanent
-   boot-order change until that behavior and its recovery are qualified.
+   existing unrelated `BootNext`. Allow a one-time next boot only. Skip a
+   native backend or device quirk that requires changing permanent
+   `BootOrder`.
    Keep `--force` out of the installation path.
 4. Persist the grant before staging and keep the original maintenance task
    available for readback. Confirm that the staged request and one-shot
    handoff correspond to that grant before requesting a reboot. If staging
    is uncertain, use the existing recovery scope and deadline. Discovery
-   after a restart must reach the same task as verification-only, report the
-   running version and ESRT result, and avoid a second write. Prove that the
+   after a successful or failed capsule attempt must return to the original
+   network task as verification-only, report the running version and ESRT
+   result, and avoid a second write. Prove that the
    task, helper and recovery paths leave no pending FOG-owned capsule or
    boot request after a terminal result. Retain the audit before native
    release of the temporary host and MAC reservation.
