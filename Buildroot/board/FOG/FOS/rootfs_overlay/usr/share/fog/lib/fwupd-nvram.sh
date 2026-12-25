@@ -226,10 +226,12 @@ fwNvramStage() {
     [[ ! -e $nextPath && ! -e $dir ]] || { echo "An EFI handoff or the task ESP directory already exists"; return 1; }
     before=$(fwNvramHex "$orderPath") || return 1
     mkdir -p -- "${dir%/*}" && mkdir -- "$dir" || return 1
-    # Keep the existing fwupd prompts suppressed, without --force.
+    # No --force. --no-safety-check skips one question only, the one about disk
+    # encryption (fwupd 2.0.4, src/fu-tool.c). fwupd asks it again and again when
+    # stdin has ended, and FOS checks for BitLocker before this.
     FWUPD_FOS_ONESHOT=$fwNvramTransaction FWUPD_FOS_DIRECT_DB=$fwNvramDirect \
         FWUPD_EFIAPPDIR=$fwNvramAssets timeout 1800 fwupdtool install "$cab" "$device" \
-        --no-reboot-check < /dev/null
+        --no-safety-check --no-reboot-check < /dev/null
     rc=$?
     if [[ $rc == 0 ]]; then
         caps=$(fwNvramUpdateVars) || caps=""
