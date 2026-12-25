@@ -9,7 +9,8 @@
 # a metadata remote, the list shows the installed versions and no available
 # updates. A scan that fails is a result, not an error: the task says why and
 # completes. The scan and the post are firmwareScanPost() in funcs.sh, which
-# the Firmware Update task (fog.fwupdate) shares.
+# the Firmware Update task (fog.fwupdate) shares. A temporary availability
+# task loads only verified metadata before scanning.
 . /usr/share/fog/lib/funcs.sh
 clearScreen
 displayBanner
@@ -20,7 +21,7 @@ count=0
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
 while [[ $res != "##@GO" ]]; do
-    callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)"
+    callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$(firmwareMaintenanceProof)"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
         echo "Failed"
@@ -33,6 +34,15 @@ done
 echo "Done"
 debugPause
 
+if [[ ${fwmaintenance-} == availability ]]; then
+    . /usr/share/fog/lib/fwupd-funcs.sh
+    fwMaintenanceStatus=metadata-unavailable
+    if fwLoadMetadata; then
+        fwMaintenanceStatus=metadata-verified
+    else
+        echo " * Firmware availability could not be checked: $fwMetaWhy"
+    fi
+fi
 firmwareScanPost
 echo
 echo " * Press [Enter] key to continue"

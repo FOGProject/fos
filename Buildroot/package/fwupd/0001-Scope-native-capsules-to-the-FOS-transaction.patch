@@ -1,10 +1,12 @@
 uefi-capsule: stage one native capsule for the FOS one-shot transaction
 
-FWUPD_FOS_ONESHOT=1 turns this on. Any other value is off, and then the
-standard Capsule-on-Disk and installed-system paths do not change.
+FWUPD_FOS_ONESHOT turns this on. Its value is a text that names the
+transaction, and the SHA-256 of that text names the folder on the ESP. Unset
+or empty is off, and then the standard Capsule-on-Disk and installed-system
+paths do not change.
 
-FWUPD_FOS_TRUST says who trusts the signed EFI helper: `db` starts it
-directly, `mok` starts it through the shim. There is no default.
+FWUPD_FOS_DIRECT_DB=1 says that the firmware db trusts the signed EFI helper,
+so it starts without a shim. With any other value the shim is required.
 
 The volume at FWUPD_UEFI_ESP_PATH takes its values from the real partition,
 because the boot entry and the update variable name that partition. Every
@@ -13,7 +15,7 @@ wrote, and nothing else.
 
 --- a/libfwupdplugin/fu-common.c
 +++ b/libfwupdplugin/fu-common.c
-@@ -339,3 +339,17 @@
+@@ -339,3 +339,18 @@
  {
  	return getenv("SNAP") != NULL;
  }
@@ -21,15 +23,16 @@ wrote, and nothing else.
 +/**
 + * fu_common_is_fos_oneshot:
 + *
-+ * Check whether FOS asked for its one-shot native capsule transaction. Only the
-+ * value `1` turns it on.
++ * Check whether FOS asked for its one-shot native capsule transaction. The value
++ * is the text that names the transaction.
 + *
-+ * Returns: TRUE if `FWUPD_FOS_ONESHOT` is `1`.
++ * Returns: TRUE if `FWUPD_FOS_ONESHOT` is set and not empty.
 + **/
 +gboolean
 +fu_common_is_fos_oneshot(void)
 +{
-+	return g_strcmp0(g_getenv("FWUPD_FOS_ONESHOT"), "1") == 0;
++	const gchar *transaction = g_getenv("FWUPD_FOS_ONESHOT");
++	return transaction != NULL && transaction[0] != '\0';
 +}
 --- a/libfwupdplugin/fu-common.h
 +++ b/libfwupdplugin/fu-common.h
@@ -337,7 +340,7 @@ wrote, and nothing else.
  			g_debug("found %s at Boot%04X", desc, entry);
  			return TRUE;
  		}
-@@ -443,3 +449,354 @@
+@@ -443,3 +449,355 @@
  	/* save as BootNext */
  	return fu_uefi_bootmgr_setup_bootnext_with_loadopt(efivars, loadopt, flags, error);
  }
@@ -442,23 +445,20 @@ wrote, and nothing else.
 +	return fu_uefi_bootmgr_fos_refuse(error, "no free boot entry");
 +}
 +
-+/* the helper, the shim when the caller says that only a MOK trusts the helper, and BootXXXX */
++/* the helper, the shim unless the firmware db trusts the helper, and BootXXXX */
 +static gboolean
 +fu_uefi_bootmgr_fos_plan_boot(FuUefiBootmgrFosPlan *plan,
 +			      FuEfivars *efivars,
 +			      FuVolume *esp,
 +			      GError **error)
 +{
-+	const gchar *trust = g_getenv("FWUPD_FOS_TRUST");
++	gboolean direct_db = g_strcmp0(g_getenv("FWUPD_FOS_DIRECT_DB"), "1") == 0;
 +	g_autofree gchar *source_app = NULL;
 +	g_autofree gchar *target_app = NULL;
 +	g_autofree gchar *target_shim = NULL;
 +	g_autoptr(FuEfiDevicePathList) dp_buf = NULL;
 +	g_autoptr(FuEfiLoadOption) loadopt = fu_efi_load_option_new();
 +	g_autoptr(GBytes) app = NULL;
-+
-+	if (g_strcmp0(trust, "db") != 0 && g_strcmp0(trust, "mok") != 0)
-+		return fu_uefi_bootmgr_fos_refuse(error, "FWUPD_FOS_TRUST has to be db or mok");
 +
 +	source_app = fu_uefi_get_built_app_path(efivars, "fwupd", error);
 +	if (source_app == NULL)
@@ -475,14 +475,14 @@ wrote, and nothing else.
 +	if (!fu_uefi_bootmgr_fos_plan_file(plan, target_app, app, error))
 +		return FALSE;
 +
-+	if (g_strcmp0(trust, "mok") == 0) {
++	if (!direct_db) {
 +		g_autofree gchar *basename = g_path_get_basename(target_app);
 +		g_autofree gchar *source_shim = NULL;
 +		g_autoptr(GBytes) shim = NULL;
 +
 +		source_shim = fu_uefi_get_built_app_path(efivars, "shim", error);
 +		if (source_shim == NULL) {
-+			g_prefix_error(error, "MOK trust requires the shim: ");
++			g_prefix_error(error, "without FWUPD_FOS_DIRECT_DB=1 the shim is required: ");
 +			return FALSE;
 +		}
 +		if (!fu_uefi_bootmgr_shim_is_safe(efivars, source_shim, error))
@@ -497,11 +497,11 @@ wrote, and nothing else.
 +						basename);
 +	} else if (fu_uefi_esp_target_exists(esp, target_shim)) {
 +		return fu_uefi_bootmgr_fos_refuse(error,
-+						  "db trust, but an old shim is in EFI/fog-fwupd");
++						  "direct db trust, but an old shim is on the ESP");
 +	}
 +
 +	dp_buf = fu_uefi_device_build_dp_buf(esp,
-+					     g_strcmp0(trust, "mok") == 0 ? target_shim : target_app,
++					     direct_db ? target_app : target_shim,
 +					     error);
 +	if (dp_buf == NULL)
 +		return FALSE;
@@ -652,12 +652,16 @@ wrote, and nothing else.
 +
 +	for (guint i = 0; i < G_N_ELEMENTS(vars); i++) {
 +		g_autoptr(GError) error_local = NULL;
-+		if (fu_efivars_exists(efivars, vars[i].guid, vars[i].name) &&
-+		    !fu_efivars_delete(efivars, vars[i].guid, vars[i].name, &error_local))
-+			g_prefix_error(error,
-+				       "rollback left %s: %s: ",
-+				       vars[i].name,
-+				       error_local->message);
++		if (!fu_efivars_exists(efivars, vars[i].guid, vars[i].name) ||
++		    fu_efivars_delete(efivars, vars[i].guid, vars[i].name, &error_local))
++			continue;
++		g_prefix_error(error,
++			       "rollback left %s: %s: ",
++			       vars[i].name,
++			       error_local->message);
++		/* FOS recognizes our BootNext by its BootXXXX, so keep that one too */
++		if (i == 0)
++			i++;
 +	}
 +	for (guint i = 0; i < plan->filenames->len; i++) {
 +		const gchar *fn = g_ptr_array_index(plan->filenames, i);
@@ -736,7 +740,15 @@ wrote, and nothing else.
  		g_info("failed to upload UEFI UX capsule text: %s", error_splash->message);
  
  	return fu_device_write_firmware(device, stream, progress, flags, error);
-@@ -1149,6 +1158,10 @@
+@@ -1061,6 +1070,7 @@
+ 	str = fu_uefi_bgrt_get_supported(self->bgrt) ? "Enabled" : "Disabled";
+ 	g_info("UX capsule support : %s", str);
+ 	fu_plugin_add_report_metadata(plugin, "UEFIUXCapsule", str);
++	fu_plugin_add_report_metadata(plugin, "FosNvramTransactionScope", "1");
+ 	fu_progress_step_done(progress);
+ 
+ 	return TRUE;
+@@ -1149,6 +1159,10 @@
  	FuEfivars *efivars = fu_context_get_efivars(ctx);
  	FuUefiCapsulePlugin *self = FU_UEFI_CAPSULE_PLUGIN(plugin);
  
@@ -749,12 +761,17 @@ wrote, and nothing else.
  		return TRUE;
 --- a/plugins/uefi-capsule/fu-uefi-common.c
 +++ b/plugins/uefi-capsule/fu-uefi-common.c
-@@ -188,6 +188,9 @@
+@@ -188,6 +188,14 @@
  gchar *
  fu_uefi_get_esp_path_for_os(const gchar *esp_base)
  {
-+	if (fu_common_is_fos_oneshot())
-+		return g_build_filename("EFI", "fog-fwupd", NULL);
++	if (fu_common_is_fos_oneshot()) {
++		g_autofree gchar *scope =
++		    g_compute_checksum_for_string(G_CHECKSUM_SHA256,
++						  g_getenv("FWUPD_FOS_ONESHOT"),
++						  -1);
++		return g_build_filename("EFI", "fog-fwupd", scope, NULL);
++	}
 +
  #ifndef EFI_OS_DIR
  	g_autofree gchar *os_release_id = NULL;

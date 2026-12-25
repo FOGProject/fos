@@ -3716,8 +3716,12 @@ firmwareScanPost() {
         done
     fi
     echo
-    dots "Sending firmware inventory"
-    firmwareSend "$fw"
+    if [[ ${fwmaintenance-} == availability && ${fwMaintenanceStatus-} == metadata-verified ]]; then
+        firmwareOfferPost
+    else
+        dots "Sending firmware inventory"
+        firmwareSend "$fw"
+    fi
     return 0
 }
 # Sends the device list $1 (compact JSON) to service/firmware.php, with the
@@ -3735,7 +3739,12 @@ firmwareSend() {
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
-        reportTokenField
+        if [[ -n ${fwmaintenance-} ]]; then
+            firmwareMaintenanceProof
+            [[ -z ${fwMaintenanceStatus-} ]] || printf '&maintenance_status=%s' "$fwMaintenanceStatus"
+        else
+            reportTokenField
+        fi
     } > "$fwpost"
     # One attempt, no retry: callServer returns non-zero on a 404 (a server
     # without service/firmware.php) and on a network error, and neither stops
@@ -3766,6 +3775,13 @@ firmwareOfferPost() {
     dots "Sending offered firmware releases"
     firmwareSend "$fw"
     return 0
+}
+
+# The temporary firmware attempt uses the native fogtoken on every request.
+firmwareMaintenanceProof() {
+    if [[ -n ${fwmaintenance-} ]]; then
+        printf '&fogtoken=%s' "$(urlEncode "${fogtoken-}")"
+    fi
 }
 # Reads the detail fields of one disk from `smartctl -j -a` (fogproject#2354)
 # and sets them in globals, because a caller needs all of them and a subshell
@@ -4273,6 +4289,10 @@ callServer() {
     serverBody=""
     serverStatus="000"
     serverReason=""
+    local -a transport=(-Ls)
+    if [[ ${fwmaintenance-} == update || ${fwmaintenance-} == verify ]]; then
+        transport=(--strict --proto '=https' -s)
+    fi
     # The task's CURRENT shutdown flag, from the X-FOG-Shutdown response header
     # (fogproject#2286). "" when the server sent none (an old server) or sent
     # anything but 0 or 1. fog.imgcomplete hands it to S99fog.
@@ -4283,11 +4303,11 @@ callServer() {
     # the status. %header{} prints nothing when the header is absent, so the line
     # is still there, empty, and the status stays the last field.
     if [[ -n $data && ${4-} == stdin ]]; then
-        raw=$(printf '%s' "$data" | fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
+        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     elif [[ -n $data ]]; then
-        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     else
-        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     if [[ $rc -eq 90 ]]; then
@@ -4352,6 +4372,33 @@ resolveShutdown() {
         shutdown=$fromserver
     fi
     return 0
+}
+
+rebootConfirmationPrompt() {
+    local answer
+    [[ -t 0 && -t 1 ]] || return 1
+    # Discard input queued before the prompt appeared, such as a second
+    # Enter from a previous screen.
+    while IFS= read -rs -t 0.1 answer; do :; done
+    printf '\033[H\033[2J%s\n\nPress Enter to reboot: ' "$1"
+    IFS= read -rs answer && [[ -z $answer ]]
+}
+
+# Enter requests only a reboot. There is no task check-in or completion
+# here: the server may have canceled or replaced the task during the wait.
+# The next boot gets its own task from the server. Nothing returns to the
+# caller to resume imaging, write firmware or reach an automatic reboot.
+confirmIntermediateReboot() {
+    while :; do
+        if rebootConfirmationPrompt "$1"; then
+            sync
+            if reboot -f; then
+                while :; do sleep 60; done
+            fi
+            echo " * Reboot failed. Confirm to try again."
+        fi
+        sleep 1
+    done
 }
 # Runs the deploy in this session after a registration that asked for one.
 #
