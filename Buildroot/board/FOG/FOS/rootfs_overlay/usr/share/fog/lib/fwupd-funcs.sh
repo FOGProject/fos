@@ -49,7 +49,9 @@ fwCheckIn() {
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $res != "##@GO" ]]; do
-        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)"
+        local proof=""
+        [[ ${fwmaintenance-} != update ]] || proof=$(firmwareMaintenanceProof)
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$proof" "" "${proof:+stdin}"
         res="$serverBody"
         if [[ $res == "##@WAIT "* ]]; then
             fwHold "$res" waittime
@@ -126,7 +128,22 @@ fwCacheGet() {
         dlfrom=" from the server"
         httpfrom=" from service/firmware-cache.php"
     fi
-    code=$(fog.curl "${opts[@]}" -o "$lvfs/$name" -w '%{http_code}' "$url?mac=$(urlEncode "$mac")&file=$(urlEncode "$name")$query" 2>/dev/null)
+    if [[ ${fwmaintenance-} == update ]]; then
+        [[ -z $src ]] || return 1
+        code=$(fwMaintenanceRequest "file=$(urlEncode "$name")$query" -o "$lvfs/$name")
+    elif [[ -n ${fwmaintenance-} ]]; then
+        # The boot proof stays in a POST to the serving server. In particular
+        # it cannot follow a redirect or be sent to a storage node.
+        if [[ $fwmaintenance != availability || -n $src || -n $query
+            || ( $name != firmware.xml.zst && $name != firmware.xml.zst.jcat ) ]]; then
+            fwGetWhy="temporary firmware tasks can fetch metadata only"
+            return 1
+        fi
+        code=$(printf 'mac=%s&file=%s%s' "$(urlEncode "$mac")" "$(urlEncode "$name")" "$(firmwareMaintenanceProof)" |
+            fog.curl -s --data-binary @- -o "$lvfs/$name" -w '%{http_code}' "$url" 2>/dev/null)
+    else
+        code=$(fog.curl "${opts[@]}" -o "$lvfs/$name" -w '%{http_code}' "$url?mac=$(urlEncode "$mac")&file=$(urlEncode "$name")$query" 2>/dev/null)
+    fi
     rc=$?
     if [[ $rc -ne 0 ]]; then
         fwGetWhy="could not download $name$dlfrom (curl exit $rc)"
@@ -135,6 +152,59 @@ fwCacheGet() {
     fi
     [[ -z $fwGetWhy ]] && return 0
     rm -f "$lvfs/$name"
+    return 1
+}
+
+# Use the existing strict FOS TLS transport. A grant must come from the
+# serving server and its proof must never be redirected or sent to a node.
+fwMaintenanceRequest() {
+    local form="$1"
+    shift
+    [[ $web == https://* && ${fogtoken-} =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf 'mac=%s&%s%s' "$(urlEncode "$mac")" "$form" "$(firmwareMaintenanceProof)" |
+        fog.curl --strict --proto '=https' -s --data-binary @- "$@" -w '%{http_code}' "${web}service/firmware-cache.php"
+}
+
+# Read the native decision list for advisory selection. The server rechecks
+# the current approval on both CAB delivery and the one-time write grant.
+fwMaintenancePolicy() {
+    local policy="$lvfs/approval.json" code
+    fwApproval=required
+    fwDecisions='[]'
+    fwDecisionsBad=1
+    fwRecoveryProtocol=""
+    code=$(fwMaintenanceRequest 'action=policy' -o "$policy") || return
+    [[ $code == 200 ]] || return
+    fwDecisions=$(jq -er 'select(.recovery == 1 and .fwapproval == "required") | .fwdecisions | @base64d | fromjson | select(type == "array")' "$policy") || return
+    fwDecisionsBad=""
+    fwRecoveryProtocol=1
+}
+
+fwGrantWrite() {
+    local cab="$1" sha="$2" version="$3" device="$4" code
+    [[ ${fwmaintenance-} != verify ]] || return 1
+    [[ ${fwmaintenance-} == update ]] || return 0
+    [[ ${fwRecoveryProtocol-} == 1 ]] || return 1
+    code=$(fwMaintenanceRequest "action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")&device=$(urlEncode "$device")" -o /dev/null) || return 1
+    [[ $code == 204 ]]
+}
+
+# The server owns the target versions. A verification boot only scans and
+# submits the evidence. It does not mount the ESP or load firmware content.
+fwMaintenanceReadback() {
+    local attempt
+    serverStatus=""
+    if ! firmwareScan; then
+        echo " * Firmware readback unavailable: $fwScanWhy"
+        return 1
+    fi
+    fwMaintenanceStatus=readback
+    dots "Sending firmware readback"
+    for attempt in 1 2 3; do
+        firmwareSend "$fwScan"
+        [[ $serverStatus == 200 && $serverBody == '##' ]] && return 0
+        [[ $serverStatus == 000 || $serverStatus == 5?? ]] || break
+    done
     return 1
 }
 
@@ -231,7 +301,7 @@ fwLoadMetadata() {
     fwMetaWhy=""
     # The storage node is found here, once per task. It serves CABs only: both
     # metadata files below come from the FOG server in every case.
-    fwLoadCacheNode
+    [[ -n ${fwmaintenance-} ]] || fwLoadCacheNode
     # A local remote is written only after the signature check passes, so no
     # metadata reaches fwupd before then.
     rm -f "$fogremote"
@@ -299,6 +369,10 @@ fwPickRelease() {
 fwLoadApproval() {
     local hinfo=/tmp/hinfo.continue
     local vals="" mode="" encoded="" list=""
+    if [[ ${fwmaintenance-} == update ]]; then
+        fwMaintenancePolicy
+        return
+    fi
     fwApproval=off
     fwDecisions='[]'
     fwDecisionsBad=""
@@ -370,6 +444,7 @@ fwPickApprovedRelease() {
 # CAB that does not match is removed.
 fwCabFetch() {
     local cab="$1" sha="$2" host
+    local fwCandidateVersion="${3-}"
     fwCabWhy=""
     # With a storage node, try it first. Any failure, a CAB that does not hash
     # to the signed SHA-256 included, prints one line and falls back to the FOG
@@ -407,8 +482,12 @@ fwCabFetch() {
 # fwCabWhy set; a CAB that does not match is removed.
 fwCabGet() {
     local cab="$1" sha="$2" src="${3:-}" cabsha
+    local query="&sha256=$sha"
     fwCabWhy=""
-    if ! fwCacheGet "$cab" "&sha256=$sha" "$src"; then
+    if [[ ${fwmaintenance-} == update ]]; then
+        query+="&version=$(urlEncode "${fwCandidateVersion-}")"
+    fi
+    if ! fwCacheGet "$cab" "$query" "$src"; then
         fwCabWhy=$fwGetWhy
         return 1
     fi
@@ -431,6 +510,16 @@ fwCabGet() {
 # among them the dbx check of the ESP (fu-uefi-dbx-device.c).
 fwInstall() {
     dots "Installing the update"
+    fwGrantDenied=""
+    if ! fwGrantWrite "${1##*/}" "${3-}" "${4-}" "$2"; then
+        echo "Skipped"
+        fwGrantDenied=1
+        fwInstallRc=1
+        fwInstallWhy="the server did not authorize this firmware write"
+        rm -f "$1"
+        return
+    fi
+    [[ ${fwmaintenance-} != update ]] || fwWriteGranted=1
     timeout 1800 fwupdtool install "$1" "$2" --no-safety-check --no-reboot-check < /dev/null > "$lvfs/install.log" 2>&1
     fwInstallRc=$?
     if [[ $fwInstallRc -eq 124 ]]; then
@@ -813,7 +902,7 @@ fwRunUpdates() {
     # A marker on the ESP means this is the second pass after a capsule reboot.
     # Each line must be a DeviceId (40 hex digits) and a version; anything else in
     # the file is ignored.
-    if [[ -n $FWUPD_UEFI_ESP_PATH && -f $marker ]]; then
+    if [[ ${fwmaintenance-} != update && -n $FWUPD_UEFI_ESP_PATH && -f $marker ]]; then
         secondPass=1
         echo " * Checking the capsules staged before the reboot"
         while read -r id version _; do
@@ -822,10 +911,12 @@ fwRunUpdates() {
         done < "$marker"
     fi
 
+    [[ ${fwmaintenance-} != update ]] || fwMaintenanceStatus=metadata-unavailable
     if ! fwLoadMetadata; then
         echo " * No firmware updates: $fwMetaWhy"
         fwReport+="No firmware updates: $fwMetaWhy"$'\n'
     else
+        [[ ${fwmaintenance-} != update ]] || fwMaintenanceStatus=metadata-verified
         dots "Looking for firmware updates"
         if ! firmwareScan; then
             echo "Skipped"
@@ -893,11 +984,19 @@ fwRunUpdates() {
             # The device gets a line of its own. So the dots labels below keep
             # a fixed length, whatever the device name is.
             echo " * $devname: $devversion -> $relversion"
-            if ! fwCabFetch "$cab" "$relsha"; then
+            if [[ ${fwmaintenance-} == update && -n $secondPass ]]; then
+                fwResult[$id]="skipped: this pass checks the capsules staged before the reboot"
+                continue
+            fi
+            if ! fwCabFetch "$cab" "$relsha" "$relversion"; then
                 fwResult[$id]="failed: $fwCabWhy"
                 continue
             fi
-            fwInstall "$lvfs/$cab" "$id"
+            fwInstall "$lvfs/$cab" "$id" "$relsha" "$relversion"
+            if [[ -n ${fwGrantDenied-} ]]; then
+                fwResult[$id]="skipped: $fwInstallWhy"
+                continue
+            fi
             fwWhy[$id]=$fwInstallWhy
             fwResult[$id]=installed
         done 3<<< "$(printf '%s' "$fwScan" | jq -r '.Devices[] | select(.Name and .DeviceId) | [.DeviceId, (.Plugin // ""), .Name, (.Version // "no version"), (.Summary // "")] | '"$jqfields")"
@@ -943,14 +1042,14 @@ fwRunUpdates() {
         fi
         cab=${fwUrl[$id]##*/}
         echo " * $devname: ${fwOld[$id]} -> ${fwNew[$id]}"
-        if ! fwCabFetch "$cab" "${fwSha[$id]}"; then
+        if ! fwCabFetch "$cab" "${fwSha[$id]}" "${fwNew[$id]}"; then
             fwResult[$id]="failed: $fwCabWhy"
             continue
         fi
         # fwupd writes the capsule to the ESP and sets the OsIndications bit. Only
         # an install that finished with exit 0 counts as staged; anything else is
         # failed, and no reboot follows for it.
-        fwInstall "$lvfs/$cab" "$id"
+        fwInstall "$lvfs/$cab" "$id" "${fwSha[$id]}" "${fwNew[$id]}"
         if [[ $fwInstallRc -eq 0 ]]; then
             fwResult[$id]="staged: the firmware applies it at the next boot"
             staged+=("$id")
@@ -965,7 +1064,10 @@ fwRunUpdates() {
     # fwCapsuleStaged, because it must not image over a staged capsule. Its next
     # boot runs a first pass, and the fresh scan shows the new version, so the
     # capsule is not staged again. The firmware applies it at that reboot.
-    if [[ ${#staged[@]} -gt 0 ]]; then
+    if [[ ${#staged[@]} -gt 0 && ${fwmaintenance-} == update ]]; then
+        fwCapsuleStaged=1
+        fwRebootNow=1
+    elif [[ ${#staged[@]} -gt 0 ]]; then
         fwCapsuleStaged=1
         dots "Writing the capsule marker"
         if mkdir -p "${marker%/*}" 2>/dev/null && for id in "${staged[@]}"; do printf '%s %s\n' "$id" "${fwNew[$id]}"; done > "$marker" 2>/dev/null; then
@@ -1025,6 +1127,9 @@ fwRunUpdates() {
         for id in "${fwIds[@]}"; do
             if [[ ${fwResult[$id]} == installed ]]; then
                 fwResult[$id]=$(fwVerdict "$id" "${fwNew[$id]}" "${fwWhy[$id]}")
+                if [[ ${fwmaintenance-} == update && ${fwResult[$id]} == "pending reboot" ]]; then
+                    fwRebootNow=1
+                fi
             fi
             if [[ -n ${fwNew[$id]} ]]; then
                 printf '   %s  %s -> %s  %s\n' "${fwName[$id]}" "${fwOld[$id]}" "${fwNew[$id]}" "${fwResult[$id]}"

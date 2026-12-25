@@ -43,6 +43,14 @@
 clearScreen
 displayBanner
 
+if [[ -n ${fwmaintenance-} && ( $web != https://* || ! ${fogtoken-} =~ ^[0-9a-f]{64}$ ) ]]; then
+    handleError "Temporary firmware updates need the server's secure connection and a boot proof."
+    exit 1
+fi
+if [[ ${fwmaintenance-} == verify ]]; then
+    fwMaintenanceReadback
+    exit $?
+fi
 fwCheckIn "$@"
 fwRunUpdates
 echo
@@ -64,6 +72,12 @@ if [[ -n $fwRebootNow ]]; then
         fi
     fi
     fwReboot "Boot from PXE again so FOG can verify the firmware update."
+    [[ ${fwmaintenance-} != update ]] || exit 0
+fi
+if [[ ${fwmaintenance-} == update ]]; then
+    fwMaintenanceReadback && exit 0
+    # Only an explicit no-grant reply allows a regular checkout.
+    [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] || exit 1
 fi
 . /bin/fog.nonimgcomplete
 # The deploy before this update left its own answer in /tmp/shutdown.fog. The

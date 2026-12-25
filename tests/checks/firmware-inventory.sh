@@ -62,9 +62,17 @@ EOF
 # The /tmp rule goes first: the sandbox itself lives under /tmp.
 sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs.sh#" \
+    -e "s#^    \. /usr/share/fog/lib/fwupd-funcs\.sh#    . $SANDBOX/fwupd-funcs.sh#" \
     -e "s#^\. /bin/fog\.nonimgcomplete#. $SANDBOX/nonimgcomplete.sh#" \
     "$FW" > "$SANDBOX/fog.firmware"
 echo 'echo "COMPLETE" >> "$SANDBOX/complete.marker"' > "$SANDBOX/nonimgcomplete.sh"
+cat > "$SANDBOX/fwupd-funcs.sh" <<'EOF'
+fwLoadMetadata() {
+    fwMetaWhy="the metadata could not be verified"
+    [[ $FAKE_META == verified ]]
+}
+jqrelease='def fogrel: {Version, Url: .Locations[0], Sha: .Checksum[0]};'
+EOF
 
 STUBBIN="$SANDBOX/bin"
 FWBIN="$SANDBOX/fwbin"
@@ -148,6 +156,7 @@ reset() {
     rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/timeout.calls \
           "$SANDBOX"/complete.marker "$SANDBOX"/tmp/*
     FAKE_FW_OUT="" FAKE_FW_RC="" FAKE_FW_ERR="" FAKE_TIMEOUT="" FAKE_FWPOST=ok NOFW=""
+    fwmaintenance="" fogtoken="" FAKE_META=""
 }
 
 # run_fw : runs the task in a subshell with the doubles on PATH and the FOS
@@ -161,6 +170,7 @@ run_fw() {
             export PATH="$FWBIN:$STUBBIN:$PATH"
         fi
         export SANDBOX FIX FAKE_FW_OUT FAKE_FW_RC FAKE_FW_ERR FAKE_TIMEOUT FAKE_FWPOST
+        export fwmaintenance fogtoken FAKE_META
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug=""
         # No stdin: the task waits for a key press at the end.
         bash "$SANDBOX/fog.firmware" < /dev/null
@@ -328,6 +338,19 @@ dec=$(printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null)
 [[ $dec == "$(jq -c . < "$FIX/devices.json")" ]] || why="${why:+$why; }the posted JSON differs from the clean device list"
 why="${why:+$why; }$(needs_complete)"
 note "a notice line before the JSON on stdout: scan Done, same JSON posted" "${why%; }"
+
+for metadata in verified unavailable; do
+    reset
+    FAKE_FW_OUT=devices.json fwmaintenance=availability fogtoken=sample-boot-proof FAKE_META=$metadata
+    run_fw
+    why=""
+    grep -q 'Pre_Stage1.php .*&fogtoken=sample-boot-proof' "$SANDBOX/curl.log" || why="proof missing at check-in"
+    grep -q "&fogtoken=sample-boot-proof&maintenance_status=metadata-$metadata" "$SANDBOX/tmp/fog.firmware.post" ||
+        why="${why:+$why; }missing proof or metadata outcome in report"
+    [[ $(cat "$SANDBOX/fwupdtool.calls") == "get-devices --json" ]] || why="${why:+$why; }called more than the scanner"
+    why="${why:+$why; }$(needs_complete)"
+    note "temporary availability with $metadata metadata reports through Inventory" "${why%; }"
+done
 
 echo
 echo "$PASS passed, $FAIL failed"
