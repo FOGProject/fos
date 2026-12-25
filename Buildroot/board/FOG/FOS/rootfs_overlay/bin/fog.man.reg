@@ -91,6 +91,31 @@ checkAndSet() {
         return
     fi
 }
+# Returns 0 when each ID in $2 (separated with ,) is in the server's $1 listing.
+# The server ignores an ID that it does not know, so the user would not see the
+# mistake (#317). 0 means none. A listing with no entry proves nothing, so the
+# ID is accepted, as before.
+idsListed() {
+    local str="$1"
+    local -a wanted=()
+    local line=""
+    local id=""
+    local known=","
+    callServer "${web}service/${str}listing.php"
+    while IFS= read -r line; do
+        [[ $line =~ ID#\ ([0-9]+)[[:space:]] ]] && known+="${BASH_REMATCH[1]},"
+    done <<< "$(echo -e "$serverBody")"
+    [[ $known == "," ]] && return 0
+    IFS=',' read -ra wanted <<< "$2"
+    for id in "${wanted[@]}"; do
+        [[ -z $id || $id =~ ^0+$ ]] && continue
+        if [[ $known != *",$((10#$id)),"* ]]; then
+            echo " * There is no $str with ID $id, please try again"
+            return 1
+        fi
+    done
+    return 0
+}
 setIDs() {
     local varVar="$1"
     local str="$2"
@@ -135,11 +160,11 @@ setIDs() {
                         esac
                         case $csvstyle in
                             [Tt][Rr][Uu][Ee])
-                                [[ $dummy =~ ^[0-9,]+$ ]] && printf -v "$varVar" $(checkAndSet $dummy) || setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
+                                [[ $dummy =~ ^[0-9,]+$ ]] && idsListed "$str" "$dummy" && printf -v "$varVar" $(checkAndSet $dummy) || setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
                                 break
                                 ;;
                             *)
-                                [[ $dummy =~ ^[0-9]+$ ]] && printf -v "$varVar" $(checkAndSet $dummy "true") || setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
+                                [[ $dummy =~ ^[0-9]+$ ]] && idsListed "$str" "$dummy" && printf -v "$varVar" $(checkAndSet $dummy "true") || setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
                                 break
                                 ;;
                         esac
@@ -157,10 +182,10 @@ setIDs() {
                 [[ -z $dummy ]] && setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
                 case $csvstyle in
                     [Tt][Rr][Uu][Ee])
-                        [[ $dummy =~ ^[0-9,]+$ ]] && printf -v "$varVar" $(checkAndSet $dummy) || setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
+                        [[ $dummy =~ ^[0-9,]+$ ]] && idsListed "$str" "$dummy" && printf -v "$varVar" $(checkAndSet $dummy) || setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
                         ;;
                     *)
-                        [[ $dummy =~ ^[0-9]+$ ]] && printf -v "$varVar" $(checkAndSet $dummy "true") || setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
+                        [[ $dummy =~ ^[0-9]+$ ]] && idsListed "$str" "$dummy" && printf -v "$varVar" $(checkAndSet $dummy "true") || setIDs "$varVar" "$str" "$csvstyle" "$dummy" "$max"
                         ;;
                 esac
                 ;;
