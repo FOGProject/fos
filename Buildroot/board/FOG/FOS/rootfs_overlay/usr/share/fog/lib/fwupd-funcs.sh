@@ -173,24 +173,29 @@ fwMaintenancePolicy() {
     fwDecisions='[]'
     fwDecisionsBad=1
     fwRecoveryProtocol=""
+    fwNvramTask=""
     code=$(fwMaintenanceRequest 'action=policy' -o "$policy") || return
     [[ $code == 200 ]] || return
     fwDecisions=$(jq -er 'select(.recovery == 1 and .fwapproval == "required") | .fwdecisions | @base64d | fromjson | select(type == "array")' "$policy") || return
     fwDecisionsBad=""
     fwRecoveryProtocol=1
+    fwNvramTask=$(jq -r '.nvramTask // empty' "$policy")
 }
 
 fwGrantWrite() {
-    local cab="$1" sha="$2" version="$3" device="$4" code
+    local cab="$1" sha="$2" version="$3" device="$4" delivery="${5-}" code
     [[ ${fwmaintenance-} != verify ]] || return 1
     [[ ${fwmaintenance-} == update ]] || return 0
     [[ ${fwRecoveryProtocol-} == 1 ]] || return 1
-    code=$(fwMaintenanceRequest "action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")&device=$(urlEncode "$device")" -o /dev/null) || return 1
+    local request="action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")&device=$(urlEncode "$device")"
+    [[ -z $delivery ]] || request+="&delivery=$(urlEncode "$delivery")"
+    code=$(fwMaintenanceRequest "$request" -o /dev/null) || return 1
     [[ $code == 204 ]]
 }
 
 # The server owns the target versions. A verification boot only scans and
-# submits the evidence. It does not mount the ESP or load firmware content.
+# submits the evidence. NVRAM verification cleans its EFI scope first in
+# fog.fwupdate. This scan does not install firmware.
 fwMaintenanceReadback() {
     local attempt
     serverStatus=""
@@ -511,7 +516,7 @@ fwCabGet() {
 fwInstall() {
     dots "Installing the update"
     fwGrantDenied=""
-    if ! fwGrantWrite "${1##*/}" "${3-}" "${4-}" "$2"; then
+    if ! fwGrantWrite "${1##*/}" "${3-}" "${4-}" "$2" "${5-}"; then
         echo "Skipped"
         fwGrantDenied=1
         fwInstallRc=1
@@ -520,7 +525,11 @@ fwInstall() {
         return
     fi
     [[ ${fwmaintenance-} != update ]] || fwWriteGranted=1
-    timeout 1800 fwupdtool install "$1" "$2" --no-safety-check --no-reboot-check < /dev/null > "$lvfs/install.log" 2>&1
+    if [[ ${5-} == nvram ]]; then
+        fwNvramStage "$1" "$2" > "$lvfs/install.log" 2>&1
+    else
+        timeout 1800 fwupdtool install "$1" "$2" --no-safety-check --no-reboot-check < /dev/null > "$lvfs/install.log" 2>&1
+    fi
     fwInstallRc=$?
     if [[ $fwInstallRc -eq 124 ]]; then
         echo "Failed"
@@ -864,6 +873,7 @@ fwRunUpdates() {
     local esp=/tmp/esp
     local marker=$esp/EFI/fog/fwupdate-staged
     local cod="(Updated via capsule-on-disk)"
+    local nvram="(updated via NVRAM)" delivery
     local id version plugin devname devversion summary cab why state nowversion
     local -a esps
     # Per device, by DeviceId: the name, the version before, the release chosen,
@@ -916,7 +926,19 @@ fwRunUpdates() {
         echo " * No firmware updates: $fwMetaWhy"
         fwReport+="No firmware updates: $fwMetaWhy"$'\n'
     else
-        [[ ${fwmaintenance-} != update ]] || fwMaintenanceStatus=metadata-verified
+        if [[ ${fwmaintenance-} == update ]]; then
+            fwMaintenanceStatus=metadata-verified
+            fwLoadApproval
+            fwNvramWhy="the EFI system partition is unavailable"
+            if [[ -z $espWhy ]]; then
+                bitlocker=no
+                if fwHasBitLocker; then
+                    bitlocker=yes
+                elif fwNvramPrepare; then
+                    export FWUPD_EFIAPPDIR=$fwNvramAssets
+                fi
+            fi
+        fi
         dots "Looking for firmware updates"
         if ! firmwareScan; then
             echo "Skipped"
@@ -936,7 +958,7 @@ fwRunUpdates() {
     if [[ -n $updates ]]; then
         # The approval mode and the decision list (fogproject#2457, phase 3). With
         # required and a list that does not decode, no release is picked.
-        fwLoadApproval
+        [[ ${fwmaintenance-} == update ]] || fwLoadApproval
         if [[ $fwApproval == required && -n $fwDecisionsBad ]]; then
             echo " * The approval list from the server is not readable, so no firmware is flashed"
             fwReport+="The approval list from the server is not readable, so no firmware is flashed"$'\n'
@@ -1021,12 +1043,24 @@ fwRunUpdates() {
             fwHasBitLocker && bitlocker=yes
         fi
         why=""
+        delivery=""
         if [[ -n $secondPass ]]; then
             why="this pass checks the capsules staged before the reboot; run the task again"
         elif [[ $bitlocker == yes ]]; then
             why="this host has a BitLocker volume"
         elif [[ -n $espWhy ]]; then
             why=$espWhy
+        elif [[ ${fwmaintenance-} == update && ${fwSummary[$id]} == *"$nvram"* ]]; then
+            why=$fwNvramWhy
+            if [[ -z $why ]]; then
+                if [[ -e $sbEfiVarDir/BootNext-$fwNvramGlobal || -e $esp/$fwNvramRelative ]]; then
+                    why="an EFI handoff or the task ESP directory already exists"
+                elif [[ -n ${fwWriteGranted-} ]]; then
+                    why="NVRAM delivery requires its own maintenance task"
+                else
+                    delivery=nvram
+                fi
+            fi
         elif [[ ${fwSummary[$id]} != *"$cod"* ]]; then
             why="the firmware does not take capsule updates from disk"
         fi
@@ -1049,10 +1083,11 @@ fwRunUpdates() {
         # fwupd writes the capsule to the ESP and sets the OsIndications bit. Only
         # an install that finished with exit 0 counts as staged; anything else is
         # failed, and no reboot follows for it.
-        fwInstall "$lvfs/$cab" "$id" "${fwSha[$id]}" "${fwNew[$id]}"
+        fwInstall "$lvfs/$cab" "$id" "${fwSha[$id]}" "${fwNew[$id]}" "$delivery"
         if [[ $fwInstallRc -eq 0 ]]; then
             fwResult[$id]="staged: the firmware applies it at the next boot"
             staged+=("$id")
+            [[ $delivery != nvram ]] || break
         else
             fwResult[$id]="failed: $fwInstallWhy"
         fi
@@ -1148,6 +1183,12 @@ fwRunUpdates() {
                     ;;
             esac
         done
+    fi
+
+    if [[ -n ${fwNvramAssets-} ]]; then
+        unset FWUPD_EFIAPPDIR
+        rm -f -- "$fwNvramAssets/fwupdx64.efi.signed" "$fwNvramAssets/shimx64.efi.signed" "$fwNvramAssets/anchor.der"
+        rmdir -- "$fwNvramAssets"
     fi
 
     # The ESP is unmounted before the task ends or reboots, and before a deploy

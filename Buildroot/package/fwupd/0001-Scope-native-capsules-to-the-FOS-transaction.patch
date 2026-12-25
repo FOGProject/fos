@@ -96,6 +96,18 @@ Capsule-on-Disk and installed-system paths intact.
  		g_prefix_error(error, "could not set BootNext(%u): ", boot_next);
  		return FALSE;
  	}
+@@ -367,7 +407,10 @@
+ 	/* test if we should use shim */
+ 	if (!fu_efivars_get_secure_boot(efivars, &secureboot_enabled, error))
+ 		return FALSE;
+-	if (secureboot_enabled) {
++	/* A FOS caller can select direct db trust with an enrolled anchor. */
++	if (secureboot_enabled &&
++	    !(g_getenv("FWUPD_FOS_ONESHOT") != NULL &&
++	      g_strcmp0(g_getenv("FWUPD_FOS_DIRECT_DB"), "1") == 0)) {
+ 		shim_app = fu_uefi_get_esp_app_path(esp_path, "shim", error);
+ 		if (shim_app == NULL)
+ 			return FALSE;
 --- a/plugins/uefi-capsule/fu-uefi-capsule-plugin.c
 +++ b/plugins/uefi-capsule/fu-uefi-capsule-plugin.c
 @@ -498,6 +498,14 @@
@@ -123,7 +135,15 @@ Capsule-on-Disk and installed-system paths intact.
  		g_info("failed to upload UEFI UX capsule text: %s", error_splash->message);
  
  	return fu_device_write_firmware(device, stream, progress, flags, error);
-@@ -1148,6 +1157,10 @@
+@@ -1061,6 +1070,7 @@
+ 	str = fu_uefi_bgrt_get_supported(self->bgrt) ? "Enabled" : "Disabled";
+ 	g_info("UX capsule support : %s", str);
+ 	fu_plugin_add_report_metadata(plugin, "UEFIUXCapsule", str);
++	fu_plugin_add_report_metadata(plugin, "FosNvramTransactionScope", "1");
+ 	fu_progress_step_done(progress);
+ 
+ 	return TRUE;
+@@ -1148,6 +1158,10 @@
  	FuContext *ctx = fu_plugin_get_context(plugin);
  	FuEfivars *efivars = fu_context_get_efivars(ctx);
  	FuUefiCapsulePlugin *self = FU_UEFI_CAPSULE_PLUGIN(plugin);
@@ -136,12 +156,16 @@ Capsule-on-Disk and installed-system paths intact.
  	if (!fu_plugin_get_config_value_boolean(plugin, "RebootCleanup"))
 --- a/plugins/uefi-capsule/fu-uefi-common.c
 +++ b/plugins/uefi-capsule/fu-uefi-common.c
-@@ -188,6 +188,9 @@
+@@ -188,6 +188,13 @@
  gchar *
  fu_uefi_get_esp_path_for_os(const gchar *esp_base)
  {
-+	if (g_getenv("FWUPD_FOS_ONESHOT") != NULL)
-+		return g_build_filename("EFI", "fog-fwupd", NULL);
++	const gchar *transaction = g_getenv("FWUPD_FOS_ONESHOT");
++	if (transaction != NULL) {
++		g_autofree gchar *scope = g_compute_checksum_for_string(G_CHECKSUM_SHA256,
++								      transaction, -1);
++		return g_build_filename("EFI", "fog-fwupd", scope, NULL);
++	}
 +
  #ifndef EFI_OS_DIR
  	g_autofree gchar *os_release_id = NULL;
