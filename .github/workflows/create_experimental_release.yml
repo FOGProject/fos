@@ -826,6 +826,13 @@ jobs:
         run: |
           echo "BUILDROOT_VER=$(cat build.sh | sed -n -e 's/^.*BUILDROOT_VERSION=//p' | cut -d\' -f 2)" >> $GITHUB_ENV
 
+      - name: Build unsigned x64 fwupd EFI helper
+        if: inputs.init_x64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config python3-pefile
+          bash .github/scripts/build-fwupd-efi.sh distribution-files
+
       - name: Run sha256 checksum on all files
         run: |
           cd distribution-files

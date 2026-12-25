@@ -929,6 +929,12 @@ jobs:
         id: export_tag
         run: echo "tag_name=${{ env.TAG_NAME }}" >> "$GITHUB_OUTPUT"
 
+      - name: Build unsigned x64 fwupd EFI helper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build pkg-config python3-pefile
+          bash .github/scripts/build-fwupd-efi.sh distribution-files
+
       - name: Run sha256 checksum on all files
         run: |
           cd distribution-files
@@ -979,6 +985,8 @@ jobs:
             distribution-files/init.xz.sha256
             distribution-files/init_32.xz
             distribution-files/init_32.xz.sha256
+            distribution-files/fwupdx64.efi
+            distribution-files/fwupdx64.efi.sha256
 
       # Same guard as the one in make_usb.yml, and for the same reason: an
       # individual asset upload can die mid-transfer while the step as a whole
