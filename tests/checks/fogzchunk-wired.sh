@@ -85,7 +85,7 @@ else
     bad "src/Makefile does not build fogzchunk from fogzchunk.c with -lzstd"
 fi
 checked=$((checked + 1))
-if grep -q 'INSTALL.* -m 0755 .*src/fogzchunk .*TARGET_DIR)/bin/fogzchunk' "$PKG/fog.mk"; then
+if grep -q 'INSTALL.* -m 0755 .*(@D)/fogzchunk .*TARGET_DIR)/bin/fogzchunk' "$PKG/fog.mk"; then
     ok "fog.mk installs /bin/fogzchunk (0755)"
 else
     bad "fog.mk does not install /bin/fogzchunk with mode 0755"
