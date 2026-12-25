@@ -22,6 +22,21 @@ sha256sum --strict -c <<'CHECKSUMS'
 271e33fd15b49f388c221c8796f60ef75b6761268f8b2f7b6e4254c8f29c25f2  gnu-efi.tar.gz
 CHECKSUMS
 tar -xf fwupd-efi.tar.xz
+# fwup_warning's %g expects an EFI_GUID pointer. The packed update-info
+# member must be copied to an aligned local before printing the error.
+python3 - "fwupd-efi-$fwupd_efi_version/efi/fwupdate.c" <<'PYTHON'
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+code = source.read_text()
+before = '\t\t\t/* ignore a failing capsule */\n'
+guid_arg = 'updates[i]->info->guid, rc);'
+if code.count(before) != 1 or code.count(guid_arg) != 1:
+    raise SystemExit("fwupd-efi capsule error path changed")
+code = code.replace(before, '\t\t\tEFI_GUID capsule_guid = updates[i]->info->guid;\n' + before)
+source.write_text(code.replace(guid_arg, '&capsule_guid, rc);'))
+PYTHON
 tar -xf gnu-efi.tar.gz
 make -C "gnu-efi-$gnu_efi_commit" -j2
 make -C "gnu-efi-$gnu_efi_commit" INSTALLROOT="$scratch/gnu-root" PREFIX=/usr install

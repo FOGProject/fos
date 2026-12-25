@@ -105,13 +105,25 @@ and publishes the unsigned x64 EFI image and its SHA-256. The separate
 implements signing with the server key and publication after verification.
 
 The [OVMF probe](../../tests/ovmf-fwupd-helper.sh) uses disposable EFI
-variable stores and an isolated test certificate. The signed helper reached
-its version banner through direct firmware db trust and through the existing
-iPXE shim with MOK trust and the fwupd-style relative loader option. The
-unsigned helper was rejected. In all three cases OVMF consumed `BootNext`
-and the probe entry did not enter persistent `BootOrder`. The probe does
-not stage a capsule or exercise a live FOG task. It does not certify native
-staging, rollback, cleanup or physical delivery.
+variable stores and an isolated test certificate. It covers the signed
+helper via firmware db and the existing iPXE shim with MOK, rejection of
+the unsigned helper, and one-time BootNext consumption. The capsule
+failure case uses a synthetic payload on a GPT ESP and runs a second boot
+with the same EFI variables. It also exposed a GUID formatting bug in the
+pinned helper. The build applies a targeted correction to the failure log.
+
+The [Buildroot patch](../../Buildroot/package/fwupd/0001-Scope-native-capsules-to-the-FOS-transaction.patch)
+adds an opt-in native staging scope with a dedicated ESP path and a fresh
+one-time boot entry. It refuses to overwrite a pending BootNext or use a
+quirk that changes permanent BootOrder. The normal Capsule-on-Disk mode
+uses the existing native behavior. The full qualification still requires
+calling the scoped path from the maintenance write grant, then checking
+the same task and cleaning up its artifacts during readback.
+
+For the host-side OVMF probe, install QEMU, OVMF, python3-virt-firmware,
+sbsigntools, gdisk, dosfstools and mtools. Set `FOG_OVMF_LOG_DIR` to an
+existing directory to retain the serial logs and final EFI variable
+listings for each case.
 
 ## Outstanding review
 
