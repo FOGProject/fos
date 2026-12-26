@@ -544,6 +544,13 @@ fwInstall() {
         fwInstallWhy=$(tail -n 1 "$lvfs/install.log" 2>/dev/null)
         fwInstallWhy=${fwInstallWhy//[[:cntrl:]]/}
     fi
+    if [[ ${5-} == nvram ]]; then
+        if [[ $fwInstallRc -eq 0 ]]; then
+            fwNvramSay "Native NVRAM capsule staged with the task-owned BootNext and unchanged BootOrder."
+        else
+            fwNvramSay "Native NVRAM capsule staging failed (exit $fwInstallRc): ${fwInstallWhy:-no diagnostic from fwupd}"
+        fi
+    fi
     debugPause
     rm -f "$1"
 }

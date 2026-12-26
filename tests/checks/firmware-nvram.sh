@@ -106,6 +106,7 @@ timeout() {
         python3 -c 'import sys; sys.stdout.buffer.write(sys.stdin.read().encode("utf-16-le"))' >> "$fixtureBoot"
     efiPath fwupdx64.efi >> "$fixtureBoot"
     printf '\7\0\0\0\11\0' > "$fixtureNext"
+    [[ $stageRc == 0 ]] || echo 'fixture native staging failure'
     return "$stageRc"
 }
 
@@ -143,6 +144,7 @@ expectedTested=1
 grantCode=204
 installCapsule
 [[ $fwInstallRc == 0 && -f $fixtureBoot && -f $fixtureNext && -f $info ]]
+grep -Fx 'warning Native NVRAM capsule staged with the task-owned BootNext and unchanged BootOrder.' "$scratch/reports" > /dev/null
 cmp "$fixtureOrder" "$scratch/original-order"
 
 # UEFI consumes BootNext. An unrelated one-time selection on the next boot
@@ -169,6 +171,7 @@ rm -- "$fixtureNext"
 grantCode=204 stageRc=7
 installCapsule
 [[ $fwInstallRc == 7 && ! -e $fixtureBoot && ! -e $info && ! -e $dir && ! -e $fixtureNext ]]
+grep -Fx 'warning Native NVRAM capsule staging failed (exit 7): fixture native staging failure' "$scratch/reports" > /dev/null
 [[ $(wc -l < "$scratch/writes") == 2 && -f $foreign && -f $previous ]]
 cmp "$fixtureOrder" "$scratch/original-order"
 
