@@ -110,6 +110,12 @@ tests/checks/move-partition.sh
                               # is looked up by its exact device name, so sda1
                               # never also matches sda14/sda15 (Debian/Ubuntu
                               # cloud images, fos#189)
+tests/checks/restore-moved-table.sh
+                              # an error while a resizable capture has the
+                              # partitions moved in the table: handleError()
+                              # puts the table back once, from a local copy,
+                              # before it expands a partition. A restore that
+                              # fails prints one line with the saved file
 tests/checks/overlap-and-tiny-partitions.sh
                               # two-way overlap test in procsfdisk.awk
                               # check_overlap, 1-sector partitions kept by

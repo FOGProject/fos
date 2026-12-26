@@ -172,6 +172,10 @@ beginUpload() {
                 echo " * Moving Partitions on disk $hd"
                 debugPause
                 saveSfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
+                # Until the table is back, handleError puts this copy back
+                movedTableFile="/tmp/before-move.partitions"
+                saveSfdiskPartitions "$hd" "$movedTableFile"
+                movedTableDisk="$hd"
                 prevPart=""
                 for part in $parts; do
                     movePartition "$part" "$prevPart"
@@ -187,6 +191,7 @@ beginUpload() {
                 echo " * Moving Partitions back on disk $hd"
                 debugPause
                 applySfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
+                movedTableDisk=""
             fi
             applyLVMMinimumSizes "$hd" 1 "$imagePath"
             echo " * Processing Hard Disk: $hd"

@@ -728,6 +728,28 @@ restoreHybridSourceOnError() {
     return 0
 }
 #
+# Runs from handleError. A resizable capture moves the partitions of the source
+# in the table for a moment, and sets movedTableDisk for that time. An error in
+# it must not leave the moved table on the disk. The table comes from the local
+# copy, because the share may be what failed. Nothing here may call handleError.
+#
+restoreMovedTableOnError() {
+    [[ -z $movedTableDisk ]] && return 0
+    local disk="$movedTableDisk"
+    # Clear it first: handleError can run again from expandPartition.
+    movedTableDisk=""
+    [[ -s $movedTableFile && $(flock $disk sfdisk -d $disk 2>/dev/null) == "$(cat $movedTableFile)" ]] && return 0
+    # --no-reread: a disk that is still busy must get its table back too
+    if grep -q 'start=' $movedTableFile 2>/dev/null && flock $disk sfdisk --no-reread $disk < $movedTableFile >/tmp/sfdisk-restore.txt 2>&1; then
+        udevadm settle
+        echo " * Put the partition table of $disk back as it was before the move"
+        return 0
+    fi
+    # /tmp is RAM and FOS reboots after an error, so name the copy on the share too
+    echo "The partition table of $disk could not be put back. It is saved in $movedTableFile (lost at the reboot) and in $imagePath/d1.shrunken.partitions. Write it back with sfdisk before you start this computer."
+    return 0
+}
+#
 # Records the hybrid entries of the MBR of a GPT disk in d<N>.hybrid. Only
 # reads the disk. Each MBR entry is matched to the GPT partition with the same
 # start and size. An entry that matches none is warned about and left out.
