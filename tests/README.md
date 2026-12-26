@@ -190,6 +190,7 @@ tests/checks/error-report.sh  # the failure report handleError() sends to
                               # reach its reboot notice, and no $web means no
                               # attempt at all
 tests/checks/client-ip.sh     # the client's IP address on the screen
+tests/checks/vista-mbr.sh     # the boot sector correction of a Windows Vista capture
                               # (fogproject#4012): the interface that reaches a
                               # numeric web= server, else every interface, IPv4
                               # and global IPv6 on one line, no link-local or
