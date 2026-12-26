@@ -36,7 +36,7 @@ that writes and once more after partclone. Anything but numbers is a failure.
 layer, says why on the screen, and stores the whole partition as ADR-0028 does.
 After partclone started, a failure stops the capture. The reasons to keep the
 size are: no kernel support, not enough memory, a journal that Windows has to
-replay, a failed mount, a failed volume check, a failed shrink, and a volume that
+replay or a volume with errors, a failed mount, a failed volume check, a failed shrink, and a volume that
 cannot get smaller. FOS never empties the journal of such a volume.
 
 **partclone reads a device that ends at the new size.** An image of the whole

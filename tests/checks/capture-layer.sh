@@ -581,7 +581,7 @@ defaults; PRE='layermax=100'; keeps "not enough memory for a temporary layer (25
 defaults; FAKE_RELOC=300 PRE='layermax=300'; keeps "not enough memory for a temporary layer (396 MiB needed, 300 MiB free)" "the relocations do not fit"
 defaults; FAKE_TMPFS_FAIL=1; keeps "the temporary layer could not be made" "no tmpfs"
 defaults; FAKE_DM_FAIL=foglayer-cut; keeps "the temporary layer could not be made" "the cut device cannot be made"
-defaults; FAKE_PROBE=15; keeps "Windows did not shut it down cleanly" "the volume has a journal to replay"
+defaults; FAKE_PROBE=15; keeps "Windows did not shut it down cleanly, or it has errors" "the volume has a journal to replay"
 why=""
 grep -qE '^(ntfs-3g|ntfsresize|ntfsfix) .*foglayer' <<< "$CALLS" && add "went on after the probe"
 note "... and nothing else touched the volume" "$why"
@@ -859,7 +859,7 @@ STUB
     why=""
     # The probe refuses it, so FOS does not go on to the size. The real partclone
     # then refuses the whole volume too.
-    [[ $OUT == *" * /dev/sda3 keeps its size in this capture: Windows did not shut it down cleanly."* ]] || add "text: $(grep 'keeps its size' <<< "$OUT")"
+    [[ $OUT == *" * /dev/sda3 keeps its size in this capture: Windows did not shut it down cleanly, or it has errors."* ]] || add "text: $(grep 'keeps its size' <<< "$OUT")"
     [[ $RC -eq 1 && $OUT == *"Failed to complete capture"* ]] || add "exit $RC: $(grep -A1 'Init Version' <<< "$OUT" | tail -1)"
     grep -q '^partclone.ntfs .*mapper/fogbitlk-sda3' <<< "$CALLS" || add "partclone did not get the mapping"
     clean_end

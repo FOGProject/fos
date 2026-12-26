@@ -762,7 +762,7 @@ shrinkOnLayer() {
     openLayer "$origin" "$layerRoom" || return 1
     # ntfsresize does not look at the journal. Changes that only the journal
     # holds would be lost, so a volume that needs it keeps its size.
-    layerReason="Windows did not shut it down cleanly"
+    layerReason="Windows did not shut it down cleanly, or it has errors"
     ntfs-3g.probe --readwrite "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
     # Not removePageFile: it stops the capture when the mount fails, and here the
     # partition can still be stored with its whole size.
