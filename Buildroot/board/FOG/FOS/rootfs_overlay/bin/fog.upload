@@ -48,10 +48,12 @@ beginUpload() {
             getPartitions "$hd"
             [[ ${#parts} -lt 1 ]] && handleError "No partitions found ($0)\n   Args Passed: $*"
             [[ $osClass == @(xp|vista|winother|win7|winmodern) ]] && win7partcnt=$(echo $parts | wc -w)
+            for part in $parts; do
+                checkCaptureBitlocker "$part"
+            done
             dots "Checking for fixed partitions"
             part_number=0
             for part in $parts; do
-                isBitlockedPartition "$part"
                 fsTypeSetting "$part"
                 getPartitionNumber "$part"
                 # ChromeOS kernel/root: fixed size, captured raw (fos#288)
@@ -107,32 +109,35 @@ beginUpload() {
                         getPartitionNumber "$part"
                         fsTypeSetting "$part"
                         [[ $fstype != ntfs ]] && continue
-                        dots "Mounting partition ($part)"
-                        if [[ ! -d /bcdstore ]]; then
-                            mkdir -p /bcdstore >/dev/null 2>&1
+                        # A clear key BitLocker partition is never mounted (fogproject#3764)
+                        if ! isClearKeyPart "$part"; then
+                            dots "Mounting partition ($part)"
+                            if [[ ! -d /bcdstore ]]; then
+                                mkdir -p /bcdstore >/dev/null 2>&1
+                                case $? in
+                                    0)
+                                        ;;
+                                    *)
+                                        echo "Failed"
+                                        debugPause
+                                        handleError " * Could not create mount location ($0->${FUNCNAME[0]})\n    Args Passed: $*"
+                                        ;;
+                                esac
+                            fi
+                            ntfs-3g -o remove_hiberfile,rw $part /bcdstore >/tmp/ntfs-mount-output 2>&1
                             case $? in
                                 0)
+                                    echo "Done"
+                                    debugPause
                                     ;;
                                 *)
                                     echo "Failed"
                                     debugPause
-                                    handleError " * Could not create mount location ($0->${FUNCNAME[0]})\n    Args Passed: $*"
+                                    handleError " * Could not mount $part ($0->${FUNCNAME[0]})\n    Args Passed: $*\n    Reason: $(cat /tmp/ntfs-mount-output | tr -d \\0)"
                                     ;;
                             esac
+                            umount /bcdstore >/dev/null 2>&1
                         fi
-                        ntfs-3g -o remove_hiberfile,rw $part /bcdstore >/tmp/ntfs-mount-output 2>&1
-                        case $? in
-                            0)
-                                echo "Done"
-                                debugPause
-                                ;;
-                            *)
-                                echo "Failed"
-                                debugPause
-                                handleError " * Could not mount $part ($0->${FUNCNAME[0]})\n    Args Passed: $*\n    Reason: $(cat /tmp/ntfs-mount-output | tr -d \\0)"
-                                ;;
-                        esac
-                        umount /bcdstore >/dev/null 2>&1
                         if [[ $partscnt -gt 1 ]]; then
                                 flock $hd parted -s $hd print | grep "^ *${part_number} " | grep -q "boot\|msftres\|hidden"
                                 if [[ $? -eq 0 ]]; then
@@ -212,10 +217,13 @@ beginUpload() {
             [[ ${#parts} -lt 1 ]] && handleError "No partitions found ($0)\n   Args Passed: $*"
             echo " * Processing Hard Disk: $hd"
             debugPause
+            # Before the tables: reading them can repair the disk (runFixparts)
+            for part in $parts; do
+                checkCaptureBitlocker "$part"
+            done
             savePartitionTablesAndBootLoaders "$hd" 1 "$imagePath" "$osid" "$imgPartitionType"
             getPartitions "$hd"
             for part in $parts; do
-                isBitlockedPartition "$part"
                 savePartition "$part" 1 "$imagePath" "$imgPartitionType"
             done
             ;;
@@ -229,6 +237,9 @@ beginUpload() {
                 debugPause
                 echo " * Processing Hard Disk: $disk"
                 debugPause
+                for part in $parts; do
+                    checkCaptureBitlocker "$part"
+                done
                 echo " * Saving disk size, partition table and boot loader information"
                 debugPause
                 echo -n "${disk_number}:" > ${imagePath}/d${disk_number}.size
@@ -237,7 +248,6 @@ beginUpload() {
                 runPartprobe "$disk"
                 getPartitions "$disk"
                 for part in $parts; do
-                    isBitlockedPartition "$part"
                     savePartition "$part" "$disk_number" "$imagePath" "$imgPartitionType"
                 done
                 echo " * Disk $disk complete"

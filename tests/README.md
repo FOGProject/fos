@@ -154,6 +154,13 @@ tests/checks/chromeos-fixed-raw.sh
                               # or resize2fs, and savePartition() captures it
                               # with partclone.imager so the dm-verity hash
                               # tree is kept; a Linux ext4 is unaffected (fos#288)
+tests/checks/bitlocker-clear-key.sh
+                              # a BitLocker partition with a clear key: the n,
+                              # mps and mpa captures read a read-only mapping,
+                              # write nothing to the partition, and close the
+                              # mapping before each table change and after an
+                              # error; every other BitLocker partition and a
+                              # hibernated Windows stop first (fogproject#3764)
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and

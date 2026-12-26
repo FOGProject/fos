@@ -416,6 +416,11 @@ expandPartition() {
         debugPause
         return
     fi
+    if isClearKeyPart "$part"; then
+        echo " * Not expanding ($part) BitLocker partition, read only"
+        debugPause
+        return
+    fi
     local fstype=""
     fsTypeSetting $part
     case $fstype in
@@ -547,10 +552,100 @@ expandPartition() {
 isBitlockedPartition() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    local is_bitlocked=$(dd if=$part bs=512 count=1 2>&1 | grep -ie '-FVE-FS-')
-    if [[ -n $is_bitlocked ]]; then
+    if hasBitlockerSignature "$part"; then
         handleError "Found bitlocker signature in partition $part header. Please disable BITLOCKER before capturing an image. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
+}
+# Succeeds when sector 0 of the partition has the bitlocker signature
+#
+# $1 is the partition
+hasBitlockerSignature() {
+    local is_bitlocked=$(dd if=$1 bs=512 count=1 2>&1 | grep -ie '-FVE-FS-')
+    [[ -n $is_bitlocked ]]
+}
+# Clear key BitLocker partitions (fogproject#3764). Windows leaves the key of a
+# prepared or suspended BitLocker volume on the disk, unprotected. A capture
+# reads such a partition through a read-only mapping and never writes to it.
+#
+# clearKeyParts: the partitions checkCaptureBitlocker accepted
+# clearKeyOpen:  the name of the mapping that is open now, empty for none
+clearKeyParts=""
+clearKeyOpen=""
+# Succeeds when the capture reads the partition through a clear key mapping
+#
+# $1 is the partition
+isClearKeyPart() {
+    [[ " $clearKeyParts " == *" $1 "* ]]
+}
+# Opens the read-only mapping of a partition and sets clearKeyMap to its device.
+# Asks for no key: stdin is empty, so cryptsetup fails without a clear key. Its
+# messages go to /tmp/cryptsetup.txt.
+# The mapping keeps the disk busy. Close it before the partition table changes.
+#
+# $1 is the partition
+openClearKeyPart() {
+    local name="fogbitlk-${1##*/}"
+    clearKeyMap="/dev/mapper/$name"
+    # Left over from an earlier try
+    [[ -e $clearKeyMap ]] && cryptsetup close "$name" >/dev/null 2>&1
+    cryptsetup open --type bitlk --readonly "$1" "$name" </dev/null >/tmp/cryptsetup.txt 2>&1 || return 1
+    clearKeyOpen="$name"
+}
+# Closes the open mapping, if any. It also runs from handleError, so it must not
+# call handleError.
+closeClearKeyPart() {
+    [[ -z $clearKeyOpen ]] && return 0
+    cryptsetup close "$clearKeyOpen" >/tmp/cryptsetup.txt 2>&1 || return 1
+    clearKeyOpen=""
+}
+# Capture only. Lets a partition with no BitLocker pass, accepts one that opens
+# with its clear key, and stops the capture for any other.
+#
+# $1 is the partition
+checkCaptureBitlocker() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    hasBitlockerSignature "$part" || return 0
+    local found="Found bitlocker signature in partition $part header."
+    local reason=""
+    if ! openClearKeyPart "$part"; then
+        reason=$(cat /tmp/cryptsetup.txt)
+        case $reason in
+            *dm-zero*)
+                reason="This FOS kernel has no dm-zero support, which FOS needs to read the partition. Update the FOS kernel, or turn BitLocker off in Windows."
+                ;;
+            *"cannot be activated"*)
+                reason="Windows is still encrypting or decrypting it. Wait until Windows is done, then capture again."
+                ;;
+            *"Nothing to read on input"*)
+                reason="BitLocker is active. Please disable BITLOCKER, or suspend it, before capturing an image."
+                ;;
+            *)
+                reason="FOS cannot open it. Please disable BITLOCKER before capturing an image.\n   Info: $reason"
+                ;;
+        esac
+        handleError "$found $reason (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    local fstype=""
+    fsTypeSetting "$clearKeyMap"
+    [[ $fstype != ntfs ]] && handleError "$found It opens without a key, but it holds no NTFS. Please disable BITLOCKER before capturing an image. (${FUNCNAME[0]})\n   Args Passed: $*"
+    # A read-only mount does not check for hibernation. ntfscat reads the volume
+    # without a mount, and refuses one that is marked dirty, as partclone does.
+    # A hibernation file in use starts with "hibr" or "HIBR".
+    local hibernated=$(ntfscat "$clearKeyMap" hiberfil.sys 2>/tmp/ntfscat.txt | head -c 4 | od -An -tx1 | tr -d ' \n')
+    case $hibernated in
+        68696272|48494252)
+            handleError "$found Windows on it is hibernated or used Fast Startup. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+            ;;
+        "")
+            grep -q "Couldn't open inode: No such file" /tmp/ntfscat.txt || handleError "$found FOS cannot check that Windows on it is shut down. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/ntfscat.txt)\n   Args Passed: $*"
+            ;;
+    esac
+    closeClearKeyPart || handleError "$found FOS could not close it again (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    clearKeyParts="$clearKeyParts $part"
+    echo " * BitLocker is not active on $part. FOS captures it without a key. The image is not encrypted."
+    [[ $imgType == [Nn] ]] && echo " * $part keeps its size in this capture."
+    debugPause
 }
 # Gets the filesystem type of the partition passed
 #
@@ -558,6 +653,11 @@ isBitlockedPartition() {
 fsTypeSetting() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # The image of a clear key partition holds the plain NTFS
+    if isClearKeyPart "$part"; then
+        fstype="ntfs"
+        return
+    fi
     local blk_fs=$(blkid -po udev $part | awk -F= '/FS_TYPE=/{print $2}')
     case $blk_fs in
         apfs)
@@ -807,6 +907,11 @@ shrinkPartition() {
     local fstype=""
     fsTypeSetting "$part"
     echo "$part $fstype" >> $fstypefile
+    if isClearKeyPart "$part"; then
+        echo " * Not shrinking ($part) BitLocker partition, read only"
+        debugPause
+        return
+    fi
     local size=0
     local tmpoutput=""
     local sizentfsresize=0
@@ -1037,6 +1142,7 @@ shrinkPartition() {
 resetFlag() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    isClearKeyPart "$part" && return
     local fstype=""
     fsTypeSetting "$part"
     case $fstype in
@@ -2753,6 +2859,7 @@ fixWin7boot() {
 clearMountedDevices() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    isClearKeyPart "$part" && return
     if [[ ! -d /ntfs ]]; then
         mkdir -p /ntfs >/dev/null 2>&1
         case $? in
@@ -2813,6 +2920,7 @@ clearMountedDevices() {
 removePageFile() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    isClearKeyPart "$part" && return
     local fstype=""
     fsTypeSetting "$part"
     [[ ! $ignorepg -eq 1 ]] && return
@@ -5105,6 +5213,8 @@ handleError() {
     local part=""
     # A dots() line is still open: close it so the banner starts on its own line.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
+    # An open clear key mapping keeps the disk busy
+    closeClearKeyPart
     # fos#283: put back a hybrid MBR that a resizable capture made protective
     restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
@@ -6287,6 +6397,11 @@ savePartition() {
         touch "$ebrfilename"
         return
     fi
+    local src="$part"
+    if isClearKeyPart "$part"; then
+        openClearKeyPart "$part" || handleError "Could not open the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+        src="$clearKeyMap"
+    fi
     case $fstype in
         swap)
             echo " * Saving swap partition UUID"
@@ -6301,7 +6416,7 @@ savePartition() {
             debugPause
             imgpart="$imagePath/d${disk_number}p${part_number}.img"
             uploadFormat "$fifoname" "$imgpart" bare
-            partclone.$fstype --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" -cs $part -O $fifoname -Nf 1
+            partclone.$fstype --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" -cs $src -O $fifoname -Nf 1
             exitcode=$?
             wait $formatPID 2>/dev/null
             formatexit=$?
@@ -6325,7 +6440,7 @@ savePartition() {
             debugPause
             imgpart="$imagePath/d${disk_number}p${part_number}.img"
             uploadFormat "$fifoname" "$imgpart" bare
-            partclone.$fstype --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" -cs $part -O $fifoname -Nf 1 -a0
+            partclone.$fstype --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" -cs $src -O $fifoname -Nf 1 -a0
             exitcode=$?
             wait $formatPID 2>/dev/null
             formatexit=$?
@@ -6346,6 +6461,7 @@ savePartition() {
             ;;
     esac
     rm -rf $fifoname >/dev/null 2>&1
+    closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
 }
 restorePartition() {
     local part="$1"
@@ -6484,8 +6600,9 @@ runFixparts() {
         # fos#283 follow-up: repairing the source disk during a capture is the
         # default again, as it was before fos#284. The FOG server setting
         # FOG_CAPTURE_AUTO_REPAIR sends captureautorepair=0 to turn it off. An
-        # older FOG server sends no argument, so FOS repairs.
-        if ! captureAutoRepairEnabled; then
+        # older FOG server sends no argument, so FOS repairs. A resizable capture
+        # with a clear key BitLocker partition never repairs (fogproject#3764).
+        if ! captureAutoRepairEnabled || [[ $imgType == [Nn] && -n $clearKeyParts ]]; then
             handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
             return 1
         fi
