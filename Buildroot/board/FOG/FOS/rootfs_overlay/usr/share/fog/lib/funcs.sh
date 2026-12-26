@@ -4926,11 +4926,13 @@ fetchHostInfo() {
     (
         umask 077
         local post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
-        local -a request=(-Ls --data "$post")
+        local flags=-Ls
+        local -a body=(--data "$post")
         if [[ $2 == *'&firmwarecontent=1'* ]]; then
-            request=(-fLs --data-binary @-)
+            flags=-fLs
+            body=(--data-binary @-)
         fi
-        fog.curl "${request[@]}" -o /tmp/hinfo.txt "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
+        fog.curl "$flags" -o /tmp/hinfo.txt "${body[@]}" "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
         rc=$?
         moveReportToken $up
         exit $rc
