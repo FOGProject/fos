@@ -193,8 +193,9 @@ beginUpload() {
             if [[ $hasgpt -eq 1 ]]; then
                 echo " * Moving Partitions back on disk $hd"
                 debugPause
-                # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut
-                applySfdiskPartitions "$hd" "$movedtablefile"
+                # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut.
+                # No write when nothing on this disk was resized or moved: sfdisk also changes the protective MBR.
+                [[ -n $sourceTableWritten ]] && applySfdiskPartitions "$hd" "$movedtablefile"
                 sameSfdiskPartitions "$hd" "$movedtablefile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
             fi
             applyLVMMinimumSizes "$hd" 1 "$imagePath"

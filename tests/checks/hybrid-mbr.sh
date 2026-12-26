@@ -444,7 +444,8 @@ assert "put-back that does not read hybrid warns" "$(cat "$SANDBOX/warnings")" \
 newcase
 mklba0 "$EE" "$(entry 00 af 206848 614400)" "$EMPTY" "$EMPTY"
 getDiskFromPartition() { disk=/dev/sda; }
-resizeSfdiskPartition() { echo "resize $*" >> "$SANDBOX/fake.calls"; }
+# sourceTableWritten: applySfdiskPartitions sets it when the real one writes
+resizeSfdiskPartition() { echo "resize $*" >> "$SANDBOX/fake.calls"; sourceTableWritten=1; }
 restoreSfdiskPartitions() { echo "restore $*" >> "$SANDBOX/fake.calls"; }
 ( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1; resizePartition /dev/sda2 1000 "$img" >/dev/null 2>&1; restoreOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
 assert "resizePartition and restoreOriginalPartitions accept a hybrid disk" \

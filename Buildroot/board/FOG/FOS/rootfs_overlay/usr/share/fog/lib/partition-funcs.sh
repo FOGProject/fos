@@ -89,6 +89,7 @@ applySfdiskPartitions() {
     [[ -z $file ]] && handleError "No file to receive from passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local sfdiskout
     local sfdiskrc
+    sourceTableWritten=1
     sfdiskout=$(flock $disk sfdisk $disk < $file 2>&1)
     sfdiskrc=$?
     if [[ ! $sfdiskrc -eq 0 && -n $regrow ]]; then
@@ -1081,6 +1082,9 @@ saveOriginalPartitions() {
             sourceTableFile="/tmp/original.partitions"
             saveLocalTableCopy "$disk" "$sourceTableFile"
             sourceTableDisk="$disk"
+            # applySfdiskPartitions sets it. While it is empty, no step of this
+            # capture wrote the table, so nothing has to be put back.
+            sourceTableWritten=""
             ;;
     esac
     case $table_type in
@@ -1170,7 +1174,11 @@ restoreOriginalPartitions() {
             sfdiskLegacyOriginalPartitionFileName "$imagePath" "$disk_number"
             # The image needs this file, so without it the capture failed
             [[ ! -r $sfdiskoriginalpartitionfilename && ! -r $sfdisklegacyoriginalpartitionfilename ]] && handleError "Failed to find a restore file (${FUNCNAME[0]})\n   Args Passed: $*"
-            restoreSfdiskPartitions "$disk" "$sourceTableFile"
+            # A write of the same table is not free of changes: sfdisk writes its
+            # own protective MBR. So a disk that no step wrote is left alone.
+            if [[ -n $sourceTableWritten ]] || ! sameSfdiskPartitions "$disk" "$sourceTableFile"; then
+                restoreSfdiskPartitions "$disk" "$sourceTableFile"
+            fi
             sameSfdiskPartitions "$disk" "$sourceTableFile" || handleError "The original partition table of $disk is not back (${FUNCNAME[0]})\n   Args Passed: $*"
             sourceTableDisk=""
             ;;
