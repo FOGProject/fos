@@ -747,6 +747,10 @@ tests/checks/bios-settings-config.sh
                               # and write their "default m" neighbors as not set
                               # (FOS has no modules, so m becomes y)
                               # (fogproject#3137)
+tests/checks/capture-layer-config.sh
+                              # configs/kernel*.config build in the loop devices
+                              # and the dm-snapshot target that the temporary
+                              # layer of a capture needs (ADR-0029)
 tests/checks/bios-settings.sh
                               # bin/fog.biossettings on a fake /sys tree
                               # (fogproject#3137)
