@@ -556,12 +556,14 @@ isBitlockedPartition() {
         handleError "Found bitlocker signature in partition $part header. Please disable BITLOCKER before capturing an image. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
 }
-# Succeeds when sector 0 of the partition has the bitlocker signature
+# Succeeds when sector 0 of the partition has the bitlocker signature. Stops when
+# the read fails: "no signature" would let a raw copy of an encrypted partition
+# into the image.
 #
 # $1 is the partition
 hasBitlockerSignature() {
-    local is_bitlocked=$(dd if=$1 bs=512 count=1 2>&1 | grep -ie '-FVE-FS-')
-    [[ -n $is_bitlocked ]]
+    dd if=$1 bs=512 count=1 2>/tmp/sector0.txt >/tmp/sector0.bin || handleError "Could not read the first sector of $1, so FOS cannot tell if BitLocker is on it. Check the disk. (${FUNCNAME[0]})\n   Info: $(cat /tmp/sector0.txt)\n   Args Passed: $*"
+    grep -qie '-FVE-FS-' /tmp/sector0.bin
 }
 # Clear key BitLocker partitions (fogproject#3764). Windows leaves the key of a
 # prepared or suspended BitLocker volume on the disk, unprotected. A capture
@@ -6282,6 +6284,8 @@ restorePartitionTablesAndBootLoaders() {
         return
     fi
     validateImageSectorSize "$disk" "$disk_number" "$imagePath"
+    # Before anything is erased. The other image types keep their table.
+    [[ $imgType == [Nn] ]] && checkFillFits "$disk" "$imagePath" "$disk_number"
     clearPartitionTables "$disk"
     majorDebugEcho "Partition table should be empty now."
     majorDebugShowCurrentPartitionTable "$disk" "$disk_number"
@@ -6611,10 +6615,11 @@ runFixparts() {
         # fos#283 follow-up: repairing the source disk during a capture is the
         # default again, as it was before fos#284. The FOG server setting
         # FOG_CAPTURE_AUTO_REPAIR sends captureautorepair=0 to turn it off. An
-        # older FOG server sends no argument, so FOS repairs. A resizable capture
-        # with a clear key BitLocker partition never repairs (ADR-0028).
-        if [[ $imgType == [Nn] && -n $clearKeyParts ]]; then
-            handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair it, because the disk has a BitLocker partition ($(trim "$clearKeyParts")) that FOS only reads. Repair the table with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or turn BitLocker off in Windows, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+        # older FOG server sends no argument, so FOS repairs. A disk with a clear
+        # key BitLocker partition is never repaired (ADR-0028).
+        local keyparts=$(tr ' ' '\n' <<< "$clearKeyParts" | grep -xE "${disk}p?[0-9]+" | tr '\n' ' ')
+        if [[ -n $keyparts ]]; then
+            handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair it, because the disk has a BitLocker partition ($(trim "$keyparts")) that FOS only reads. Repair the table with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or turn BitLocker off in Windows, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
             return 1
         fi
         if ! captureAutoRepairEnabled; then

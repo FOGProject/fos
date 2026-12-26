@@ -26,15 +26,19 @@
 #   5. A failed partclone and a failed close end in handleError with no mapping
 #      left behind where it can be closed. A stale mapping is closed first.
 #   6. handleError with its expand option skips the partition. fixparts does not
-#      run in a resizable capture with such a partition.
+#      run on a disk with such a partition, in any of the three types.
 #   7. isBitlockedPartition(), which fog.chpass calls, still refuses it, without
 #      a call to cryptsetup.
 #   8. The table entry of the partition never moves, and the gap this leaves in
 #      d1.minimum.partitions changes nothing in a deploy (GPT and MBR, the same
-#      size and a larger disk). sfdisk accepts the table, when the host has it.
+#      size, a larger disk and the smallest that fits). No partition comes out
+#      smaller than its NTFS. A disk that is too small stops a resizable deploy
+#      before the erase. sfdisk accepts the table, when the host has it.
 #   9. A mapping left by an earlier capture is closed before the first re-read of
 #      a partition table, which fails while the disk is busy.
 #  10. mpa: a refusal on the second disk comes before the first is captured.
+#  11. A first sector that cannot be read stops the capture. It is not taken as
+#      "no BitLocker".
 #
 # Every case runs with text on stdin, so a cryptsetup call that reads it fails.
 #
@@ -70,6 +74,7 @@ rewrite "$OVERLAY/bin/fog.upload" | awk '/^beginUpload\(\) \{/,/^\}/' > "$SANDBO
 # What fog.upload runs after the function, down to the call of it.
 rewrite "$OVERLAY/bin/fog.upload" | awk 'after {print} /^beginUpload$/ {exit} /^beginUpload\(\) \{/ {f = 1} f && /^\}/ {after = 1}' > "$SANDBOX/start.sh"
 REAL_SFDISK="$(PATH="$PATH:/usr/sbin:/sbin" command -v sfdisk)"
+REAL_SGDISK="$(PATH="$PATH:/usr/sbin:/sbin" command -v sgdisk)"
 grep -q partclone.imager "$SANDBOX/beginUpload.sh" && grep -q '^findHDDInfo$' "$SANDBOX/start.sh" || { echo "ERROR: cannot read beginUpload() from fog.upload" >&2; exit 2; }
 
 # Every double logs "<tool> <args>". A tool that changes or re-reads a partition
@@ -106,6 +111,7 @@ cat > "$STUBBIN/dd" <<'STUB'
 #!/bin/bash
 for a in "$@"; do
     case $a in
+        if=${FAKE_DD_FAIL:-none}) echo "dd: error reading '${a#if=}': Input/output error" >&2; exit 1 ;;
         if=/dev/sd*) echo "dd-read ${a#if=}" >> "$SANDBOX/calls"; awk -v d="${a#if=}" '$1 == d {print $3}' "$SANDBOX/parts" ;;
         of=/dev/sd*) echo "dd-write ${a#of=}" >> "$SANDBOX/calls" ;;
     esac
@@ -260,7 +266,7 @@ sector-size: 512
 /dev/${d}1 : start=        2048, size=      204800, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=00000000-0000-0000-0000-000000000001
 /dev/${d}2 : start=      206848, size=       32768, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE, uuid=00000000-0000-0000-0000-000000000002
 /dev/${d}3 : start=      239616, size=    41943040, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=00000000-0000-0000-0000-000000000003
-/dev/${d}4 : start=    42182656, size=    41943040, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=00000000-0000-0000-0000-000000000004
+/dev/${d}4 : start=    42182656, size=    41942792, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=00000000-0000-0000-0000-000000000004
 /dev/${d}5 : start=    86016000, size=     1024000, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, uuid=00000000-0000-0000-0000-000000000005
 TAB
     done
@@ -302,9 +308,9 @@ parts_with() {
         echo "/dev/${d}5 ntfs NTFS"
     done > "$SANDBOX/parts"
 }
-export FAKE_BITLK FAKE_HIBER FAKE_INNER_FS FAKE_PARTCLONE_FAIL FAKE_CLOSE_FAIL FAKE_SGDISK_V FAKE_HIDDEN FAKE_BITLK_SDB FAKE_GETSZ
+export FAKE_BITLK FAKE_HIBER FAKE_INNER_FS FAKE_PARTCLONE_FAIL FAKE_CLOSE_FAIL FAKE_SGDISK_V FAKE_HIDDEN FAKE_BITLK_SDB FAKE_GETSZ FAKE_DD_FAIL
 defaults() {
-    FAKE_BITLK_SDB="" FAKE_GETSZ=""
+    FAKE_BITLK_SDB="" FAKE_GETSZ="" FAKE_DD_FAIL=""
     IMGTYPE=n DISKS="" STALE=""
     FAKE_BITLK=clear FAKE_HIBER=none FAKE_INNER_FS=ntfs
     FAKE_PARTCLONE_FAIL="" FAKE_CLOSE_FAIL="" FAKE_SGDISK_V=0 FAKE_HIDDEN=""
@@ -313,7 +319,7 @@ defaults() {
 # Problems with what touched partition 4 of a disk: a writing tool, a table
 # that moves or resizes it, or a table change while a mapping is open.
 writes() {
-    grep -E '^/dev/sd[ab]4 ' "$SANDBOX/tables" | grep -v 'start= *42182656, size= *41943040,'
+    grep -E '^/dev/sd[ab]4 ' "$SANDBOX/tables" | grep -v 'start= *42182656, size= *41942792,'
     grep -E '^(ntfs-3g|ntfsresize|ntfsfix|dd-write) ' <<< "$CALLS" | grep -E "/dev/sd[ab]4|$SANDBOX/mapper"
     grep -E '^TABLE\[[^]]' <<< "$CALLS"
 }
@@ -344,7 +350,7 @@ run_lib beginUpload
 why=""
 grep -qx '/dev/sda4 ntfs' "$SANDBOX/images/d1.original.fstypes" 2>/dev/null || add "fstypes: $(tr '\n' '|' < "$SANDBOX/images/d1.original.fstypes")"
 [[ $(cat "$SANDBOX/images/d1.fixed_size_partitions" 2>/dev/null) == 1:2:5 ]] || add "fixed: $(cat "$SANDBOX/images/d1.fixed_size_partitions")"
-grep '^/dev/sda4 ' "$SANDBOX/images/d1.minimum.partitions" 2>/dev/null | grep -q 'size= *41943040,' || add "minimum table: $(grep sda4 "$SANDBOX/images/d1.minimum.partitions")"
+grep '^/dev/sda4 ' "$SANDBOX/images/d1.minimum.partitions" 2>/dev/null | grep -q 'size= *41942792,' || add "minimum table: $(grep sda4 "$SANDBOX/images/d1.minimum.partitions")"
 grep '^/dev/sda3 ' "$SANDBOX/images/d1.minimum.partitions" 2>/dev/null | grep -q 'size= *41943040,' && add "partition 3 was not shrunk, so the case proves nothing"
 [[ $OUT == *"NTFS Partition count of: 3"* ]] || add "wrong NTFS count"
 cmp -s "$SANDBOX/table.sda" "$SANDBOX/table.orig" || add "the source table is not the original one"
@@ -415,6 +421,16 @@ defaults; FAKE_HIBER=HIBR; refuse "hibernated (HIBR)" "shutdown /s /t 0"
 defaults; FAKE_HIBER=dirty; refuse "dirty volume" "shutdown /s /t 0"
 defaults; FAKE_HIBER=short; refuse "hiberfil.sys under 4096 bytes" "shutdown /s /t 0"
 defaults; FAKE_HIBER=empty; refuse "empty hiberfil.sys" "shutdown /s /t 0"
+# A first sector that cannot be read is not "no BitLocker".
+for t in n mps mpa; do
+    defaults; IMGTYPE=$t FAKE_DD_FAIL=/dev/sda4
+    run_lib beginUpload
+    why=""
+    [[ $RC -eq 1 && $OUT == *"Could not read the first sector of /dev/sda4"*"Input/output error"* ]] || add "exit $RC"
+    grep -q '^partclone' <<< "$CALLS" && add "partclone ran"
+    [[ -z $(ls "$SANDBOX/images") ]] || add "image folder: $(ls "$SANDBOX/images" | tr '\n' ' ')"
+    note "$t refused: the first sector cannot be read" "$why"
+done
 
 # 5. Errors with the mapping open, and a stale mapping.
 for t in n mps mpa; do
@@ -467,17 +483,19 @@ why=""
 grep -q '^ntfsresize /dev/sda3 -fbP' <<< "$CALLS" || add "partition 3 was not expanded, so the case proves nothing"
 [[ -z $(writes) ]] || add "writes: $(writes)"
 note "resetFlag and the expand of handleError skip the partition" "$why"
-defaults; FAKE_SGDISK_V=1
-run_lib beginUpload
-why=""
-[[ $RC -eq 1 && $OUT == *"does not repair it, because the disk has a BitLocker partition (/dev/sda4)"* ]] || add "exit $RC, message: $(grep 'sgdisk -v' <<< "$OUT")"
-grep -q 'fixparts' <<< "$CALLS" && add "fixparts ran"
-note "n: no fixparts on a disk with a clear key partition" "$why"
-defaults; FAKE_SGDISK_V=1; parts_with ntfs NTFS
-run_lib beginUpload
-why=""
-grep -q 'fixparts' <<< "$CALLS" || add "fixparts did not run"
-note "n: fixparts still runs on a disk with no BitLocker" "$why"
+for t in n mps mpa; do
+    defaults; IMGTYPE=$t FAKE_SGDISK_V=1
+    run_lib beginUpload
+    why=""
+    [[ $RC -eq 1 && $OUT == *"does not repair it, because the disk has a BitLocker partition (/dev/sda4)"* ]] || add "exit $RC, message: $(grep 'sgdisk -v' <<< "$OUT")"
+    grep -q 'fixparts' <<< "$CALLS" && add "fixparts ran"
+    note "$t: no fixparts on a disk with a clear key partition" "$why"
+    defaults; IMGTYPE=$t FAKE_SGDISK_V=1; parts_with ntfs NTFS
+    run_lib beginUpload
+    why=""
+    grep -q 'fixparts' <<< "$CALLS" || add "fixparts did not run"
+    note "$t: fixparts still runs on a disk with no BitLocker" "$why"
+done
 
 # 7. The callers that write.
 defaults
@@ -513,12 +531,24 @@ deploy_table() {
     disk=/dev/sda
     processSfdisk "$SANDBOX/$1.$2" filldisk /dev/sda "$FAKE_GETSZ" "$3" "$SANDBOX/orig.$2"
 }
+# The first steps of a deploy, up to the erase
+restore_tables() {
+    type=down
+    cp "$SANDBOX/min.$1" "$SANDBOX/images/d1.minimum.partitions"
+    cp "$SANDBOX/orig.$1" "$SANDBOX/images/d1.partitions"
+    echo "$2" > "$SANDBOX/images/d1.fixed_size_partitions"
+    clearPartitionTables() { echo ERASED; exit 0; }
+    restorePartitionTablesAndBootLoaders /dev/sda 1 "$SANDBOX/images" 9 all
+}
 for label in gpt dos; do
     [[ $label == gpt ]] && { c=4 last=5 before=3 fixed=1:2:5; } || { c=3 last=4 before=2 fixed=1:4; }
     # The minimum table with the gap closed, as a capture without BitLocker has it.
     p=$(( $(start_of "$SANDBOX/min.$label" /dev/sda$before) + $(size_of "$SANDBOX/min.$label" /dev/sda$before) ))
     sed "/^\/dev\/sda$c /s/start= *[0-9]*/start= $p/" "$SANDBOX/min.$label" > "$SANDBOX/packed.$label"
-    for sectors in 104857600 419430400; do
+    # The smallest disk that has room for every minimum, plus 100 sectors. The
+    # size of the partition is not a multiple of 512, so it cannot be rounded.
+    least=$(awk -F'size=' '/start=/{split($2, a, ","); s += a[1]} END {print s + 2048 + 34}' "$SANDBOX/min.$label")
+    for sectors in 104857600 419430400 $((least + 100)); do
         defaults; FAKE_GETSZ=$sectors
         run_lib deploy_table packed "$label" "$fixed"
         packed="$OUT"
@@ -528,8 +558,9 @@ for label in gpt dos; do
         why=""
         [[ $RC -eq 0 && $OUT != *ERROR* ]] || add "exit $RC: $(grep ERROR <<< "$OUT")"
         [[ $OUT == "$packed" ]] || add "the gap changes the deploy"
-        [[ $(size_of "$T" /dev/sda$c) -ge 41943040 ]] || add "the partition is smaller than its NTFS: $(size_of "$T" /dev/sda$c)"
-        [[ $sectors -gt 104857600 && $(size_of "$T" /dev/sda$c) -le 41943040 ]] && add "it does not grow on a larger disk"
+        [[ $(size_of "$T" /dev/sda$c) -ge 41942792 ]] || add "the partition is smaller than its NTFS: $(size_of "$T" /dev/sda$c)"
+        [[ $(size_of "$T" /dev/sda$before) -ge $(size_of "$SANDBOX/min.$label" /dev/sda$before) ]] || add "the shrunk partition is smaller than its NTFS: $(size_of "$T" /dev/sda$before)"
+        [[ $sectors -gt 104857600 && $(size_of "$T" /dev/sda$c) -le 41942792 ]] && add "it does not grow on a larger disk"
         [[ $(size_of "$T" /dev/sda$last) -eq 1024000 ]] || add "the recovery partition changed size: $(size_of "$T" /dev/sda$last)"
         [[ $(start_of "$T" /dev/sda$last) -ge $(( $(start_of "$T" /dev/sda$c) + $(size_of "$T" /dev/sda$c) )) ]] || add "the recovery partition is not after it"
         if [[ -n $REAL_SFDISK ]]; then
@@ -539,7 +570,49 @@ for label in gpt dos; do
         fi
         note "deploy from the table with the gap: $label, $sectors sectors" "$why"
     done
+    # A disk that is too small: stop before the table on it is erased.
+    for type in n mps; do
+        defaults; FAKE_GETSZ=$((least - 1000)) IMGTYPE=$type
+        run_lib restore_tables "$label" "$fixed"
+        why=""
+        if [[ $type == n ]]; then
+            [[ $RC -eq 1 && $OUT == *"The image does not fit on /dev/sda."* ]] || add "exit $RC, message: $OUT"
+            [[ $OUT == *ERASED* ]] && add "the target was erased first"
+        else
+            [[ $OUT == *ERASED* ]] || add "exit $RC, message: $OUT"
+        fi
+        note "$type deploy to a disk that is too small: $label" "$why"
+    done
+    defaults; FAKE_GETSZ=$((least + 100))
+    run_lib restore_tables "$label" "$fixed"
+    why=""
+    [[ $OUT == *ERASED* ]] || add "exit $RC, message: $OUT"
+    note "n deploy to the smallest disk that fits: goes on: $label" "$why"
 done
+
+# A smaller GPT disk. The deploy loads d1.mbr first, and it holds the gap: sgdisk
+# refuses the disk, or the partition keeps its whole size.
+if [[ -n $REAL_SFDISK && -n $REAL_SGDISK ]]; then
+    small_img() { rm -f "$SANDBOX/$1"; truncate -s $(($2 * 512)) "$SANDBOX/$1"; }
+    small_img source.img 104857600
+    "$REAL_SFDISK" -q --no-reread --no-tell-kernel "$SANDBOX/source.img" < "$SANDBOX/min.gpt" > /dev/null 2>&1
+    "$REAL_SGDISK" -b "$SANDBOX/real.mbr" "$SANDBOX/source.img" > /dev/null 2>&1
+    refused=0 loaded=0 why=""
+    for sectors in 90000000 85200000 85149100 85000000 60000000; do
+        small_img small.img "$sectors"
+        "$REAL_SGDISK" -z "$SANDBOX/small.img" > /dev/null 2>&1
+        if "$REAL_SGDISK" -gl "$SANDBOX/real.mbr" "$SANDBOX/small.img" > /dev/null 2>&1; then
+            loaded=$((loaded + 1))
+            "$REAL_SFDISK" -d "$SANDBOX/small.img" 2>/dev/null | grep -q 'start= *42182656, size= *41942792,' || add "$sectors sectors: loaded, and the partition is not whole"
+        else
+            refused=$((refused + 1))
+        fi
+    done
+    [[ $loaded -gt 0 && $refused -gt 0 ]] || add "loaded $loaded, refused $refused, so the case proves nothing"
+    note "smaller GPT disk: d1.mbr with the gap is refused or whole" "$why"
+else
+    echo "SKIP: smaller GPT disk: no sfdisk or sgdisk on this host"
+fi
 
 # 10. A refusal on the second disk of mpa.
 defaults; IMGTYPE=mpa DISKS="/dev/sda /dev/sdb" FAKE_BITLK_SDB=active

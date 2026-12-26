@@ -73,9 +73,10 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refuses on a
 tests/checks/fill-engine.sh   # the whole-disk fill engine (processSfdisk +
                               # fillSfdiskWithPartitions + fill_disk in the awk):
                               # 4Kn sector-size rescaling keeps a small partition
-                              # alive, the GPT backup-header clamp holds, and an
-                              # unusable computed table aborts instead of being
-                              # written
+                              # alive, the GPT backup-header clamp holds, no
+                              # partition comes out below its minimum size, and
+                              # an unusable computed table aborts instead of
+                              # being written
 tests/checks/resize-engine.sh # the capture-time shrink (processSfdisk +
                               # resizeSfdiskPartition + resize_partition in the
                               # awk), the deploy engine's sibling: the disk's own

@@ -32,7 +32,9 @@ expanded or repaired, and its entry in the partition table does not move. A move
 is put back later, but an error or a power loss before that leaves the entry at
 the wrong start, and Windows cannot find the volume. The gap in front of the
 partition stays in the minimum partition table. A deploy packs the partitions
-again, so the gap has no effect there.
+again, so the gap changes nothing on a disk of the same size or a larger one. On
+a smaller GPT disk it counts: a deploy first loads `d1.mbr`, which holds the gap,
+and `sgdisk` refuses a disk on which that table does not fit.
 
 **The mapping is open only for the check and for the read.** It keeps the disk
 busy, and a partition table change needs a disk that is not busy. `handleError()`
@@ -58,8 +60,13 @@ Read-only, FOS cannot remove `hiberfil.sys`.
 ## Consequences
 
 - The target disk must have room for the partition at its original size.
-- A table that fails `sgdisk -v` stops a resizable capture of such a disk. FOS
-  does not run `fixparts` there.
+- The partition keeps its size, so its minimum is often not a multiple of the
+  256 KiB alignment. `fill_disk()` in `procsfdisk.awk` never makes a partition
+  smaller than its minimum, and a disk of the original size always fits.
+- A table that fails `sgdisk -v` stops the capture of such a disk in the image
+  types `n`, `mps` and `mpa`. FOS does not run `fixparts` there.
+- A first sector that FOS cannot read stops the capture, because FOS cannot tell
+  if BitLocker is on the partition.
 - `fog.chpass` writes to the partition, so it still refuses every BitLocker
   partition.
 - Guarded by `tests/checks/bitlocker-clear-key.sh`.

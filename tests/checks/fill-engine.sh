@@ -21,9 +21,12 @@
 #
 #   2. The GPT backup-header clamp (fill_disk). The last partition may not run
 #      past diskSize - firstlba, the last-usable LBA that holds the backup GPT
-#      header/entry array. A barely-fits image whose partitions all floor back to
-#      their captured sizes used to end exactly at diskSize, 34 sectors into that
-#      reserved area, while check_overlap still reported "consistent".
+#      header/entry array.
+#
+#      No partition comes out below its size in the minimum table, which is the
+#      size of the file system in it. The alignment and the clamp both round
+#      down, so the fill computes such a table again (fit_minimums). A disk of
+#      the original size always fits. A disk that is too small is refused.
 #
 #   3. Fail-loud on an unusable table. An inconsistent computed table makes the
 #      awk exit non-zero; processSfdisk propagates that exit (the awk is its last
@@ -104,9 +107,9 @@ pend()   { echo $(( $(pstart "$1") + $(psize "$1") )); }
 
 # run_fill <dumpfile> <getsz> <getss> <fixedList> -- run processSfdisk filldisk on
 # a target with the given geometry; leaves the emitted table in $OUT and the awk's
-# (== processSfdisk's) exit in $RC.
+# (== processSfdisk's) exit in $RC. A fifth argument is the minimum table.
 run_fill() {
-    local dump="$1" getsz="$2" getss="$3" fixed="$4"
+    local dump="$1" getsz="$2" getss="$3" fixed="$4" min="${5:-$1}"
     OUT="$(
         set +u
         export PATH="$STUBBIN:$PATH"
@@ -119,7 +122,7 @@ run_fill() {
         majorDebugEcho() { :; }; majorDebugPause() { :; }; majorDebugShowCurrentPartitionTable() { :; }
         ismajordebug=0
         disk="/dev/sdb"                        # processSfdisk reads the global $disk
-        processSfdisk "$dump" filldisk "/dev/sdb" "$getsz" "$fixed" "$dump"
+        processSfdisk "$min" filldisk "/dev/sdb" "$getsz" "$fixed" "$dump"
     )"
     RC=$?
 }
@@ -181,9 +184,36 @@ $OUT"
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Barely-fits GPT: every partition floors back to its captured size so the
-#    last one would end exactly at diskSize without the clamp. It must instead
-#    stop at or before diskSize - firstlba.
+# 3. GPT clamp: sdb2 cannot shrink and takes its captured size, so sdb3 would run
+#    past the end of the disk without the clamp. It must stop at or before
+#    diskSize - firstlba, and it has room to: its minimum is small.
+DISKCL=22020096
+ENDCL=$(( DISKCL - 34 ))
+cat > "$SANDBOX/d.clamp" <<EOF
+label: gpt
+device: /dev/sdb
+unit: sectors
+first-lba: 34
+last-lba: 31664094
+sector-size: 512
+
+/dev/sdb1 : start=        2048, size=      204800, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+/dev/sdb2 : start=      206848, size=    10485760, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+/dev/sdb3 : start=    10692608, size=    20971520, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+EOF
+sed '/sdb3/s/20971520/ 2097152/' "$SANDBOX/d.clamp" > "$SANDBOX/d.clamp.min"
+run_fill "$SANDBOX/d.clamp" "$DISKCL" 512 "" "$SANDBOX/d.clamp.min"
+if [[ $RC -eq 0 && $OUT == *"consistent"* && $OUT != *ERROR* \
+      && $(pend /dev/sdb3) -le $ENDCL && $(pend /dev/sdb3) -gt $(( ENDCL - 512 )) ]]; then
+    pass "GPT clamp: sdb3 end $(pend /dev/sdb3) <= last-usable $ENDCL (not into backup GPT)"
+else
+    fail "GPT clamp" "rc=$RC sdb3_end=$(pend /dev/sdb3) end=$ENDCL diskSize=$DISKCL
+$OUT"
+fi
+
+# 3b. Barely too large: the captured sizes end exactly at diskSize, 34 sectors
+#    into the backup GPT, and no partition can shrink. The clamp used to cut the
+#    last one below the file system in it. The fill must refuse the disk.
 DISKBF=20969472
 ENDBF=$(( DISKBF - 34 ))
 cat > "$SANDBOX/d.bf" <<EOF
@@ -199,13 +229,65 @@ sector-size: 512
 /dev/sdb3 : start=      208896, size=    20760576, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 EOF
 run_fill "$SANDBOX/d.bf" "$DISKBF" 512 ""
-if [[ $RC -eq 0 && $OUT == *"consistent"* && $OUT != *ERROR* \
-      && $(pend /dev/sdb3) -le $ENDBF ]]; then
-    pass "barely-fits GPT clamp: sdb3 end $(pend /dev/sdb3) <= last-usable $ENDBF (not into backup GPT)"
+if [[ $RC -ne 0 && $OUT == *"do not fit on the disk"* ]]; then
+    pass "GPT with no room for the minimum sizes: refused"
 else
-    fail "barely-fits GPT clamp" "rc=$RC sdb3_end=$(pend /dev/sdb3) end=$ENDBF diskSize=$DISKBF
+    fail "GPT with no room for the minimum sizes" "rc=$RC sdb3=$(psize /dev/sdb3) sdb3_end=$(pend /dev/sdb3) end=$ENDBF diskSize=$DISKBF
 $OUT"
 fi
+
+# ---------------------------------------------------------------------------
+# 3c. No partition comes out below its minimum size (fogproject#3764). A size
+#     that is not a multiple of 512 was rounded down: an unshrunk C: lost 264
+#     sectors on a disk of the same size, and partclone refused it.
+# floor_case <name> <dump> <min> <getsz> <fixed> <want: a start,size list or empty>
+floor_case() {
+    local name="$1" dump="$2" min="$3" getsz="$4" fixed="$5" want="$6" part="" least="" why="" list=""
+    run_fill "$dump" "$getsz" 512 "$fixed" "$min"
+    [[ $RC -eq 0 && $OUT != *ERROR* ]] || why="rc=$RC"
+    while read -r part least; do
+        list="$list $(pstart $part),$(psize $part)"
+        [[ $(psize $part) -ge $least ]] || why="$why $part: $(psize $part) of $least"
+    done < <(sed -n '/type=f$/d; s/^\([^ ]*\) : .*size= *\([0-9]*\).*/\1 \2/p' "$min")
+    [[ -n $want && $list != " $want" ]] && why="$why got$list"
+    if [[ -z $why ]]; then pass "$name"; else fail "$name" "$why"; fi
+}
+WINDISK=976773168
+cat > "$SANDBOX/w.gpt" <<EOF
+label: gpt
+device: /dev/sdb
+unit: sectors
+first-lba: 34
+last-lba: $(( WINDISK - 34 ))
+sector-size: 512
+
+/dev/sdb1 : start=        2048, size=      204800, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+/dev/sdb2 : start=      206848, size=       32768, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE
+/dev/sdb3 : start=      239616, size=   975509256, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+/dev/sdb4 : start=   975749120, size=     1024000, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC
+EOF
+# The same with an NTFS in front of C: that was shrunk to 41944744 sectors.
+sed -e '/sdb3/{h;s/start=.*size= *[0-9]*/start= 239616, size= 400000000/;p;x;s/sdb3/sdb5/;s/start=.*size= *[0-9]*/start= 400239616, size= 575509256/}' \
+    "$SANDBOX/w.gpt" > "$SANDBOX/w2.gpt"
+sed '/sdb3/s/size= *[0-9]*/size= 41944744/' "$SANDBOX/w2.gpt" > "$SANDBOX/w2.min.gpt"
+for f in w w2 w2.min; do
+    sed -e 's/gpt/dos/' -e '/-lba/d' -e '/sdb2/d' -e 's/ 204800/ 237568/' -e 's/sdb5/sdb2/' -e 's/type=.*/type=7/' "$SANDBOX/$f.gpt" > "$SANDBOX/$f.dos"
+done
+for label in gpt dos; do
+    [[ $label == gpt ]] && fx=1:2:4 || fx=1:4
+    floor_case "$label: unshrunk C: on a disk of the same size" "$SANDBOX/w.$label" "$SANDBOX/w.$label" "$WINDISK" "$fx"
+    floor_case "$label: ... on a larger disk" "$SANDBOX/w.$label" "$SANDBOX/w.$label" "$(( WINDISK * 2 ))" "$fx"
+    [[ $(psize /dev/sdb3) -gt 1900000000 ]] && pass "$label: ... it grows" || fail "$label: ... it grows" "$(psize /dev/sdb3)"
+    floor_case "$label: C: behind a shrunk NTFS, same size" "$SANDBOX/w2.$label" "$SANDBOX/w2.min.$label" "$WINDISK" "$fx"
+    floor_case "$label: C: behind a shrunk NTFS, smallest disk" "$SANDBOX/w2.$label" "$SANDBOX/w2.min.$label" "$(( 2048 + 204800 + 32768 + 41944744 + 575509256 + 1024000 + 34 ))" "$fx"
+done
+# No free sector anywhere, at the end of the disk included: only the original
+# table fits, and it is used as it is.
+sed -e 's/975749120/975748872/' -e '/sdb4/s/1024000/1024263/' "$SANDBOX/w.gpt" > "$SANDBOX/full.gpt"
+floor_case "gpt: no free sector: the original table" "$SANDBOX/full.gpt" "$SANDBOX/full.gpt" "$WINDISK" "1:2:4" \
+    "2048,204800 206848,32768 239616,975509256 975748872,1024263"
+printf 'label: dos\ndevice: /dev/sdb\nunit: sectors\n\n/dev/sdb1 : start= 63, size= 100001, type=7\n/dev/sdb2 : start= 100064, size= 299936, type=f\n/dev/sdb5 : start= 100127, size= 100000, type=7\n/dev/sdb6 : start= 200190, size= 199810, type=7\n' > "$SANDBOX/full.dos"
+floor_case "dos: no free sector, logical partitions" "$SANDBOX/full.dos" "$SANDBOX/full.dos" 400000 ""
 
 # ---------------------------------------------------------------------------
 # 4. MBR (dos) fill: no first-lba, so disk_end == diskSize and the clamp is a
