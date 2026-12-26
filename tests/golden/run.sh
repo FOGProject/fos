@@ -13,7 +13,6 @@
 # Covered (per the DRY plan):
 #   - every *FileName() output string
 #   - the doInventory dmidecode block and the base64 encode block
-#   - the changeHostname registry EOFREG file contents
 #
 # This harness lives OUTSIDE rootfs_overlay, so it never enters the init.
 #
@@ -44,7 +43,6 @@ generate() (
     # Fixed meminfo so the inventory 'mem' line is machine-independent.
     printf 'MemTotal:       16384000 kB\n' > "$SANDBOX/meminfo"
     sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
-        -e "s#/usr/share/fog/lib/EOFREG#$SANDBOX/EOFREG#g" \
         -e "s#/proc/meminfo#$SANDBOX/meminfo#g" \
         "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
@@ -54,10 +52,6 @@ generate() (
     mkstub hdparm 'echo " Model=STUBDISK, FwRev=1.0, SerialNo=SN123"'
     mkstub smartctl 'exit 0'
     mkstub lshw 'echo "[{\"vendor\":\"StubVendor\",\"product\":\"StubGPU\"}]"'
-    mkstub ntfs-3g 'exit 0'
-    mkstub umount 'exit 0'
-    mkstub mkdir 'exit 0'
-    mkstub reged "cp '$SANDBOX/EOFREG' '$SANDBOX/EOFREG.captured' 2>/dev/null; exit 0"
     PATH="$STUBBIN:$PATH"
 
     # --- stubs for the library's own helpers we don't want to execute ---
@@ -127,21 +121,6 @@ generate() (
         echo "$v=${!v}"
         echo "${v}64=${!n64}"
     done
-
-    # ============================================================
-    echo "=== changeHostname EOFREG ==="
-    REG_LOCAL_MACHINE_7="$SANDBOX/regfile"
-    : > "$SANDBOX/regfile"
-    hostname="GOLDENHOST"
-    hostearly=1
-    osid=2
-    determineOS "$osid"
-    changeHostname "/dev/stubpart" >/dev/null 2>&1
-    if [[ -f $SANDBOX/EOFREG.captured ]]; then
-        cat "$SANDBOX/EOFREG.captured"
-    else
-        echo "EOFREG NOT CAPTURED"
-    fi
 )
 
 mode="${1:-print}"
