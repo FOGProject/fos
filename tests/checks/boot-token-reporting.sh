@@ -163,15 +163,16 @@ got=$(env capone=1 bash -c '. "$1" >/dev/null 2>&1; printf %s "$hostless"' _ <(s
 note "4b. the capone=1 that fog.capone exports still means hostless" "$err"
 
 # --- 5. fog.statusreporter ------------------------------------------------
-STATUSFILE="$SANDBOX/status.fog"
-VALID='108.53MB/min@00:01:23@00:04:17@12.50 GiB@44.20 GiB@ 28.28@47458910208'
-sed -e "s#^statusfile=.*#statusfile=\"$STATUSFILE\"#" \
+JSONFILE="$SANDBOX/partclone.json"
+# A document that a real partclone 0.3.56 wrote during a capture.
+DOC="$HERE/fixtures/partclone-json/capture-running.json"
+sed -e "s#^jsonfile=.*#jsonfile=\"$JSONFILE\"#" \
     -e "s#^minpostsecs=.*#minpostsecs=0#" \
     "$REPO_BIN/fog.statusreporter" > "$SANDBOX/fog.statusreporter"
 runReporter() {
     # $@ the arguments after <mac> <web>
     rm -f "$SANDBOX/curl.argv"
-    printf '%s\n' "$VALID" > "$STATUSFILE"
+    cp "$DOC" "$JSONFILE"
     PATH="$STUBBIN:$PATH" bash "$SANDBOX/fog.statusreporter" "$MAC" "http://fog.example/fog/" "$@" &
     local pid=$!
     sleep 2

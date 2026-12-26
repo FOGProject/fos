@@ -6,24 +6,25 @@
 #   tests/checks/status-reporting.sh   # run all cases, non-zero on failure
 #
 # fog.statusreporter is the only producer of imaging progress. partclone writes
-# /tmp/status.fog whole on every UI tick (FOG's own partclone patch, see
-# Buildroot/package/partclone/), this forwards it, and service/progress.php
-# turns it into the percentage and the elapsed/remaining columns on the task
-# list. Nothing else posts there.
+# /tmp/partclone.json (--json-status) while it images, this turns it into the
+# post, and the server turns that into the percentage and the elapsed/remaining
+# columns on the task list. Nothing else posts there.
 #
-# It treated that snapshot file as a stream, and three defects came out of that
-# single misreading. Each case below drives one of them, because all three are
-# invisible from the console -- the imaging screen looks identical whether the
-# server is being told anything or not, which is how they survived.
+# The documents here are ones a real partclone 0.3.56 wrote, in
+# fixtures/partclone-json/.
 #
-#   Truncation. The reporter did `cat /dev/null > /tmp/status.fog` after every
-#   read. partclone rewrites the file itself with fopen(..., "w"), so this
-#   bought nothing, and a read landing between the truncation and the next tick
-#   found it EMPTY and posted an empty status -- which the server then discarded
-#   silently, because progress.php requires six @-separated fields and says
-#   nothing when it does not get them. Case 3 pins that the file survives a
-#   read; cases 5 and 6 pin that a payload the server would discard is not sent
-#   at all.
+# It once treated the producer's snapshot file as a stream, and three defects
+# came out of that single misreading. Each case below drives one of them,
+# because all three are invisible from the console -- the imaging screen looks
+# identical whether the server is being told anything or not, which is how they
+# survived.
+#
+#   Truncation. The reporter emptied the file after every read. The producer
+#   rewrites it itself, so this bought nothing, and a read landing between the
+#   truncation and the next tick found it EMPTY and posted an empty status --
+#   which the server then discarded silently. Case 3 pins that the file survives
+#   a read; cases 5 and 6 pin that nothing is sent from a document that is not
+#   whole or not usable.
 #
 #   Unconditional posting. A post went out every three seconds whether or not
 #   the value had changed, and each one costs the server a host lookup, a task
@@ -56,9 +57,9 @@ REPORTER="$REPO_BIN/fog.statusreporter"
 export SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 
-STATUSFILE="$SANDBOX/status.fog"
+JSONFILE="$SANDBOX/partclone.json"
+FIXTURES="$HERE/fixtures/partclone-json"
 REPORTFILE="$SANDBOX/fogreport.vars"
-RAWFILE="$SANDBOX/status.fog.raw"
 POSTLOG="$SANDBOX/posts"
 STUBBIN="$SANDBOX/bin"
 mkdir -p "$STUBBIN"
@@ -128,8 +129,12 @@ note() {
     fi
 }
 
-VALID1='108.53MB/min@00:01:23@00:04:17@12.50 GiB@44.20 GiB@ 28.28@47458910208'
-VALID2='131.07MB/min@00:02:31@00:03:02@21.80 GiB@44.20 GiB@ 49.32@47458910208'
+# A capture and a restore in progress, and the line FOG's partclone patch wrote
+# for the same counters (fixtures/partclone-json/c-golden.txt).
+DOC1="$FIXTURES/capture-running.json"
+DOC2="$FIXTURES/restore-running.json"
+VALID1='  2.96GB@00:00:03@00:00:08@141.00 MiB@8.000 GiB@ 26.58@8589934592.000000'
+VALID2='  2.94GB@00:00:03@00:00:08@140.00 MiB@8.000 GiB@ 26.39@8589934592.000000'
 
 # A sandbox copy of the reporter with the /tmp path and the three timing
 # constants rewritten. Everything else -- the loop, the guards, the curl line --
@@ -137,9 +142,8 @@ VALID2='131.07MB/min@00:02:31@00:03:02@21.80 GiB@44.20 GiB@ 49.32@47458910208'
 #
 # $1 minpostsecs  $2 keepalivesecs
 buildReporter() {
-    sed -e "s#^statusfile=.*#statusfile=\"$STATUSFILE\"#" \
+    sed -e "s#^jsonfile=.*#jsonfile=\"$JSONFILE\"#" \
         -e "s#^reportfile=.*#reportfile=\"$REPORTFILE\"#" \
-        -e "s#^rawfile=.*#rawfile=\"$RAWFILE\"#" \
         -e "s#^minpostsecs=.*#minpostsecs=$1#" \
         -e "s#^keepalivesecs=.*#keepalivesecs=$2#" \
         "$REPORTER" > "$SANDBOX/fog.statusreporter"
@@ -177,7 +181,7 @@ postStatus() {
 # One run covering the normal life of a restore: a first value, a changed
 # value, and a value that has not moved.
 buildReporter 0 999
-printf '%s\n' "$VALID1" > "$STATUSFILE"
+cp "$DOC1" "$JSONFILE"
 startReporter
 sleep 2
 
@@ -191,12 +195,11 @@ got=$(postStatus 1)
     && note "2. the payload decodes to the producer's line" "" \
     || note "2. the payload decodes to the producer's line" "got '$got'"
 
-onfile=$(cat "$STATUSFILE")
-[[ $onfile == "$VALID1" ]] \
+cmp -s "$DOC1" "$JSONFILE" \
     && note "3. the producer's file is not truncated by the read" "" \
-    || note "3. the producer's file is not truncated by the read" "file now '$onfile'"
+    || note "3. the producer's file is not truncated by the read" "the file changed"
 
-printf '%s\n' "$VALID2" > "$STATUSFILE"
+cp "$DOC2" "$JSONFILE"
 sleep 2
 after_change=$(postCount)
 got=$(postStatus "$after_change")
@@ -211,31 +214,106 @@ sleep 3
 stopReporter
 
 # ------------------------------------------------------------------ case 5
-# A partial line -- what a read that lands mid-write returns.
+# Half a document. partclone renames a whole one into place, so this is a
+# broken file rather than a normal read.
 buildReporter 0 999
-printf '108.53MB/min@00:01:23@00:04' > "$STATUSFILE"
+head -c 400 "$DOC1" > "$JSONFILE"
 startReporter
 sleep 2
 [[ $(postCount) -eq 0 ]] \
-    && note "5. a short line the server would discard is not sent" "" \
-    || note "5. a short line the server would discard is not sent" "posts=$(postCount)"
+    && note "5. a partial document is not sent" "" \
+    || note "5. a partial document is not sent" "posts=$(postCount)"
+kill -0 "$REPORTER_PID" 2>/dev/null
+alive=$?
+cp "$DOC1" "$JSONFILE"
+sleep 2
+[[ $alive -eq 0 && $(postCount) -ge 1 ]] \
+    && note "5b. the next whole document is sent" "" \
+    || note "5b. the next whole document is sent" "alive=$alive posts=$(postCount)"
 stopReporter
 
 # ------------------------------------------------------------------ case 6
-buildReporter 0 999
-: > "$STATUSFILE"
-startReporter
-sleep 2
-[[ $(postCount) -eq 0 ]] \
-    && note "6. an empty producer file posts nothing" "" \
-    || note "6. an empty producer file posts nothing" "posts=$(postCount)"
-stopReporter
+# Every other document that must send nothing, through the shipped
+# readStatus(). "bitmap" is a real capture: partclone is still reading the
+# filesystem, and its counters are not the partition's blocks.
+eval "$(awk '/^readStatus\(\) \{/,/^}/' "$REPORTER")"
+jsonfile="$JSONFILE"
+# silent <name>: $JSONFILE holds the case.
+silent() {
+    status="unset"
+    numbers="unset"
+    declare -F readStatus >/dev/null && readStatus
+    [[ -z $status && -z $numbers ]] \
+        && note "6. $1 sends nothing" "" \
+        || note "6. $1 sends nothing" "got '$status'"
+}
+rm -f "$JSONFILE"; silent "no file"
+: > "$JSONFILE"; silent "an empty file"
+printf '%s\n' "$VALID1" > "$JSONFILE"; silent "a file that is not JSON"
+{ cat "$DOC1"; head -c 200 "$DOC1"; } > "$JSONFILE"; silent "a document with half of another after it"
+cat "$DOC1" "$DOC1" > "$JSONFILE"; silent "two documents"
+cp "$FIXTURES/capture-bitmap.json" "$JSONFILE"; silent "the bitmap state"
+for spec in 'another schema version|s/"schema_version": 1/"schema_version": 2/' \
+    'an unknown state|s/"running"/"paused"/' \
+    'a number in quotes|s/"current_block": 36096/"current_block": "36096"/' \
+    'a negative number|s/"current_block": 36096/"current_block": -1/' \
+    'an exponent|s/"rate_bytes_per_sec": 49283072/"rate_bytes_per_sec": 4e30/' \
+    'a fraction of a block|s/"current_block": 36096/"current_block": 36096.5/' \
+    'a null|s/"elapsed_sec": 3/"elapsed_sec": null/' \
+    'a missing value|/"remaining_sec"/d;s/"elapsed_sec": 3,/"elapsed_sec": 3/' \
+    'shell text for a number|s/"current_block": 36096/"current_block": "$(touch PWNED)"/'; do
+    sed "${spec#*|}" "$DOC1" > "$JSONFILE"
+    if cmp -s "$DOC1" "$JSONFILE"; then
+        note "6. ${spec%%|*} sends nothing" "the case did not change the document"
+    else
+        silent "${spec%%|*}"
+    fi
+done
+
+# The last document of a partition. It goes out once as 100 per cent.
+cp "$FIXTURES/capture-done.json" "$JSONFILE"
+status=""
+declare -F readStatus >/dev/null && readStatus
+[[ $status == ' 33.38GB@00:00:01@00:00:00@6.129 GiB@8.000 GiB@100.00@8589934592.000000' ]] \
+    && note "6b. a finished partition is sent as 100 per cent" "" \
+    || note "6b. a finished partition is sent as 100 per cent" "got '$status'"
+sed 's/"data_percent": 100.00/"data_percent": 100.40/' "$FIXTURES/capture-done.json" > "$JSONFILE"
+status=""
+declare -F readStatus >/dev/null && readStatus
+[[ $status == *'@100.00@'* && $numbers == *'"percent":100.00'* ]] \
+    && note "6c. the percentage is capped at 100.00" "" \
+    || note "6c. the percentage is capped at 100.00" "got '$status'"
+
+# ----------------------------------------------------------------- case 6d
+# A reader that fails must not end the loop or write on the console: the
+# console is partclone's screen.
+for tool in jq awk; do
+    buildReporter 0 999
+    cp "$DOC1" "$JSONFILE"
+    printf '#!/bin/bash\necho "%s is broken" >&2\necho junk\nexit 5\n' "$tool" > "$SANDBOX/broken-$tool"
+    mkdir -p "$SANDBOX/broken"
+    cp "$SANDBOX/broken-$tool" "$SANDBOX/broken/$tool"
+    chmod +x "$SANDBOX/broken/$tool"
+    : > "$POSTLOG"
+    PATH="$SANDBOX/broken:$STUBBIN:$PATH" bash "$SANDBOX/fog.statusreporter" 00:11:22:33:44:55 \
+        http://fog.example/fog/ > "$SANDBOX/console" 2>&1 &
+    REPORTER_PID=$!
+    sleep 2
+    kill -0 "$REPORTER_PID" 2>/dev/null
+    alive=$?
+    stopReporter
+    [[ $alive -eq 0 && $(postCount) -eq 0 && ! -s $SANDBOX/console ]] \
+        && note "6d. a failing $tool sends nothing, quietly, and the loop goes on" "" \
+        || note "6d. a failing $tool sends nothing, quietly, and the loop goes on" \
+            "alive=$alive posts=$(postCount) console='$(head -c 200 "$SANDBOX/console")'"
+    rm -rf "$SANDBOX/broken"
+done
 
 # ------------------------------------------------------------------ case 7
 # Keepalive: the value has not changed, but the client is still alive and the
 # server's log has to show it.
 buildReporter 0 2
-printf '%s\n' "$VALID1" > "$STATUSFILE"
+cp "$DOC1" "$JSONFILE"
 startReporter
 sleep 5
 [[ $(postCount) -ge 2 ]] \
@@ -247,7 +325,7 @@ stopReporter
 # No MAC: nothing is posted, and -- the part that matters -- the loop is still
 # sleeping rather than spinning, so it is alive and has not burned a core.
 buildReporter 0 999
-printf '%s\n' "$VALID1" > "$STATUSFILE"
+cp "$DOC1" "$JSONFILE"
 startReporter ""
 sleep 2
 nomac_posts=$(postCount)
@@ -293,14 +371,14 @@ grep -q -- '--data-urlencode "status=' "$REPORTER" \
 # from the environment, and a file that is not exactly one valid line sends
 # no field: the progress still goes.
 TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
-# The value of the fogreporttoken argument of the first post, or nothing.
+# The value of the first fogreporttoken argument sent to progress.php, or
+# nothing. With a valid token the route is asked first; this server answers 404.
 postReportToken() {
-    awk '/^fogreporttoken=/ { sub(/^fogreporttoken=/, ""); print; exit }
-         /^--end--$/ { exit }' "$POSTLOG"
+    awk '/^fogreporttoken=/ { sub(/^fogreporttoken=/, ""); print; exit }' "$POSTLOG"
 }
 runWithTokenFile() {
     buildReporter 0 999
-    printf '%s\n' "$VALID1" > "$STATUSFILE"
+    cp "$DOC1" "$JSONFILE"
     rm -f "$REPORTFILE"
     [[ -n $1 ]] && printf '%s' "$1" > "$REPORTFILE"
     fogreporttoken="$TOKEN" startReporter
@@ -323,35 +401,32 @@ for spec in "no file|" "a malformed token|export fogreporttoken='xyz'" \
 done
 
 # ----------------------------------------------------------------- case 11
-# POST /fos/v1/task/progress. With the partclone patch's number line and the
-# report token, the numbers go to the route as JSON. A server older than the
-# route answers 404, and the reporter posts the status line to progress.php
-# from then on. With no token, or a number line that is not exactly the set,
+# POST /fos/v1/task/progress. With the report token, the document's numbers go
+# to the route as JSON. A server older than the route answers 404, and the
+# reporter posts the status line to progress.php from then on. With no token,
 # only the status line goes.
-RAW='bytes_done=13421772800 bytes_total=47458910208 rate_bps=1808833 elapsed_s=83 remaining_s=257 percent=28.28'
-WANT='{"mac":"00:11:22:33:44:55","fogreporttoken":"'"$TOKEN"'","bytes_done":13421772800,"bytes_total":47458910208,"rate_bps":1808833,"elapsed_s":83,"remaining_s":257,"percent":28.28,"partition_bytes":47458910208}'
+WANT='{"mac":"00:11:22:33:44:55","fogreporttoken":"'"$TOKEN"'","bytes_done":147849216,"bytes_total":8589934592,"rate_bps":49283072,"elapsed_s":3,"remaining_s":8,"percent":26.58,"partition_bytes":8589934592}'
 # Posts to a URL ending in $1.
 urlCount() {
     local n
     n=$(grep -c -- "$1\$" "$POSTLOG" 2>/dev/null)
     echo "${n:-0}"
 }
-# runRaw <code> <raw line> [notoken] [body] [url]: the status, the number line,
-# any word to drop the report token, the body (default the route's ok), and
-# the URL the request ends on (default the one asked).
+# runApi <code> [notoken] [body] [url]: the status, any word to drop the report
+# token, the body (default the route's ok), and the URL the request ends on
+# (default the one asked).
 OKBODY='{"status":"ok"}'
-runRaw() {
+runApi() {
     rm -f "$SANDBOX/fail"
     buildReporter 0 999
-    printf '%s\n' "$VALID1" > "$STATUSFILE"
-    printf '%s\n' "$2" > "$RAWFILE"
+    cp "$DOC1" "$JSONFILE"
     printf '%s' "$1" > "$SANDBOX/code"
-    printf '%s' "${4-$OKBODY}" > "$SANDBOX/body"
-    if [[ -n $5 ]]; then printf '%s' "$5" > "$SANDBOX/url"; else rm -f "$SANDBOX/url"; fi
+    printf '%s' "${3-$OKBODY}" > "$SANDBOX/body"
+    if [[ -n $4 ]]; then printf '%s' "$4" > "$SANDBOX/url"; else rm -f "$SANDBOX/url"; fi
     printf "export fogreporttoken='%s'\n" "$TOKEN" > "$REPORTFILE"
-    [[ -n $3 ]] && rm -f "$REPORTFILE"
+    [[ -n $2 ]] && rm -f "$REPORTFILE"
 }
-runRaw 200 "$RAW"
+runApi 200
 startReporter
 sleep 2
 stopReporter
@@ -362,37 +437,31 @@ grep -qxF -- "$WANT" "$POSTLOG" \
     && note "11b. a stored post sends no status line" "" \
     || note "11b. a stored post sends no status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
 
-runRaw 404 "$RAW"
+runApi 404
 startReporter
 sleep 2
-printf '%s\n' "$VALID2" > "$STATUSFILE"
+cp "$DOC2" "$JSONFILE"
 sleep 2
 stopReporter
 [[ $(urlCount 'fos/v1/task/progress') -eq 1 && $(urlCount 'service/progress.php') -ge 2 ]] \
     && note "11c. after a 404 the route is not asked again" "" \
     || note "11c. after a 404 the route is not asked again" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
 
-for spec in "no report token|$RAW|notoken" \
-    "a missing field|${RAW/ elapsed_s=83/}|" \
-    "a value that is not digits|${RAW/rate_bps=1808833/rate_bps=1e9}|" \
-    "an unknown key|$RAW extra=1|"; do
-    IFS='|' read -r what raw notoken <<< "$spec"
-    runRaw 200 "$raw" "$notoken"
-    startReporter
-    sleep 2
-    stopReporter
-    [[ $(urlCount 'fos/v1/task/progress') -eq 0 && $(urlCount 'service/progress.php') -ge 1 ]] \
-        && note "11d. $what sends only the status line" "" \
-        || note "11d. $what sends only the status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
-done
+runApi 200 notoken
+startReporter
+sleep 2
+stopReporter
+[[ $(urlCount 'fos/v1/task/progress') -eq 0 && $(urlCount 'service/progress.php') -ge 1 ]] \
+    && note "11d. no report token sends only the status line" "" \
+    || note "11d. no report token sends only the status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
 
 # A server older than the route with the API off answers 308 to its login
 # page, and -L ends there with a 200. That is not a stored post: the route is
 # not asked again, and every tick posts the status line.
-runRaw 200 "$RAW" "" '<html>login</html>' 'https://fog/fog/management/index.php'
+runApi 200 "" '<html>login</html>' 'https://fog/fog/management/index.php'
 startReporter
 sleep 2
-printf '%s\n' "$VALID2" > "$STATUSFILE"
+cp "$DOC2" "$JSONFILE"
 sleep 2
 stopReporter
 [[ $(urlCount 'fos/v1/task/progress') -eq 1 && $(urlCount 'service/progress.php') -ge 2 ]] \
@@ -400,7 +469,7 @@ stopReporter
     || note "11e. a redirect to the login page is not a stored post" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
 
 # A 200 on the route with a body that does not say ok is not stored either.
-runRaw 200 "$RAW" "" '{"status":"other"}'
+runApi 200 "" '{"status":"other"}'
 startReporter
 sleep 2
 stopReporter
@@ -410,11 +479,11 @@ stopReporter
 
 # No answer at all (a timeout) is not "no route": the route is asked again on
 # the next tick, and that tick also posts the status line.
-runRaw 200 "$RAW"
+runApi 200
 touch "$SANDBOX/fail"
 startReporter
 sleep 2
-printf '%s\n' "$VALID2" > "$STATUSFILE"
+cp "$DOC2" "$JSONFILE"
 sleep 2
 stopReporter
 [[ $(urlCount 'fos/v1/task/progress') -ge 2 && $(urlCount 'service/progress.php') -ge 2 ]] \

@@ -248,7 +248,7 @@ beginUpload() {
             imgpart="$imagePath/$img"
             mkfifo /tmp/pigz1 >/dev/null 2>&1
             uploadFormat "/tmp/pigz1" "$imgpart"
-            partclone.imager -c -s "$hd" -O /tmp/pigz1 -N -f 1 -a0
+            partclone.imager --json-status=/tmp/partclone.json -c -s "$hd" -O /tmp/pigz1 -N -f 1 -a0
             exitcode=$?
             wait $formatPID 2>/dev/null
             formatexit=$?
