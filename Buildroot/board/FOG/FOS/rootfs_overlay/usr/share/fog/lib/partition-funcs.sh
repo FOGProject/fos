@@ -744,45 +744,48 @@ sameSfdiskPartitions() {
     [[ $(sed 's/, name="[^"]*"//' <<< "$table") == "$(sed 's/, name="[^"]*"//' $file 2>/dev/null)" ]]
 }
 #
-# Saves the table of the source before a capture moves its partitions, and sets
-# movedTableDisk, so that handleError puts it back. Stops when the copy is not
-# complete. Nothing has moved at that point.
+# Saves the table of the source to a local file that the capture writes back
+# later. Stops when the file does not have all of the table.
 #
 # $1 : disk
-saveTableBeforeMove() {
+# $2 : file
+saveLocalTableCopy() {
     local disk="$1"
+    local file="$2"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $file ]] && handleError "No file to save to (${FUNCNAME[0]})\n   Args Passed: $*"
     local table=""
-    movedTableFile="/tmp/before-move.partitions"
-    saveSfdiskPartitions "$disk" "$movedTableFile"
+    saveSfdiskPartitions "$disk" "$file"
     table=$(flock $disk sfdisk -d $disk 2>/dev/null)
-    [[ $? -eq 0 && $table == *start=* && $table == "$(cat $movedTableFile 2>/dev/null)" ]] || handleError "Could not save the partition table of $disk to $movedTableFile. No partition was moved. (${FUNCNAME[0]})\n   Args Passed: $*"
-    movedTableDisk="$disk"
+    [[ $? -eq 0 && -n $table && $table == "$(cat $file 2>/dev/null)" ]] || handleError "Could not save the partition table of $disk to $file, so the capture cannot put it back later. (${FUNCNAME[0]})\n   Args Passed: $*"
 }
 #
-# Runs from handleError. A resizable capture moves the partitions of the source
-# in the table for a moment, and sets movedTableDisk for that time. An error in
-# it must not leave the moved table on the disk. The table comes from the local
-# copy, because the share may be what failed. Nothing here may call handleError.
+# Runs from handleError. A resizable capture shrinks the partitions of the
+# source and moves them together in the table. saveOriginalPartitions sets
+# sourceTableDisk for that time, and an error in it puts the original table
+# back. That is safe at each step: no data moves, no start changes in the
+# shrink, and each file system only gets smaller, so it fits its original entry.
+# The table comes from the local copy, because the share may be what failed.
+# Nothing here may call handleError.
 #
-restoreMovedTableOnError() {
-    [[ -z $movedTableDisk ]] && return 0
-    local disk="$movedTableDisk"
+restoreSourceTableOnError() {
+    [[ -z $sourceTableDisk ]] && return 0
+    local disk="$sourceTableDisk"
     # Clear it first: handleError can run again from expandPartition.
-    movedTableDisk=""
-    sameSfdiskPartitions "$disk" "$movedTableFile" && return 0
-    if grep -q 'start=' $movedTableFile 2>/dev/null; then
+    sourceTableDisk=""
+    sameSfdiskPartitions "$disk" "$sourceTableFile" && return 0
+    if grep -q 'start=' $sourceTableFile 2>/dev/null; then
         # --no-reread: a disk that is still busy must get its table back too
-        flock $disk sfdisk --no-reread $disk < $movedTableFile >/tmp/sfdisk-restore.txt 2>&1
+        flock $disk sfdisk --no-reread $disk < $sourceTableFile >/tmp/sfdisk-restore.txt 2>&1
         udevadm settle
-        if sameSfdiskPartitions "$disk" "$movedTableFile"; then
-            echo " * Put the partition table of $disk back as it was before the move"
+        if sameSfdiskPartitions "$disk" "$sourceTableFile"; then
+            echo " * Put the original partition table of $disk back"
             return 0
         fi
     fi
     # /tmp is RAM and FOS reboots after an error, so print the table
-    echo "The partition table of $disk could not be put back. Write these lines to $disk with sfdisk before you start this computer:"
-    cat $movedTableFile 2>/dev/null
+    echo "The original partition table of $disk could not be put back. Write these lines to $disk with sfdisk before you start this computer:"
+    cat $sourceTableFile 2>/dev/null
     return 0
 }
 #
@@ -1072,6 +1075,15 @@ saveOriginalPartitions() {
     local table_type=""
     getPartitionTableType "$disk"
     case $table_type in
+        MBR|GPT|GPT-HYBRID)
+            # restoreOriginalPartitions and handleError write this copy back,
+            # not the file on the share, which a full share leaves empty or cut
+            sourceTableFile="/tmp/original.partitions"
+            saveLocalTableCopy "$disk" "$sourceTableFile"
+            sourceTableDisk="$disk"
+            ;;
+    esac
+    case $table_type in
         MBR|GPT)
             local sfdiskoriginalpartitionfilename=""
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
@@ -1135,8 +1147,8 @@ saveOriginalPartitions() {
     runPartprobe "$disk"
 }
 #
-# Detect the partition table type, then restore partition
-# sizes, using saved partition information
+# Puts the original table of the source back at the end of a resizable capture,
+# from the local copy that saveOriginalPartitions made
 #
 # $1 : device name of the drive
 # $2 : imagePath
@@ -1154,13 +1166,13 @@ restoreOriginalPartitions() {
         MBR|GPT|GPT-HYBRID)
             local sfdiskoriginalpartitionfilename=""
             local sfdisklegacyoriginalpartitionfilename=""
-            local cmdtorun='restoreSfdiskPartitions'
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
             sfdiskLegacyOriginalPartitionFileName "$imagePath" "$disk_number"
-            local filename="$sfdiskoriginalpartitionfilename"
-            [[ ! -r $filename ]] && filename="$sfdisklegacyoriginalpartitionfilename"
-            [[ ! -r $filename ]] && handleError "Failed to find a restore file (${FUNCNAME[0]})\n   Args Passed: $*"
-            $cmdtorun "$disk" "$filename"
+            # The image needs this file, so without it the capture failed
+            [[ ! -r $sfdiskoriginalpartitionfilename && ! -r $sfdisklegacyoriginalpartitionfilename ]] && handleError "Failed to find a restore file (${FUNCNAME[0]})\n   Args Passed: $*"
+            restoreSfdiskPartitions "$disk" "$sourceTableFile"
+            sameSfdiskPartitions "$disk" "$sourceTableFile" || handleError "The original partition table of $disk is not back (${FUNCNAME[0]})\n   Args Passed: $*"
+            sourceTableDisk=""
             ;;
         *)
             handleError "Unexpected partition table type: $table_type (${FUNCNAME[0]})\n   Args Passed: $*"

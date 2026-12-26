@@ -112,9 +112,10 @@ tests/checks/move-partition.sh
                               # cloud images, fos#189)
 tests/checks/restore-moved-table.sh
                               # an error while a resizable capture has the
-                              # partitions moved in the table: handleError()
-                              # puts the table back once, from a local copy,
-                              # before it expands a partition. A restore that
+                              # partitions shrunk or moved in the table (GPT and
+                              # MBR): handleError() puts the original table
+                              # back once, from a local copy, before it
+                              # expands a partition. A restore that
                               # fails prints the table. A read of the disk
                               # decides if a write worked, and an empty or cut
                               # copy on the share does no harm

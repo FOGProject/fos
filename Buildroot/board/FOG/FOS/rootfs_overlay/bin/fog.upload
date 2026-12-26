@@ -172,8 +172,8 @@ beginUpload() {
                 echo " * Moving Partitions on disk $hd"
                 debugPause
                 saveSfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
-                # Until the table is back, handleError puts this copy back
-                saveTableBeforeMove "$hd"
+                local movedtablefile="/tmp/before-move.partitions"
+                saveLocalTableCopy "$hd" "$movedtablefile"
                 prevPart=""
                 for part in $parts; do
                     movePartition "$part" "$prevPart"
@@ -189,9 +189,8 @@ beginUpload() {
                 echo " * Moving Partitions back on disk $hd"
                 debugPause
                 # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut
-                applySfdiskPartitions "$hd" "$movedTableFile"
-                sameSfdiskPartitions "$hd" "$movedTableFile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
-                movedTableDisk=""
+                applySfdiskPartitions "$hd" "$movedtablefile"
+                sameSfdiskPartitions "$hd" "$movedtablefile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
             fi
             applyLVMMinimumSizes "$hd" 1 "$imagePath"
             echo " * Processing Hard Disk: $hd"

@@ -1,29 +1,33 @@
 #!/bin/bash
 #
-# Assertion harness for restoreMovedTableOnError() in partition-funcs.sh, and
-# its wiring in handleError() and bin/fog.upload.
+# Assertion harness for restoreSourceTableOnError() and
+# restoreOriginalPartitions() in partition-funcs.sh, and their wiring in
+# handleError() and bin/fog.upload.
 #
 #   tests/checks/restore-moved-table.sh   # run all cases, exit non-zero on any failure
 #
-# A resizable capture of a GPT disk moves the partitions together in the table
-# of the source, saves that table for the image, and writes the first table
-# back. An error between the two left the source with the moved table. The data
-# does not move, so its partitions could not be read any more.
+# A resizable capture shrinks the partitions in the table of the source. On a
+# GPT disk it also moves them together for a moment. The original table goes
+# back at the end. An error before that left the source with the changed table.
+# The data does not move, so a moved partition could not be read any more.
 #
 # What this harness locks:
 #
-#   1. No error: the table writes are the moves and one write back. Nothing else.
-#   2. An error in the window (a move, a re-read of the table, the save of the
-#      image files, the write back) ends with the table from before the move,
-#      written one time, before a partition is expanded.
-#   3. The share does not have to work for that: its copy can be gone.
+#   1. No error: the table writes are the shrinks, the moves, one write back and
+#      the original table. Nothing else.
+#   2. An error in any step after the first shrink (a move, a re-read of the
+#      table, the save of the image files or of a partition) ends with the
+#      original table, written one time, before a partition is expanded.
+#   3. The share does not have to work for that: its files can be gone.
 #   4. A restore that fails does not call handleError again. It prints one line
 #      and the table itself, and the first error is still shown.
-#   5. An error before a partition moved, or after the write back, writes nothing.
-#   6. The write back does not use the copy on the share, which a full share
-#      leaves empty or cut. An incomplete local copy stops the capture before
-#      the first move.
+#   5. An error before the first shrink, or after the original table is back,
+#      writes nothing.
+#   6. No write uses a file on the share, which a full share leaves empty or
+#      cut. An incomplete local copy stops the capture before the step that
+#      needs it.
 #   7. A read of the table decides if a write worked, not the exit code.
+#   8. All of this holds for an MBR disk too, which has no moves.
 #
 # Mechanism: the real beginUpload() of bin/fog.upload and the real libraries in
 # a sandbox, with PATH doubles. The sfdisk double keeps the table in a file and
@@ -106,8 +110,13 @@ exit 0
 STUB
 cat > "$STUBBIN/gdisk" <<'STUB'
 #!/bin/bash
-echo "  MBR: protective"
-echo "  GPT: present"
+if grep -q '^label: dos' "$SANDBOX/table"; then
+    echo "  MBR: MBR only"
+    echo "  GPT: not present"
+else
+    echo "  MBR: protective"
+    echo "  GPT: present"
+fi
 STUB
 cat > "$STUBBIN/parted" <<'STUB'
 #!/bin/bash
@@ -158,7 +167,20 @@ run_upload() {
     rm -rf "$SANDBOX/images" "$SANDBOX/tmp"
     mkdir -p "$SANDBOX/images" "$SANDBOX/tmp" "$SANDBOX/ntfs" "$SANDBOX/bcdstore"
     : > "$SANDBOX/calls"
-    cat > "$SANDBOX/table" <<'TAB'
+    if [[ $LABEL == dos ]]; then
+        cat > "$SANDBOX/table" <<'TAB'
+label: dos
+label-id: 0x12345678
+device: /dev/sda
+unit: sectors
+sector-size: 512
+
+/dev/sda1 : start=        2048, size=    41943040, type=7, bootable
+/dev/sda2 : start=    41945088, size=    41943040, type=7
+/dev/sda3 : start=    83888128, size=     1024000, type=27
+TAB
+    else
+        cat > "$SANDBOX/table" <<'TAB'
 label: gpt
 label-id: 11111111-2222-3333-4444-555555555555
 device: /dev/sda
@@ -171,6 +193,8 @@ sector-size: 512
 /dev/sda2 : start=    41945088, size=    41943040, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=00000000-0000-0000-0000-000000000002
 /dev/sda3 : start=    83888128, size=     1024000, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, uuid=00000000-0000-0000-0000-000000000003
 TAB
+    fi
+    cp "$SANDBOX/table" "$SANDBOX/orig"
     OUT="$(
         set +u
         export PATH="$STUBBIN:$PATH"
@@ -200,11 +224,16 @@ TAB
 }
 starts() { sed -n 's/^.*start= *\([0-9]*\),.*/\1/p' "$SANDBOX/table" | tr '\n' ' '; }
 WANT="2048 41945088 83888128 "
+writes() { grep -c '^WRITE' <<< "$CALLS"; }
+# The disk has the original table, sizes included.
+original() {
+    cmp -s "$SANDBOX/table" "$SANDBOX/orig" || add "the disk has: $(sed -n 's/^.*start= *\([0-9]*\), size= *\([0-9]*\).*/\1+\2/p' "$SANDBOX/table" | tr '\n' ' ')"
+}
 # restored <name> -- the usual result of an error in the window
 restored() {
     why=""
     [[ $RC -eq 1 ]] || add "exit $RC"
-    [[ $(starts) == "$WANT" ]] || add "the disk has: $(starts)"
+    original
     [[ $OUT == *"An error has been detected"* ]] || add "no error shown"
     [[ $(grep -c '^REPORT' <<< "$CALLS") -eq 1 ]] || add "handleError ran $(grep -c '^REPORT' <<< "$CALLS") times"
     note "$1" "$why"
@@ -222,8 +251,8 @@ MOVES=$(grep -n "^WRITE" <<< "$ALL" | grep -v ": *WRITE $WANT\$" | grep -vc "WRI
 BACK=$(awk -v w="WRITE $WANT" 'moved && $0 == w {print NR; exit} $0 != w {moved = 1}' <<< "$ALL")
 MOVE1=$(awk -v w="WRITE $WANT" '$0 != w {print NR; exit}' <<< "$ALL")
 [[ $MOVES -eq 2 && $BACK -eq $((MOVE1 + 2)) ]] || add "moves: $MOVES, first: $MOVE1, back: $BACK"
-[[ $OUT == *"Put the partition table"* ]] && add "said that it restored the table"
-[[ $(starts) == "$WANT" ]] || add "the disk has: $(starts)"
+[[ $OUT == *"Put the original"* ]] && add "said that it restored the table"
+original
 note "no error: two moves, one write back, no restore" "$why"
 if [[ -z $MOVE1 || -z $BACK ]]; then echo "ERROR: the capture did not move a partition" >&2; exit 2; fi
 
@@ -283,31 +312,16 @@ note "a failed restore prints one line and does not run handleError again" "$why
 
 # An empty local copy must never reach sfdisk.
 defaults; FAKE_BACKUP_FAIL=1
-run_upload 'eval "$(declare -f saveGRUB | sed "1s/saveGRUB/realGRUB/")"; saveGRUB() { : > "$SANDBOX/tmp/before-move.partitions"; realGRUB "$@"; }'
+run_upload 'eval "$(declare -f saveGRUB | sed "1s/saveGRUB/realGRUB/")"; saveGRUB() { : > "$SANDBOX/tmp/original.partitions"; realGRUB "$@"; }'
 why=""
 grep -q '^WRITE $' <<< "$CALLS" && add "an empty table was written"
 [[ $(grep -c 'could not be put back' <<< "$OUT") -eq 1 ]] || add "no line about the restore"
 note "an empty copy is not written" "$why"
 
-# 5. Outside the window.
+# An error between the last shrink and the first move.
 defaults
 run_upload 'movePartition() { handleError "stop"; }'
-why=""
-[[ $RC -eq 1 && $(grep -c '^WRITE' <<< "$CALLS") -eq $((MOVE1 - 1)) ]] || add "exit $RC, writes: $(grep -c '^WRITE' <<< "$CALLS")"
-[[ $OUT == *"Put the partition table"* ]] && add "said that it restored the table"
-note "an error before the first move writes nothing" "$why"
-defaults
-run_upload 'savePartition() { handleError "stop"; }'
-why=""
-[[ $RC -eq 1 && $(grep -c '^WRITE' <<< "$CALLS") -eq $BACK ]] || add "exit $RC, writes: $(grep -c '^WRITE' <<< "$CALLS")"
-note "an error after the write back writes nothing" "$why"
-# At the end the disk has its original sizes again. The shrunken table from
-# before the move must not replace them.
-defaults
-run_upload 'expandPartition() { handleError "stop"; }'
-why=""
-[[ $RC -eq 1 && $(grep -c 'size= *41943040,' "$SANDBOX/table") -eq 2 ]] || add "exit $RC, the disk has: $(grep start= "$SANDBOX/table" | cut -c1-55 | tr '\n' ' ')"
-note "an error at the end keeps the original sizes" "$why"
+restored "an error before the first move"
 
 # 6. A copy that a full share or a full /tmp left empty or cut.
 # damage <part of the file path> <command that filters the file>
@@ -325,16 +339,17 @@ for cut in "cut at a line end:head -n -1" "cut inside an entry:head -c -100"; do
     why=""
     [[ $RC -eq 0 ]] || add "exit $RC"
     [[ $(grep -c '^WRITE' <<< "$CALLS") -eq $(grep -cE '^WRITE ([0-9]+ ){3}$' <<< "$CALLS") ]] || add "a write without every partition: $(grep '^WRITE' <<< "$CALLS" | tr '\n' ';')"
-    [[ $(starts) == "$WANT" ]] || add "the disk has: $(starts)"
+    original
     note "share copy ${cut%%:*}: the capture works and no partition is lost" "$why"
 done
 for cut in "empty:head -c 0" "cut at a line end:head -n -1" "cut inside an entry:head -c -100" "without partitions:head -n 8"; do
     defaults
     run_upload "$(damage $LOCAL "${cut#*:}")"
     why=""
-    [[ $RC -eq 1 && $OUT == *"No partition was moved"* ]] || add "exit $RC"
-    [[ $(grep -c '^WRITE' <<< "$CALLS") -eq $((MOVE1 - 1)) ]] || add "writes: $(grep -c '^WRITE' <<< "$CALLS")"
-    [[ $(starts) == "$WANT" ]] || add "the disk has: $(starts)"
+    [[ $RC -eq 1 && $OUT == *"Could not save the partition table"* ]] || add "exit $RC"
+    # The shrinks, then one write of the original table
+    [[ $(writes) -eq $MOVE1 ]] || add "writes: $(writes)"
+    original
     note "local copy ${cut%%:*}: stops before the first move" "$why"
 done
 
@@ -343,7 +358,7 @@ defaults; FAKE_WRITE_FAIL=$BACK FAKE_RC=$((BACK + 1))
 run_upload
 restored "the restore works but sfdisk exits 1"
 why=""
-[[ $OUT == *"Put the partition table"* && $OUT != *"could not be put back"* ]] || add "the message is wrong"
+[[ $OUT == *"Put the original partition table"* && $OUT != *"could not be put back"* ]] || add "the message is wrong"
 note "... and the message says that it worked" "$why"
 defaults; FAKE_NOOP=$BACK
 run_upload
@@ -365,6 +380,78 @@ why=""
 grep -q 'name="\\xed\\xa0\\x80"' "$SANDBOX/tmp/before-move.partitions" || add "the case has no such name"
 [[ $RC -eq 0 && $(starts) == "$WANT" ]] || add "exit $RC, the disk has: $(starts)"
 note "a name that sfdisk drops does not stop the capture" "$why"
+defaults
+run_upload 'name_partition'
+why=""
+[[ $RC -eq 0 && $OUT != *"could not be put back"* && $(starts) == "$WANT" ]] || add "exit $RC, the disk has: $(starts)"
+note "... also when it is in the original table" "$why"
+
+# 8. The original table, GPT and MBR. The last write puts it back.
+for LABEL in gpt dos; do
+    defaults
+    run_upload
+    LAST=$(writes)
+    why=""
+    [[ $RC -eq 0 && $OUT != *"Put the original"* ]] || add "exit $RC"
+    [[ $LABEL == dos && $LAST -ne 3 ]] && add "MBR: $LAST writes, not two shrinks and one write back"
+    original
+    note "$LABEL: no error, $LAST writes" "$why"
+
+    # A later step fails while the partitions are small.
+    defaults; FAKE_WRITE_FAIL=2
+    run_upload
+    restored "$LABEL: the second shrink fails"
+    defaults
+    run_upload 'savePartition() { handleError "stop"; }'
+    restored "$LABEL: a partition cannot be saved"
+    defaults
+    run_upload 'savePartition() { rm -rf "$SANDBOX/images"; handleError "stop"; }'
+    restored "$LABEL: the share is gone while a partition is saved"
+    defaults
+    run_upload 'shrinkPartition() { handleError "stop"; }'
+    why=""
+    [[ $RC -eq 1 && $(writes) -eq 0 ]] || add "exit $RC, writes: $(writes)"
+    original
+    note "$LABEL: an error before the first shrink writes nothing" "$why"
+    # The table is back, so a later error writes nothing.
+    defaults
+    run_upload 'expandPartition() { handleError "stop"; }'
+    why=""
+    [[ $RC -eq 1 && $(writes) -eq $LAST ]] || add "exit $RC, writes: $(writes)"
+    original
+    note "$LABEL: an error at the end writes nothing" "$why"
+
+    for cut in "empty:head -c 0" "cut at a line end:head -n -1"; do
+        defaults
+        run_upload "$(damage images/d1.partitions "${cut#*:}")"
+        why=""
+        [[ $RC -eq 0 ]] || add "exit $RC"
+        original
+        note "$LABEL: original table on the share ${cut%%:*}: the source gets all of it back" "$why"
+        defaults
+        run_upload "$(damage tmp/original.partitions "${cut#*:}")"
+        why=""
+        [[ $RC -eq 1 && $OUT == *"Could not save the partition table"* ]] || add "exit $RC"
+        [[ $(writes) -eq 0 ]] || add "writes: $(writes)"
+        grep -q '^RESIZE' <<< "$CALLS" && add "a file system was resized"
+        original
+        note "$LABEL: local copy ${cut%%:*}: stops before the first shrink" "$why"
+    done
+
+    defaults; FAKE_WRITE_FAIL=$LAST
+    run_upload
+    restored "$LABEL: the last write fails"
+    defaults; FAKE_NOOP=$LAST
+    run_upload
+    restored "$LABEL: the last write did nothing and exits 0"
+    defaults; FAKE_NOOP="$LAST $((LAST + 1))"
+    run_upload
+    why=""
+    [[ $RC -eq 1 && $(writes) -eq $((LAST + 1)) ]] || add "exit $RC, writes: $(writes)"
+    [[ $(grep -c 'could not be put back' <<< "$OUT") -eq 1 ]] || add "no line about the restore"
+    [[ $(grep -c '^/dev/sda[12] : start= .*size= *41943040,' <<< "${OUT#*could not be put back}") -eq 2 ]] || add "the original table is not printed"
+    note "$LABEL: two last writes did nothing: the original table is printed" "$why"
+done
 
 echo "----"
 echo "$PASS passed, $FAIL failed"

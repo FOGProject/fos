@@ -5106,7 +5106,7 @@ handleError() {
     # A dots() line is still open: close it so the banner starts on its own line.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
     # Before the hybrid MBR: sfdisk writes the MBR of a GPT disk too.
-    restoreMovedTableOnError
+    restoreSourceTableOnError
     # fos#283: put back a hybrid MBR that a resizable capture made protective
     restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
