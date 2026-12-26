@@ -1,5 +1,5 @@
 diff --git a/Makefile.am b/Makefile.am
-index 11a2657..bc33f40 100644
+index ebf7950..09a68af 100644
 --- a/Makefile.am
 +++ b/Makefile.am
 @@ -1,5 +1,5 @@
@@ -10,11 +10,11 @@ index 11a2657..bc33f40 100644
  ACLOCAL_AMFLAGS = -I m4
  
 diff --git a/src/progress.c b/src/progress.c
-index 4a25c06..f31ed6a 100644
+index c3e056c..17bf70d 100644
 --- a/src/progress.c
 +++ b/src/progress.c
-@@ -220,6 +220,82 @@ static void calculate_speed(struct progress_bar *prog, unsigned long long copied
-     strncpy(prog_stat->Rformated, Rformated, sizeof(Rformated)+1);
+@@ -227,6 +227,82 @@ extern void progress_calculate_stat(struct progress_bar *prog, unsigned long lon
+     prog_stat->rate_bytes_per_sec = (unsigned long long)speedps;
  }
  
 +/// convert the size
@@ -96,7 +96,7 @@ index 4a25c06..f31ed6a 100644
  /// update information at progress bar
  extern void progress_update(struct progress_bar *prog, unsigned long long copied, unsigned long long current, int done)
  {
-@@ -245,6 +321,7 @@ extern void progress_update(struct progress_bar *prog, unsigned long long copied
+@@ -252,6 +328,7 @@ extern void progress_update(struct progress_bar *prog, unsigned long long copied
  	    fprintf(stderr, _("Current block: %10Lu, Total block: %10Lu, Complete: %6.2f%%%s"), current, prog->total, prog_stat.total_percent, "\x1b[A");
  	    fprintf(stderr, "\r");
  	}
@@ -104,7 +104,7 @@ index 4a25c06..f31ed6a 100644
      } else {
  	setlocale(LC_ALL, "");
  	bindtextdomain(PACKAGE, LOCALEDIR);
-@@ -326,6 +403,7 @@ extern void Ncurses_progress_update(struct progress_bar *prog, unsigned long lon
+@@ -333,6 +410,7 @@ extern void Ncurses_progress_update(struct progress_bar *prog, unsigned long lon
  	wrefresh(p_win);
          wrefresh(bar_win);
          wrefresh(tbar_win);
