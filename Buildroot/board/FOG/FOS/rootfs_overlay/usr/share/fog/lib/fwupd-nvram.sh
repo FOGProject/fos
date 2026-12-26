@@ -1,0 +1,328 @@
+#!/bin/bash
+# Native fwupd owns staging and BootNext. FOS owns the task's private ESP scope
+# and removes only artifacts that identify that scope.
+fwNvramGlobal=8be4df61-93ca-11d2-aa0d-00e098032b8c
+fwNvramVendor=0abba7dc-e516-4167-bbf5-4d9d1c739416
+
+fwNvramScope() {
+    local task=$1
+    [[ $task =~ ^[1-9][0-9]{0,18}$ && $web == https://* ]] || return 1
+    fwNvramTransaction="$web|${mac,,}|$task"
+    fwNvramScopeHash=$(printf '%s' "$fwNvramTransaction" | sha256sum) || return 1
+    fwNvramScopeHash=${fwNvramScopeHash%% *}
+    fwNvramRelative="EFI/fog-fwupd/$fwNvramScopeHash"
+}
+
+fwNvramAsset() {
+    fog.curl --strict --proto '=https' --fail --silent --show-error \
+        --max-time 30 --max-filesize 2097152 -o "$2" "${web}$1" && [[ -s $2 ]]
+}
+
+# Only hardware that completed a physical, capsule-free BootNext test may use
+# fwupd's exception to its modify-bootorder refusal. Match all three DMI
+# attributes exactly; a BIOS change requires a new qualification.
+fwNvramDmiValue() {
+    cat "/sys/class/dmi/id/$1" 2>/dev/null
+}
+
+fwNvramBootNextTested() {
+    local vendor product model bios
+    vendor=$(fwNvramDmiValue sys_vendor) || return 1
+    product=$(fwNvramDmiValue product_name) || return 1
+    model=$(fwNvramDmiValue product_version) || return 1
+    bios=$(fwNvramDmiValue bios_version) || return 1
+    [[ $vendor == LENOVO ]] || return 1
+    case "${product:0:4}|$model|$bios" in
+        '20QN|ThinkPad P53|N2NET65W (2.00 )'|\
+        '11T3|ThinkCentre M70q Gen 3|M43KT32A') return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Prepare RAM-only assets before scanning, so native fwupd can report updates.
+fwNvramPrepare() {
+    fwNvramWhy="the server did not advertise NVRAM maintenance"
+    fwNvramScope "${fwNvramTask-}" || return 1
+    fwNvramWhy="native NVRAM maintenance requires x64 UEFI and enforcing Secure Boot"
+    [[ $(uname -m) == x86_64 && $(sbPlatformBits) == 64 && $(sbState strict) == enforcing ]] || return 1
+    fwNvramWhy="the FOS fwupd build lacks scoped NVRAM staging"
+    local metadata
+    metadata=$(timeout 60 fwupdtool get-report-metadata 2>/dev/null) || return 1
+    grep -Eq '^[[:space:]]*FosNvramTransactionScope:[[:space:]]+1$' <<<"$metadata" || return 1
+
+    fwNvramWhy="the FOG server's signed EFI helper or trust anchor could not be fetched"
+    fwNvramAssets=$(mktemp -d "$lvfs/nvram.XXXXXXXX") || return 1
+    fwNvramAsset service/ipxe/firmware/fwupdx64.efi "$fwNvramAssets/fwupdx64.efi.signed" &&
+        fwNvramAsset service/secureboot/MOK.der "$fwNvramAssets/anchor.der" || return 1
+    fwNvramWhy="the FOG signing anchor is absent from firmware db and MOK"
+    fwNvramDirect=0
+    if sbCertInDb "$fwNvramAssets/anchor.der"; then
+        fwNvramDirect=1
+    elif sbCertTrusted "$fwNvramAssets/anchor.der"; then
+        fwNvramWhy="the FOG server's signed iPXE shim could not be fetched"
+        fwNvramAsset service/secureboot/snponly-shimx64.efi "$fwNvramAssets/shimx64.efi.signed" || return 1
+    else
+        return 1
+    fi
+    fwNvramWhy=""
+}
+
+# efivarfs exposes a four-byte attribute header. Convert EFI paths as ASCII
+# UTF-16LE so matching does not depend on the presence of GNU strings.
+fwNvramHex() {
+    local bytes
+    bytes=$(od -An -v -tx1 "$@") || return 1
+    tr -d '[:space:]' <<<"$bytes"
+}
+
+fwNvramUtf16Hex() {
+    od -An -v -tx1 | tr -d '[:space:]' | sed 's/../&00/g'
+}
+
+fwNvramPathHex() {
+    printf '\\EFI\\fog-fwupd\\%s\\' "$fwNvramScopeHash" | fwNvramUtf16Hex
+}
+
+# Sets fwNvramEntry to the boot entry of this scope. Sets fwNvramForeign to an
+# entry with our description and an EFI\fog-fwupd path of another scope.
+fwNvramBootEntry() {
+    local file contents prefix description base
+    prefix=$(fwNvramPathHex)
+    base=$(printf '\\EFI\\fog-fwupd\\' | fwNvramUtf16Hex)
+    description=$(printf 'FOG Firmware Maintenance\0' | fwNvramUtf16Hex)
+    fwNvramEntry=""
+    fwNvramForeign=""
+    for file in "$sbEfiVarDir"/Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-"$fwNvramGlobal"; do
+        [[ -e $file ]] || continue
+        contents=$(fwNvramHex "$file") || return 1
+        # The description starts after the EFI load option's six-byte header.
+        [[ $contents == ????????????????????"$description"*"$base"* ]] || continue
+        if [[ $contents != *"$prefix"* ]]; then
+            fwNvramForeign=$file
+            continue
+        fi
+        [[ -z $fwNvramEntry ]] || return 1
+        fwNvramEntry=$file
+    done
+}
+
+fwNvramUpdateVars() {
+    local file contents prefix
+    prefix=$(fwNvramPathHex)
+    for file in "$sbEfiVarDir"/fwupd-*-"$fwNvramVendor"; do
+        [[ -e $file ]] || continue
+        contents=$(fwNvramHex "$file") || return 1
+        [[ $contents != *"$prefix"* ]] || printf '%s\n' "$file"
+    done
+}
+
+fwNvramDropVar() {
+    [[ -e $1 ]] || return 0
+    chattr -i "$1" 2>/dev/null || :
+    rm -f -- "$1"
+}
+
+# Write the attributes and the data ($2, as hex) to the variable file $1.
+# efivarfs takes both in one write. The read-back decides, not the status of dd.
+fwNvramSetVar() {
+    local size=$((${#2} / 2)) payload
+    payload=$(mktemp) || return 1
+    printf '%b' "$(sed 's/../\\x&/g' <<< "$2")" > "$payload"
+    # A full /tmp must not send a short value to the firmware.
+    if [[ $(stat -c %s "$payload") == "$size" ]]; then
+        chattr -i "$1" 2>/dev/null || :
+        dd if="$payload" of="$1" bs="$size" count=1 conv=notrunc iflag=fullblock 2>/dev/null || :
+    fi
+    rm -f -- "$payload"
+    [[ $(fwNvramHex "$1") == "$2" ]]
+}
+
+# Set fwNvramOrder to BootOrder without the boot number $1 (four hex digits), or
+# to nothing when BootOrder does not name it. Returns 1 when BootOrder is not
+# readable, or names nothing else: FOS never leaves an empty boot order.
+fwNvramOrderWithout() {
+    local path="$sbEfiVarDir/BootOrder-$fwNvramGlobal" order new i
+    fwNvramOrder=""
+    [[ -e $path ]] || return 0
+    order=$(fwNvramHex "$path") || return 1
+    (( ${#order} >= 12 && ${#order} % 4 == 0 )) || return 1
+    new=${order:0:8}
+    for ((i = 8; i < ${#order}; i += 4)); do
+        [[ ${order:i+2:2}${order:i:2} == "${1,,}" ]] || new+=${order:i:4}
+    done
+    [[ $new != "$order" ]] || return 0
+    (( ${#new} > 8 )) || return 1
+    fwNvramOrder=$new
+}
+
+# Remove the regular files in $1 whose whole name matches $2. fwupd writes a
+# file under a temporary name first (g_file_set_contents: a dot and six
+# characters), and a power cut can leave that one. Any other entry refuses
+# before a file in $1 is removed.
+fwNvramDropFiles() {
+    local LC_ALL=C file
+    local -a files=()
+    for file in "$1"/* "$1"/.[!.]*; do
+        [[ -e $file || -L $file ]] || continue
+        [[ -f $file && ! -L $file && ${file##*/} =~ ^($2)(\.[A-Z0-9]{6})?$ ]] || return 1
+        files+=("$file")
+    done
+    [[ ${#files[@]} == 0 ]] || rm -f -- "${files[@]}"
+}
+
+# Say one line on the screen and in the task log.
+fwNvramSay() {
+    echo " * $1"
+    reportToServer warning "$1"
+}
+
+# The update variable is the only record of what the EFI helper did, and the
+# cleanup deletes it. Report its status and its time of the attempt first
+# (FuStructEfiUpdateInfo in fwupd: the time is at byte 32, the status at 48).
+fwNvramReportStatus() {
+    local owned file hex when
+    owned=$(fwNvramUpdateVars) || return 1
+    while IFS= read -r file; do
+        [[ -n $file ]] || continue
+        hex=$(fwNvramHex "$file") || return 1
+        when="no time recorded"
+        if (( ${#hex} >= 112 )) && [[ ${hex:72:14} != 00000000000000 ]]; then
+            printf -v when '%04d-%02d-%02d %02d:%02d:%02d on the firmware clock' \
+                "0x${hex:74:2}${hex:72:2}" "0x${hex:76:2}" "0x${hex:78:2}" "0x${hex:80:2}" "0x${hex:82:2}" "0x${hex:84:2}"
+        fi
+        case ${hex:104:8} in
+            01000000) fwNvramSay "Firmware update status 1 ($when): the EFI helper did not give the capsule to the firmware." ;;
+            02000000) fwNvramSay "Firmware update status 2 ($when): the EFI helper gave the capsule to the firmware. The installed version shows the result." ;;
+            *) fwNvramSay "Firmware update status not known (${hex:104:8}, $when)." ;;
+        esac
+    done <<< "$owned"
+}
+
+fwNvramCleanup() {
+    local esp=$1 dir="$1/$fwNvramRelative" name index next file path
+    local nextPath="$sbEfiVarDir/BootNext-$fwNvramGlobal"
+    fwNvramBootEntry || return 1
+    if [[ -n $fwNvramEntry ]]; then
+        name=${fwNvramEntry##*/}
+        index=${name:4:4}
+        # Some firmware adds every new entry to BootOrder. A power cut between
+        # two steps never leaves a boot number that names no entry.
+        fwNvramOrderWithout "$index" || return 1
+        if [[ -e $nextPath ]]; then
+            next=$(od -An -tx2 -j4 "$nextPath") || return 1
+            next=${next//[[:space:]]/}
+            if [[ $next == "${index,,}" ]]; then
+                fwNvramDropVar "$nextPath" || return 1
+            fi
+        fi
+        if [[ -n $fwNvramOrder ]]; then
+            fwNvramSetVar "$sbEfiVarDir/BootOrder-$fwNvramGlobal" "$fwNvramOrder" || return 1
+        fi
+        fwNvramDropVar "$fwNvramEntry" || return 1
+    fi
+    local owned
+    owned=$(fwNvramUpdateVars) || return 1
+    while IFS= read -r file; do
+        [[ -n $file ]] || continue
+        fwNvramDropVar "$file" || return 1
+    done <<< "$owned"
+    for path in "$esp/EFI" "$esp/EFI/fog-fwupd" "$dir" "$dir/fw"; do
+        [[ ! -L $path ]] || return 1
+    done
+    [[ -d $dir ]] || return 0
+    if [[ -d $dir/fw ]]; then
+        fwNvramDropFiles "$dir/fw" 'fwupd-[0-9a-fA-F-]{36}\.cap' || return 1
+        rmdir -- "$dir/fw" || return 1
+    fi
+    fwNvramDropFiles "$dir" '(fwupdx64|shimx64|shimfwupdx64)\.efi' || return 1
+    rmdir -- "$dir" || return 1
+    rmdir -- "$esp/EFI/fog-fwupd" 2>/dev/null || :
+}
+
+fwNvramStage() {
+    local esp=$FWUPD_UEFI_ESP_PATH cab=$1 device=$2 rc order before next name
+    local dir="$FWUPD_UEFI_ESP_PATH/$fwNvramRelative" caps
+    local orderPath="$sbEfiVarDir/BootOrder-$fwNvramGlobal"
+    local nextPath="$sbEfiVarDir/BootNext-$fwNvramGlobal"
+    [[ ! -e $nextPath && ! -e $dir ]] || { echo "An EFI handoff or the task ESP directory already exists"; return 1; }
+    before=$(fwNvramHex "$orderPath") || return 1
+    mkdir -p -- "${dir%/*}" && mkdir -- "$dir" || return 1
+    unset FWUPD_FOS_BOOTNEXT_TESTED
+    if fwNvramBootNextTested; then
+        export FWUPD_FOS_BOOTNEXT_TESTED=1
+    else
+        fwNvramSay "BootNext has not been tested for this exact Lenovo machine type, model and BIOS; fwupd will retain its BootOrder restriction."
+    fi
+    # No --force. --no-safety-check skips one question only, the one about disk
+    # encryption (fwupd 2.0.4, src/fu-tool.c). fwupd asks it again and again when
+    # stdin has ended, and FOS checks for BitLocker before this.
+    FWUPD_FOS_ONESHOT=$fwNvramTransaction FWUPD_FOS_DIRECT_DB=$fwNvramDirect \
+        FWUPD_EFIAPPDIR=$fwNvramAssets timeout 1800 fwupdtool install "$cab" "$device" \
+        --no-safety-check --no-reboot-check < /dev/null
+    rc=$?
+    unset FWUPD_FOS_BOOTNEXT_TESTED
+    if [[ $rc == 0 ]]; then
+        caps=$(fwNvramUpdateVars) || caps=""
+        order=$(fwNvramHex "$orderPath")
+        if [[ -n $caps && -s $dir/fwupdx64.efi && $order == "$before" && -e $nextPath ]] &&
+            fwNvramBootEntry && [[ -n $fwNvramEntry ]]; then
+            next=$(od -An -tx2 -j4 "$nextPath" | tr -d '[:space:]')
+            name=${fwNvramEntry##*/}
+            name=${name:4:4}
+            if [[ $next == "${name,,}" ]]; then
+                sync
+                return 0
+            fi
+        fi
+        echo "fwupd did not leave a task-owned one-time EFI handoff"
+        rc=1
+    fi
+    if ! fwNvramCleanup "$esp"; then
+        echo "EFI artifacts need recovery before this task can finish"
+        fwNvramUnresolved=1
+    fi
+    return "$rc"
+}
+
+fwNvramVerify() {
+    local task=$1 hash=${2-} esp name index next rc=0
+    local -a esps
+    if [[ ! $task =~ ^[1-9][0-9]{0,18}$ || ! $hash =~ ^[0-9a-f]{64}$ ]]; then
+        fwNvramSay "The verification boot did not provide a valid NVRAM grant and EFI directory hash for this maintenance task."
+        return 1
+    fi
+    fwNvramScopeHash=$hash
+    fwNvramRelative="EFI/fog-fwupd/$hash"
+    sbEnsureEfiVars || return 1
+    if ! fwNvramBootEntry; then
+        fwNvramSay "FOS could not identify a unique EFI boot entry for the NVRAM grant."
+        return 1
+    fi
+    if [[ -n $fwNvramForeign ]]; then
+        name=${fwNvramForeign##*/}
+        fwNvramSay "${name%%-*} points to a different FOG EFI directory than the NVRAM grant. FOS did not remove that entry."
+        [[ -n $fwNvramEntry ]] || rc=1
+    fi
+    if [[ -n $fwNvramEntry && -e $sbEfiVarDir/BootNext-$fwNvramGlobal ]]; then
+        name=${fwNvramEntry##*/}
+        index=${name:4:4}
+        next=$(od -An -tx2 -j4 "$sbEfiVarDir/BootNext-$fwNvramGlobal" | tr -d '[:space:]') || return 1
+        if [[ $next == "${index,,}" ]]; then
+            fwNvramSay "Firmware did not consume this task's BootNext selection; the EFI helper start is unverified."
+            rc=1
+        fi
+    fi
+    fwNvramReportStatus || return 1
+    mapfile -t esps < <(fwFindEsps)
+    [[ ${#esps[@]} == 1 ]] || return 1
+    esp=$(mktemp -d -t fog-nvram-esp.XXXXXXXX) || return 1
+    if ! mount -t vfat -o rw "${esps[0]}" "$esp"; then
+        rmdir -- "$esp"
+        return 1
+    fi
+    fwNvramCleanup "$esp" || rc=1
+    sync
+    umount "$esp" || return 1
+    rmdir -- "$esp" || return 1
+    return "$rc"
+}

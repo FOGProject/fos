@@ -31,6 +31,26 @@ The checks run in parallel, so a new check must follow these rules:
 When a check fails only in the full run, run the suite with
 `FOG_TEST_JOBS=1`. A check that passes then is interfering with another check.
 
+## ovmf-fwupd-helper.sh — the fwupd EFI helper under Secure Boot
+
+`run-all.sh` does not run this probe, because it needs QEMU, OVMF and a built
+helper. It boots the helper in OVMF with disposable keys. The signed helper
+must start through the firmware `db` and through the shim with a MOK. An
+unsigned helper, and a signed helper whose key is not enrolled, must be
+refused. A bad capsule must leave the update variable, the boot entry and the
+capsule behind, because the FOS task has to clean them up (ADR-0027). The probe
+stops first if Secure Boot is not on.
+
+```
+tests/ovmf-fwupd-helper.sh fwupdx64.efi shimx64.efi OVMF_CODE.secboot.fd OVMF_VARS.fd OVMF_VARS.secboot.fd
+```
+
+Set `FOG_OVMF_LOG_DIR` to an existing directory to keep the logs.
+Set `FOG_OVMF_TIMEOUT` in seconds if the emulator needs more time. The
+capsule-free firmware `db` and Shim/MOK cases also read back the helper's
+persistent debug log, which is the execution evidence used by the physical
+BootNext probe.
+
 ## golden/ — output differential harness
 
 Proves that refactors of the shared libraries (`funcs.sh`,
@@ -614,6 +634,15 @@ tests/checks/link-speed-reporting.sh
                               # when the speed is known. -1, 0, empty,
                               # unreadable, or no matching interface sends the
                               # line unchanged (fogproject#2391)
+tests/checks/fwupd-patch-applies.sh
+                              # each patch in Buildroot/package/fwupd applies,
+                              # with Buildroot's own options (no fuzz), to the
+                              # fwupd source that the pinned Buildroot builds.
+                              # The download is hash-checked. Without network
+                              # the check prints SKIP and passes. A new
+                              # Buildroot pin in build.sh fails it until the
+                              # fwupd version and hash in the check are read
+                              # again (ADR-0027)
 tests/checks/partclone-json-progress.sh
                               # the producer half of the same path: progress
                               # comes from partclone's own --json-status, not

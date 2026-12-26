@@ -1,0 +1,797 @@
+uefi-capsule: stage one native capsule for the FOS one-shot transaction
+
+FWUPD_FOS_ONESHOT turns this on. Its value is a text that names the
+transaction, and the SHA-256 of that text names the folder on the ESP. Unset
+or empty is off, and then the standard Capsule-on-Disk and installed-system
+paths do not change.
+
+FWUPD_FOS_DIRECT_DB=1 says that the firmware db trusts the signed EFI helper,
+so it starts without a shim. With any other value the shim is required.
+
+The volume at FWUPD_UEFI_ESP_PATH takes its values from the real partition,
+because the boot entry and the update variable name that partition. Every
+check runs before the first write. An error after that removes what this run
+wrote, and nothing else.
+
+--- a/libfwupdplugin/fu-common.c
++++ b/libfwupdplugin/fu-common.c
+@@ -339,3 +339,18 @@
+ {
+ 	return getenv("SNAP") != NULL;
+ }
++
++/**
++ * fu_common_is_fos_oneshot:
++ *
++ * Check whether FOS asked for its one-shot native capsule transaction. The value
++ * is the text that names the transaction.
++ *
++ * Returns: TRUE if `FWUPD_FOS_ONESHOT` is set and not empty.
++ **/
++gboolean
++fu_common_is_fos_oneshot(void)
++{
++	const gchar *transaction = g_getenv("FWUPD_FOS_ONESHOT");
++	return transaction != NULL && transaction[0] != '\0';
++}
+--- a/libfwupdplugin/fu-common.h
++++ b/libfwupdplugin/fu-common.h
+@@ -120,3 +120,5 @@
+ 
+ gboolean
+ fu_snap_is_in_snap(void);
++gboolean
++fu_common_is_fos_oneshot(void);
+--- a/libfwupdplugin/fu-context.c
++++ b/libfwupdplugin/fu-context.c
+@@ -1516,7 +1516,13 @@
+ 	/* for the test suite use local directory for ESP */
+ 	path_tmp = g_getenv("FWUPD_UEFI_ESP_PATH");
+ 	if (path_tmp != NULL) {
+-		g_autoptr(FuVolume) vol = fu_volume_new_from_mount_path(path_tmp);
++		g_autoptr(FuVolume) vol = NULL;
++		if (fu_common_is_fos_oneshot())
++			vol = fu_volume_new_from_mounted_esp(path_tmp, error);
++		else
++			vol = fu_volume_new_from_mount_path(path_tmp);
++		if (vol == NULL)
++			return NULL;
+ 		fu_context_add_esp_volume(self, vol);
+ 		return g_ptr_array_ref(priv->esp_volumes);
+ 	}
+--- a/libfwupdplugin/fu-volume.c
++++ b/libfwupdplugin/fu-volume.c
+@@ -18,9 +18,15 @@
+ #include <sys/mount.h>
+ #endif
+ 
++#ifdef HAVE_BLKID
++#include <blkid.h>
++#endif
++
+ #include "fwupd-error.h"
+ 
+ #include "fu-common-private.h"
++#include "fu-path.h"
++#include "fu-string.h"
+ #include "fu-volume-private.h"
+ 
+ /**
+@@ -37,6 +43,11 @@
+ 	gchar *mount_path;     /* only when mounted ourselves */
+ 	gchar *partition_kind; /* only for tests */
+ 	gchar *partition_uuid; /* only for tests */
++	/* only from fu_volume_new_from_mounted_esp() */
++	guint64 partition_offset;
++	guint64 partition_size;
++	guint32 partition_number;
++	guint32 block_size;
+ };
+ 
+ enum {
+@@ -286,6 +297,8 @@
+ 
+ 	g_return_val_if_fail(FU_IS_VOLUME(self), 0);
+ 
++	if (self->partition_size != 0)
++		return self->partition_size;
+ 	if (self->proxy_part == NULL)
+ 		return 0;
+ 	val = g_dbus_proxy_get_cached_property(self->proxy_part, "Size");
+@@ -311,6 +324,8 @@
+ 
+ 	g_return_val_if_fail(FU_IS_VOLUME(self), 0);
+ 
++	if (self->partition_offset != 0)
++		return self->partition_offset;
+ 	if (self->proxy_part == NULL)
+ 		return 0;
+ 	val = g_dbus_proxy_get_cached_property(self->proxy_part, "Offset");
+@@ -336,6 +351,8 @@
+ 
+ 	g_return_val_if_fail(FU_IS_VOLUME(self), 0);
+ 
++	if (self->partition_number != 0)
++		return self->partition_number;
+ 	if (self->proxy_part == NULL)
+ 		return 0;
+ 	val = g_dbus_proxy_get_cached_property(self->proxy_part, "Number");
+@@ -585,6 +602,8 @@
+ 
+ 	g_return_val_if_fail(FU_IS_VOLUME(self), 0);
+ 
++	if (self->block_size != 0)
++		return self->block_size;
+ 	if (self->proxy_blk == NULL) {
+ 		g_set_error_literal(error,
+ 				    FWUPD_ERROR,
+@@ -903,6 +922,171 @@
+ 	return g_steal_pointer(&self);
+ }
+ 
++/* the major:minor of the vfat file system that is mounted at exactly @mount_path */
++static gchar *
++fu_volume_get_vfat_devnum(const gchar *mount_path, GError **error)
++{
++	g_autofree gchar *buf = NULL;
++	g_autofree gchar *devnum = NULL;
++	g_autofree gchar *procfs = fu_path_from_kind(FU_PATH_KIND_PROCFS);
++	g_autofree gchar *fn = g_build_filename(procfs, "self", "mountinfo", NULL);
++	g_autofree gchar *path = realpath(mount_path, NULL);
++	g_auto(GStrv) lines = NULL;
++
++	if (!g_file_get_contents(fn, &buf, NULL, error)) {
++		fwupd_error_convert(error);
++		return NULL;
++	}
++	lines = g_strsplit(buf, "\n", -1);
++	for (guint i = 0; path != NULL && lines[i] != NULL; i++) {
++		g_auto(GStrv) parts = g_strsplit(lines[i], " - ", 2);
++		g_auto(GStrv) fields = g_strsplit(parts[0] != NULL ? parts[0] : "", " ", -1);
++		g_autofree gchar *mount_point = NULL;
++
++		if (g_strv_length(fields) < 6 || parts[1] == NULL)
++			continue;
++		mount_point = g_strcompress(fields[4]);
++		if (g_strcmp0(mount_point, path) != 0)
++			continue;
++
++		/* a later line is mounted on top of an earlier one */
++		g_clear_pointer(&devnum, g_free);
++		if (g_strcmp0(fields[3], "/") == 0 && g_str_has_prefix(parts[1], "vfat "))
++			devnum = g_strdup(fields[2]);
++	}
++	if (devnum == NULL) {
++		g_set_error(error,
++			    FWUPD_ERROR,
++			    FWUPD_ERROR_NOT_SUPPORTED,
++			    "%s is not the mount point of a vfat partition",
++			    mount_path);
++	}
++	return g_steal_pointer(&devnum);
++}
++
++static gboolean
++fu_volume_read_sysfs(const gchar *dir,
++		     const gchar *attr,
++		     guint64 max,
++		     guint64 *value,
++		     GError **error)
++{
++	g_autofree gchar *buf = NULL;
++	g_autofree gchar *fn = g_build_filename(dir, attr, NULL);
++
++	if (!g_file_get_contents(fn, &buf, NULL, error)) {
++		fwupd_error_convert(error);
++		return FALSE;
++	}
++	if (!fu_strtoull(g_strchomp(buf), value, 1, max, FU_INTEGER_BASE_10, error)) {
++		g_prefix_error(error, "%s: ", fn);
++		return FALSE;
++	}
++	return TRUE;
++}
++
++static gboolean
++fu_volume_ensure_gpt_esp(FuVolume *self, const gchar *sysfs_dir, GError **error)
++{
++#ifdef HAVE_BLKID
++	const gchar *scheme = NULL;
++	const gchar *type = NULL;
++	const gchar *uuid = NULL;
++	blkid_probe pr;
++	g_autofree gchar *buf = NULL;
++	g_autofree gchar *devfile = NULL;
++	g_autofree gchar *fn = g_build_filename(sysfs_dir, "uevent", NULL);
++	g_auto(GStrv) lines = NULL;
++
++	if (!g_file_get_contents(fn, &buf, NULL, error)) {
++		fwupd_error_convert(error);
++		return FALSE;
++	}
++	lines = g_strsplit(buf, "\n", -1);
++	for (guint i = 0; lines[i] != NULL; i++) {
++		if (g_str_has_prefix(lines[i], "DEVNAME="))
++			devfile = g_build_filename("/dev", lines[i] + strlen("DEVNAME="), NULL);
++	}
++	pr = devfile != NULL ? blkid_new_probe_from_filename(devfile) : NULL;
++	if (pr == NULL) {
++		g_set_error(error,
++			    FWUPD_ERROR,
++			    FWUPD_ERROR_NOT_SUPPORTED,
++			    "cannot open partition %s",
++			    devfile != NULL ? devfile : sysfs_dir);
++		return FALSE;
++	}
++	blkid_probe_enable_superblocks(pr, 0);
++	blkid_probe_enable_partitions(pr, 1);
++	blkid_probe_set_partitions_flags(pr, BLKID_PARTS_ENTRY_DETAILS);
++	if (blkid_do_safeprobe(pr) == 0) {
++		blkid_probe_lookup_value(pr, "PART_ENTRY_SCHEME", &scheme, NULL);
++		blkid_probe_lookup_value(pr, "PART_ENTRY_TYPE", &type, NULL);
++		blkid_probe_lookup_value(pr, "PART_ENTRY_UUID", &uuid, NULL);
++	}
++	if (g_strcmp0(scheme, "gpt") == 0 && g_strcmp0(type, FU_VOLUME_KIND_ESP) == 0 &&
++	    uuid != NULL) {
++		fu_volume_set_partition_kind(self, type);
++		fu_volume_set_partition_uuid(self, uuid);
++	} else {
++		g_set_error(error,
++			    FWUPD_ERROR,
++			    FWUPD_ERROR_NOT_SUPPORTED,
++			    "%s is not a GPT EFI system partition: table %s, type %s, UUID %s",
++			    devfile,
++			    scheme != NULL ? scheme : "unknown",
++			    type != NULL ? type : "unknown",
++			    uuid != NULL ? uuid : "unknown");
++	}
++	blkid_free_probe(pr);
++	return self->partition_uuid != NULL;
++#else
++	g_set_error_literal(error,
++			    FWUPD_ERROR,
++			    FWUPD_ERROR_NOT_SUPPORTED,
++			    "cannot identify the ESP, as fwupd was built without libblkid");
++	return FALSE;
++#endif
++}
++
++/* private: like fu_volume_new_from_mount_path(), but with the values of the real partition */
++FuVolume *
++fu_volume_new_from_mounted_esp(const gchar *mount_path, GError **error)
++{
++	guint64 block_size = 0;
++	guint64 number = 0;
++	guint64 size = 0;
++	guint64 start = 0;
++	g_autofree gchar *devnum = NULL;
++	g_autofree gchar *dir = NULL;
++	g_autofree gchar *sysfs = fu_path_from_kind(FU_PATH_KIND_SYSFSDIR);
++	g_autoptr(FuVolume) self = fu_volume_new_from_mount_path(mount_path);
++
++	devnum = fu_volume_get_vfat_devnum(mount_path, error);
++	if (devnum == NULL)
++		return NULL;
++
++	/* sysfs counts in units of 512 bytes, whatever the logical block size is */
++	dir = g_build_filename(sysfs, "dev", "block", devnum, NULL);
++	if (!fu_volume_read_sysfs(dir, "partition", G_MAXUINT32, &number, error) ||
++	    !fu_volume_read_sysfs(dir, "start", G_MAXUINT64 / 512, &start, error) ||
++	    !fu_volume_read_sysfs(dir, "size", G_MAXUINT64 / 512, &size, error) ||
++	    !fu_volume_read_sysfs(dir,
++				  "../queue/logical_block_size",
++				  G_MAXUINT16,
++				  &block_size,
++				  error) ||
++	    !fu_volume_ensure_gpt_esp(self, dir, error)) {
++		g_prefix_error(error, "cannot use the ESP at %s: ", mount_path);
++		return NULL;
++	}
++	self->partition_number = number;
++	self->partition_offset = start * 512;
++	self->partition_size = size * 512;
++	self->block_size = block_size;
++	return g_steal_pointer(&self);
++}
++
+ /**
+  * fu_volume_kind_convert_to_gpt:
+  * @kind: UDisk reported type string, e.g. `efi` or `0xef`
+--- a/libfwupdplugin/fu-volume-private.h
++++ b/libfwupdplugin/fu-volume-private.h
+@@ -13,6 +13,8 @@
+ 
+ FuVolume *
+ fu_volume_new_from_mount_path(const gchar *mount_path) G_GNUC_NON_NULL(1);
++FuVolume *
++fu_volume_new_from_mounted_esp(const gchar *mount_path, GError **error) G_GNUC_NON_NULL(1);
+ 
+ void
+ fu_volume_set_partition_kind(FuVolume *self, const gchar *partition_kind) G_GNUC_NON_NULL(1, 2);
+--- a/plugins/uefi-capsule/fu-uefi-bootmgr.c
++++ b/plugins/uefi-capsule/fu-uefi-bootmgr.c
+@@ -6,12 +6,16 @@
+ 
+ #include "config.h"
+ 
++#include <fcntl.h>
+ #include <stdio.h>
++#include <unistd.h>
+ 
+ #include "fu-uefi-bootmgr.h"
+ #include "fu-uefi-common.h"
+ #include "fu-uefi-device.h"
+ 
++#define FU_UEFI_BOOTMGR_FOS_DESC "FOG Firmware Maintenance"
++
+ static gboolean
+ fu_uefi_bootmgr_add_to_boot_order(FuEfivars *efivars, guint16 boot_entry, GError **error)
+ {
+@@ -81,8 +85,10 @@
+ 			continue;
+ 		}
+ 		desc = fu_firmware_get_id(FU_FIRMWARE(loadopt));
+-		if (g_strcmp0(desc, "Linux Firmware Updater") == 0 ||
+-		    g_strcmp0(desc, "Linux-Firmware-Updater") == 0) {
++		if (fu_common_is_fos_oneshot()
++			? g_strcmp0(desc, FU_UEFI_BOOTMGR_FOS_DESC) == 0
++			: g_strcmp0(desc, "Linux Firmware Updater") == 0 ||
++			      g_strcmp0(desc, "Linux-Firmware-Updater") == 0) {
+ 			g_debug("found %s at Boot%04X", desc, entry);
+ 			return TRUE;
+ 		}
+@@ -443,3 +449,357 @@
+ 	/* save as BootNext */
+ 	return fu_uefi_bootmgr_setup_bootnext_with_loadopt(efivars, loadopt, flags, error);
+ }
++
++/*
++ * What the FOS transaction adds. The preflight proves that each of these files and
++ * variables is absent, so a rollback removes only what this run made.
++ */
++typedef struct {
++	gchar *esp_path;
++	gchar *capsule_path;  /* relative to the ESP */
++	gchar *varname;	      /* the fwupd update variable */
++	gchar *boot_name;     /* BootXXXX */
++	guint16 boot_entry;   /* XXXX */
++	GBytes *loadopt;      /* the data of BootXXXX */
++	GPtrArray *filenames; /* of gchar, absolute */
++	GPtrArray *blobs;     /* of GBytes, for each filename */
++} FuUefiBootmgrFosPlan;
++
++static void
++fu_uefi_bootmgr_fos_plan_free(FuUefiBootmgrFosPlan *plan)
++{
++	g_free(plan->esp_path);
++	g_free(plan->capsule_path);
++	g_free(plan->varname);
++	g_free(plan->boot_name);
++	if (plan->loadopt != NULL)
++		g_bytes_unref(plan->loadopt);
++	g_ptr_array_unref(plan->filenames);
++	g_ptr_array_unref(plan->blobs);
++	g_free(plan);
++}
++
++G_DEFINE_AUTOPTR_CLEANUP_FUNC(FuUefiBootmgrFosPlan, fu_uefi_bootmgr_fos_plan_free)
++
++static gboolean
++fu_uefi_bootmgr_fos_refuse(GError **error, const gchar *reason)
++{
++	g_set_error(error,
++		    FWUPD_ERROR,
++		    FWUPD_ERROR_NOT_SUPPORTED,
++		    "FOS one-shot mode refused: %s",
++		    reason);
++	return FALSE;
++}
++
++/* a file with the same content stays, and is not ours to remove; other content is a refusal */
++static gboolean
++fu_uefi_bootmgr_fos_plan_file(FuUefiBootmgrFosPlan *plan,
++			      const gchar *path,
++			      GBytes *blob,
++			      GError **error)
++{
++	g_autofree gchar *fn = g_build_filename(plan->esp_path, path, NULL);
++
++	if (g_file_test(fn, G_FILE_TEST_EXISTS)) {
++		g_autoptr(GBytes) blob_old = fu_bytes_get_contents(fn, error);
++		if (blob_old == NULL)
++			return FALSE;
++		if (!fu_bytes_compare(blob_old, blob, NULL)) {
++			g_set_error(error,
++				    FWUPD_ERROR,
++				    FWUPD_ERROR_NOT_SUPPORTED,
++				    "%s is on the ESP already, with other content",
++				    path);
++			return FALSE;
++		}
++		return TRUE;
++	}
++	g_ptr_array_add(plan->filenames, g_steal_pointer(&fn));
++	g_ptr_array_add(plan->blobs, g_bytes_ref(blob));
++	return TRUE;
++}
++
++/* the first BootXXXX that no variable uses and that BootOrder does not name */
++static gboolean
++fu_uefi_bootmgr_fos_plan_slot(FuUefiBootmgrFosPlan *plan, FuEfivars *efivars, GError **error)
++{
++	g_autofree guint8 *used = g_malloc0(G_MAXUINT16 + 1);
++	g_autoptr(GArray) order = NULL;
++	g_autoptr(GPtrArray) names = NULL;
++
++	order = fu_efivars_get_boot_order(efivars, error);
++	if (order == NULL) {
++		g_prefix_error(error, "cannot read BootOrder: ");
++		return FALSE;
++	}
++	for (guint i = 0; i < order->len; i++)
++		used[g_array_index(order, guint16, i)] = 1;
++	names = fu_efivars_get_names(efivars, FU_EFIVARS_GUID_EFI_GLOBAL, error);
++	if (names == NULL)
++		return FALSE;
++	for (guint i = 0; i < names->len; i++)
++		used[fu_uefi_bootmgr_parse_name(g_ptr_array_index(names, i))] = 1;
++	for (guint i = 0; i < G_MAXUINT16; i++) {
++		if (used[i])
++			continue;
++		plan->boot_entry = i;
++		plan->boot_name = g_strdup_printf("Boot%04X", i);
++		return TRUE;
++	}
++	return fu_uefi_bootmgr_fos_refuse(error, "no free boot entry");
++}
++
++/* the helper, the shim unless the firmware db trusts the helper, and BootXXXX */
++static gboolean
++fu_uefi_bootmgr_fos_plan_boot(FuUefiBootmgrFosPlan *plan,
++			      FuEfivars *efivars,
++			      FuVolume *esp,
++			      GError **error)
++{
++	gboolean direct_db = g_strcmp0(g_getenv("FWUPD_FOS_DIRECT_DB"), "1") == 0;
++	g_autofree gchar *source_app = NULL;
++	g_autofree gchar *target_app = NULL;
++	g_autofree gchar *target_shim = NULL;
++	g_autoptr(FuEfiDevicePathList) dp_buf = NULL;
++	g_autoptr(FuEfiLoadOption) loadopt = fu_efi_load_option_new();
++	g_autoptr(GBytes) app = NULL;
++
++	source_app = fu_uefi_get_built_app_path(efivars, "fwupd", error);
++	if (source_app == NULL)
++		return FALSE;
++	target_app = fu_uefi_get_esp_app_path(plan->esp_path, "fwupd", error);
++	if (target_app == NULL)
++		return FALSE;
++	target_shim = fu_uefi_get_esp_app_path(plan->esp_path, "shim", error);
++	if (target_shim == NULL)
++		return FALSE;
++	app = fu_bytes_get_contents(source_app, error);
++	if (app == NULL)
++		return FALSE;
++	if (!fu_uefi_bootmgr_fos_plan_file(plan, target_app, app, error))
++		return FALSE;
++
++	if (!direct_db) {
++		g_autofree gchar *basename = g_path_get_basename(target_app);
++		g_autofree gchar *source_shim = NULL;
++		g_autoptr(GBytes) shim = NULL;
++
++		source_shim = fu_uefi_get_built_app_path(efivars, "shim", error);
++		if (source_shim == NULL) {
++			g_prefix_error(error, "without FWUPD_FOS_DIRECT_DB=1 the shim is required: ");
++			return FALSE;
++		}
++		if (!fu_uefi_bootmgr_shim_is_safe(efivars, source_shim, error))
++			return FALSE;
++		shim = fu_bytes_get_contents(source_shim, error);
++		if (shim == NULL)
++			return FALSE;
++		if (!fu_uefi_bootmgr_fos_plan_file(plan, target_shim, shim, error))
++			return FALSE;
++		fu_efi_load_option_set_metadata(loadopt,
++						FU_EFI_LOAD_OPTION_METADATA_PATH,
++						basename);
++	} else if (fu_uefi_esp_target_exists(esp, target_shim)) {
++		return fu_uefi_bootmgr_fos_refuse(error,
++						  "direct db trust, but an old shim is on the ESP");
++	}
++
++	dp_buf = fu_uefi_device_build_dp_buf(esp,
++					     direct_db ? target_app : target_shim,
++					     error);
++	if (dp_buf == NULL)
++		return FALSE;
++	fu_firmware_add_image(FU_FIRMWARE(loadopt), FU_FIRMWARE(dp_buf));
++	fu_firmware_set_id(FU_FIRMWARE(loadopt), FU_UEFI_BOOTMGR_FOS_DESC);
++	plan->loadopt = fu_firmware_write(FU_FIRMWARE(loadopt), error);
++	return plan->loadopt != NULL;
++}
++
++/* every check, and no write */
++static FuUefiBootmgrFosPlan *
++fu_uefi_bootmgr_fos_plan_new(FuUefiDevice *device,
++			     FuEfivars *efivars,
++			     GBytes *capsule,
++			     GError **error)
++{
++	FuVolume *esp = fu_uefi_device_get_esp(device);
++	g_autofree gchar *dir = NULL;
++	g_autofree gchar *kind = NULL;
++	g_autoptr(FuUefiBootmgrFosPlan) plan = g_new0(FuUefiBootmgrFosPlan, 1);
++	g_autoptr(GError) error_local = NULL;
++	g_autoptr(GPtrArray) names = NULL;
++
++	plan->filenames = g_ptr_array_new_with_free_func(g_free);
++	plan->blobs = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
++
++	/* a wrong value here gives a boot entry that the firmware cannot find */
++	if (esp != NULL) {
++		plan->esp_path = fu_volume_get_mount_point(esp);
++		kind = fu_volume_get_partition_kind(esp);
++	}
++	if (plan->esp_path == NULL || g_strcmp0(kind, FU_VOLUME_KIND_ESP) != 0 ||
++	    fu_volume_get_partition_number(esp) == 0 || fu_volume_get_partition_offset(esp) == 0 ||
++	    fu_volume_get_partition_size(esp) == 0) {
++		fu_uefi_bootmgr_fos_refuse(error, "no mounted GPT ESP with known partition values");
++		return NULL;
++	}
++
++	if (fu_device_has_private_flag(FU_DEVICE(device), FU_UEFI_DEVICE_FLAG_MODIFY_BOOTORDER)) {
++		if (g_strcmp0(g_getenv("FWUPD_FOS_BOOTNEXT_TESTED"), "1") != 0) {
++			fu_uefi_bootmgr_fos_refuse(error, "BootNext has not been tested for this device; changing BootOrder remains prohibited");
++			return NULL;
++		}
++	}
++	if (fu_efivars_exists(efivars, FU_EFIVARS_GUID_EFI_GLOBAL, "BootNext")) {
++		fu_uefi_bootmgr_fos_refuse(error, "BootNext is already set");
++		return NULL;
++	}
++
++	/* the EFI helper reads all update-info variables under this vendor GUID */
++	names = fu_efivars_get_names(efivars, FU_EFIVARS_GUID_FWUPDATE, &error_local);
++	if (names == NULL && !g_error_matches(error_local, FWUPD_ERROR, FWUPD_ERROR_NOT_FOUND)) {
++		g_propagate_error(error, g_steal_pointer(&error_local));
++		return NULL;
++	}
++	for (guint i = 0; names != NULL && i < names->len; i++) {
++		const gchar *name = g_ptr_array_index(names, i);
++		if (g_str_equal(name, "FWUPDATE_DEBUG_LOG") || g_str_equal(name, "FWUPDATE_VERBOSE"))
++			continue;
++		g_set_error(error,
++			    FWUPD_ERROR,
++			    FWUPD_ERROR_NOT_SUPPORTED,
++			    "another fwupd capsule transaction owns EFI variable %s",
++			    name);
++		return NULL;
++	}
++	plan->varname = fu_uefi_device_build_varname(device);
++
++	if (!fu_uefi_bootmgr_fos_plan_slot(plan, efivars, error))
++		return NULL;
++	dir = fu_uefi_get_esp_path_for_os(plan->esp_path);
++	plan->capsule_path =
++	    g_strdup_printf("%s/fw/fwupd-%s.cap", dir, fu_uefi_device_get_guid(device));
++	if (!fu_uefi_bootmgr_fos_plan_file(plan, plan->capsule_path, capsule, error))
++		return NULL;
++	if (!fu_uefi_bootmgr_fos_plan_boot(plan, efivars, esp, error))
++		return NULL;
++	return g_steal_pointer(&plan);
++}
++
++static gboolean
++fu_uefi_bootmgr_fos_sync(const gchar *path, GError **error)
++{
++	gint fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	gint rc = fd < 0 ? -1 : syncfs(fd);
++	gint errsv = errno;
++
++	if (fd >= 0)
++		close(fd);
++	if (rc < 0) {
++		g_set_error(error,
++			    FWUPD_ERROR,
++			    FWUPD_ERROR_WRITE,
++			    "cannot sync the ESP: %s",
++			    g_strerror(errsv));
++		return FALSE;
++	}
++	return TRUE;
++}
++
++static gboolean
++fu_uefi_bootmgr_fos_write(FuUefiBootmgrFosPlan *plan,
++			  FuUefiDevice *device,
++			  FuEfivars *efivars,
++			  GError **error)
++{
++	for (guint i = 0; i < plan->filenames->len; i++) {
++		const gchar *fn = g_ptr_array_index(plan->filenames, i);
++		if (!fu_path_mkdir_parent(fn, error))
++			return FALSE;
++		if (!fu_bytes_set_contents(fn, g_ptr_array_index(plan->blobs, i), error))
++			return FALSE;
++	}
++	if (!fu_uefi_bootmgr_fos_sync(plan->esp_path, error))
++		return FALSE;
++	if (!fu_uefi_device_write_update_info(device,
++					      plan->capsule_path,
++					      plan->varname,
++					      fu_uefi_device_get_guid(device),
++					      error))
++		return FALSE;
++	if (!fu_efivars_set_data_bytes(efivars,
++				       FU_EFIVARS_GUID_EFI_GLOBAL,
++				       plan->boot_name,
++				       plan->loadopt,
++				       FU_EFIVARS_ATTR_NON_VOLATILE |
++					   FU_EFIVARS_ATTR_BOOTSERVICE_ACCESS |
++					   FU_EFIVARS_ATTR_RUNTIME_ACCESS,
++				       error)) {
++		g_prefix_error(error, "could not set %s: ", plan->boot_name);
++		return FALSE;
++	}
++	if (!fu_efivars_set_boot_next(efivars, plan->boot_entry, error)) {
++		g_prefix_error(error, "could not set BootNext(%u): ", plan->boot_entry);
++		return FALSE;
++	}
++	return TRUE;
++}
++
++/* a failed write can still leave its file or variable, so look for each one */
++static void
++fu_uefi_bootmgr_fos_rollback(FuUefiBootmgrFosPlan *plan, FuEfivars *efivars, GError **error)
++{
++	const struct {
++		const gchar *guid;
++		const gchar *name;
++	} vars[] = {{FU_EFIVARS_GUID_EFI_GLOBAL, "BootNext"},
++		    {FU_EFIVARS_GUID_EFI_GLOBAL, plan->boot_name},
++		    {FU_EFIVARS_GUID_FWUPDATE, plan->varname}};
++
++	for (guint i = 0; i < G_N_ELEMENTS(vars); i++) {
++		g_autoptr(GError) error_local = NULL;
++		if (!fu_efivars_exists(efivars, vars[i].guid, vars[i].name) ||
++		    fu_efivars_delete(efivars, vars[i].guid, vars[i].name, &error_local))
++			continue;
++		g_prefix_error(error,
++			       "rollback left %s: %s: ",
++			       vars[i].name,
++			       error_local->message);
++		/* FOS recognizes our BootNext by its BootXXXX, so keep that one too */
++		if (i == 0)
++			i++;
++	}
++	for (guint i = 0; i < plan->filenames->len; i++) {
++		const gchar *fn = g_ptr_array_index(plan->filenames, i);
++		if (unlink(fn) != 0 && errno != ENOENT)
++			g_prefix_error(error, "rollback left %s: %s: ", fn, g_strerror(errno));
++	}
++	(void)fu_uefi_bootmgr_fos_sync(plan->esp_path, NULL);
++}
++
++/**
++ * fu_uefi_bootmgr_fos_stage:
++ * @device: a #FuUefiDevice
++ * @capsule: the capsule, with its header
++ * @error: (nullable): optional return location for an error
++ *
++ * Stages @capsule for one boot of the EFI helper. It does everything, or it leaves the ESP
++ * and the EFI variables as they were.
++ *
++ * Returns: %TRUE for success
++ **/
++gboolean
++fu_uefi_bootmgr_fos_stage(FuUefiDevice *device, GBytes *capsule, GError **error)
++{
++	FuEfivars *efivars = fu_context_get_efivars(fu_device_get_context(FU_DEVICE(device)));
++	g_autoptr(FuUefiBootmgrFosPlan) plan = NULL;
++
++	plan = fu_uefi_bootmgr_fos_plan_new(device, efivars, capsule, error);
++	if (plan == NULL)
++		return FALSE;
++	if (fu_uefi_bootmgr_fos_write(plan, device, efivars, error))
++		return TRUE;
++	fu_uefi_bootmgr_fos_rollback(plan, efivars, error);
++	return FALSE;
++}
+--- a/plugins/uefi-capsule/fu-uefi-bootmgr.h
++++ b/plugins/uefi-capsule/fu-uefi-bootmgr.h
+@@ -9,6 +9,8 @@
+ 
+ #include <fwupdplugin.h>
+ 
++#include "fu-uefi-device.h"
++
+ typedef enum {
+ 	FU_UEFI_BOOTMGR_FLAG_NONE = 0,
+ 	FU_UEFI_BOOTMGR_FLAG_USE_SHIM_FOR_SB = 1 << 0,
+@@ -25,3 +27,5 @@
+ 			 const gchar *description,
+ 			 FuUefiBootmgrFlags flags,
+ 			 GError **error);
++gboolean
++fu_uefi_bootmgr_fos_stage(FuUefiDevice *device, GBytes *capsule, GError **error);
+--- a/plugins/uefi-capsule/fu-uefi-capsule-plugin.c
++++ b/plugins/uefi-capsule/fu-uefi-capsule-plugin.c
+@@ -498,6 +498,14 @@
+ 	guint32 flashes_left;
+ 	g_autoptr(GError) error_splash = NULL;
+ 
++	if (fu_common_is_fos_oneshot() && !FU_IS_UEFI_NVRAM_DEVICE(device)) {
++		g_set_error_literal(error,
++				    FWUPD_ERROR,
++				    FWUPD_ERROR_NOT_SUPPORTED,
++				    "FOS one-shot mode requires native NVRAM capsule delivery");
++		return FALSE;
++	}
++
+ 	/* test the flash counter */
+ 	flashes_left = fu_device_get_flashes_left(device);
+ 	if (flashes_left > 0) {
+@@ -524,7 +532,8 @@
+ 
+ 	/* perform the update */
+ 	fu_progress_set_status(progress, FWUPD_STATUS_SCHEDULING);
+-	if (!fu_uefi_capsule_plugin_update_splash(plugin, device, &error_splash))
++	if (!fu_common_is_fos_oneshot() &&
++	    !fu_uefi_capsule_plugin_update_splash(plugin, device, &error_splash))
+ 		g_info("failed to upload UEFI UX capsule text: %s", error_splash->message);
+ 
+ 	return fu_device_write_firmware(device, stream, progress, flags, error);
+@@ -1061,6 +1070,7 @@
+ 	str = fu_uefi_bgrt_get_supported(self->bgrt) ? "Enabled" : "Disabled";
+ 	g_info("UX capsule support : %s", str);
+ 	fu_plugin_add_report_metadata(plugin, "UEFIUXCapsule", str);
++	fu_plugin_add_report_metadata(plugin, "FosNvramTransactionScope", "1");
+ 	fu_progress_step_done(progress);
+ 
+ 	return TRUE;
+@@ -1149,6 +1159,10 @@
+ 	FuEfivars *efivars = fu_context_get_efivars(ctx);
+ 	FuUefiCapsulePlugin *self = FU_UEFI_CAPSULE_PLUGIN(plugin);
+ 
++	/* FOS removes only the artifacts belonging to its recorded transaction. */
++	if (fu_common_is_fos_oneshot())
++		return TRUE;
++
+ 	/* provide an escape hatch for debugging */
+ 	if (!fu_plugin_get_config_value_boolean(plugin, "RebootCleanup"))
+ 		return TRUE;
+--- a/plugins/uefi-capsule/fu-uefi-common.c
++++ b/plugins/uefi-capsule/fu-uefi-common.c
+@@ -188,6 +188,14 @@
+ gchar *
+ fu_uefi_get_esp_path_for_os(const gchar *esp_base)
+ {
++	if (fu_common_is_fos_oneshot()) {
++		g_autofree gchar *scope =
++		    g_compute_checksum_for_string(G_CHECKSUM_SHA256,
++						  g_getenv("FWUPD_FOS_ONESHOT"),
++						  -1);
++		return g_build_filename("EFI", "fog-fwupd", scope, NULL);
++	}
++
+ #ifndef EFI_OS_DIR
+ 	g_autofree gchar *os_release_id = NULL;
+ 	g_autofree gchar *id_like = NULL;
+--- a/plugins/uefi-capsule/fu-uefi-nvram-device.c
++++ b/plugins/uefi-capsule/fu-uefi-nvram-device.c
+@@ -81,6 +81,14 @@
+ 	if (fw == NULL)
+ 		return FALSE;
+ 
++	/* all or nothing, and never the paths and variables of an installed system */
++	if (fu_common_is_fos_oneshot()) {
++		fixed_fw = fu_uefi_device_fixup_firmware(self, fw, error);
++		if (fixed_fw == NULL)
++			return FALSE;
++		return fu_uefi_bootmgr_fos_stage(self, fixed_fw, error);
++	}
++
+ 	/* save the blob to the ESP */
+ 	directory = fu_uefi_get_esp_path_for_os(esp_path);
+ 	basename = g_strdup_printf("fwupd-%s.cap", fw_class);

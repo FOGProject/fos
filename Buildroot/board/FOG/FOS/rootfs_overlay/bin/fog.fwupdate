@@ -16,7 +16,8 @@
 # task still scans, posts and completes.
 #
 # BIOS/UEFI capsules (uefi_capsule devices) go after every other device. FOS
-# has no fwupd-efi, so fwupd can only stage a capsule on disk: it writes the
+# uses Capsule-on-Disk for ordinary tasks. Native NVRAM requires a temporary
+# maintenance grant and a trusted server-signed helper. Capsule-on-Disk writes the
 # capsule to \EFI\UpdateCapsule on the EFI system partition (ESP), and the
 # firmware applies it at the next boot. fwupd 2.0.4 uses that method only when
 # OsIndicationsSupported has the file-capsule-delivery bit
@@ -43,8 +44,29 @@
 clearScreen
 displayBanner
 
+if [[ -n ${fwmaintenance-} && ( $web != https://* || ! ${fogtoken-} =~ ^[0-9a-f]{64}$ ) ]]; then
+    handleError "Temporary firmware updates need the server's secure connection and a boot proof."
+    exit 1
+fi
+if [[ ${fwmaintenance-} == update || -n ${fwnvramtask-} || -n ${fwnvramhash-} ]]; then
+    . /usr/share/fog/lib/secureboot-funcs.sh
+    . /usr/share/fog/lib/fwupd-nvram.sh
+fi
+if [[ ${fwmaintenance-} == verify ]]; then
+    if [[ -n ${fwnvramtask-} || -n ${fwnvramhash-} ]] &&
+        ! fwNvramVerify "${fwnvramtask-}" "${fwnvramhash-}"; then
+        echo " * EFI cleanup could not be verified. The maintenance task stays open."
+        exit 1
+    fi
+    fwMaintenanceReadback
+    exit $?
+fi
 fwCheckIn "$@"
 fwRunUpdates
+if [[ -n ${fwNvramUnresolved-} || ( -n ${fwEspBusy-} && -n ${fwNvramAssets-} ) ]]; then
+    echo " * EFI recovery is required. The maintenance task stays open."
+    exit 1
+fi
 echo
 # Nobody waits here when the update follows a deploy in the same boot.
 if [[ $fwafter != 1 && ( ${confirmreboot:-} != 1 || -z $fwRebootNow ) ]]; then
@@ -64,6 +86,12 @@ if [[ -n $fwRebootNow ]]; then
         fi
     fi
     fwReboot "Boot from PXE again so FOG can verify the firmware update."
+    [[ ${fwmaintenance-} != update ]] || exit 0
+fi
+if [[ ${fwmaintenance-} == update ]]; then
+    fwMaintenanceReadback && exit 0
+    # Only an explicit no-grant reply allows a regular checkout.
+    [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] || exit 1
 fi
 . /bin/fog.nonimgcomplete
 # The deploy before this update left its own answer in /tmp/shutdown.fog. The
