@@ -149,6 +149,22 @@ net "$ROUTE4" "$BR4"
 : > "$SANDBOX/ipfails"
 addresses "a failing ip" "$WEB" ""
 
+# A client that has the server's own address by mistake: the route is local.
+net '10.255.22.2 dev lo  src 10.255.22.2 \    cache ' "$LO4" "$BR4"
+addresses "the route points at lo: every interface" "$WEB" "$V4"
+
+# An admin's own script can source funcs.sh with these set.
+net "$ROUTE4" "$LO4" "$WL4" "$BR4"
+run "$WEB" "IFS=\$'\\n'; clientAddresses"
+check "IFS without a space" "$OUT" "$V4"
+net "" "$LO4" "$LO6"
+run "$WEB" 'shopt -s inherit_errexit; set -e -o pipefail; printClientAddresses; echo after'
+check "no route with set -e: the screen goes on" "$OUT" after
+net "$ROUTE4" "$BR4"
+: > "$SANDBOX/ipfails"
+run "$WEB" 'shopt -s inherit_errexit; set -e -o pipefail; printClientAddresses; echo after'
+check "a failing ip with set -e: the screen goes on" "$OUT" after
+
 # The three screens.
 LINE="   IP Address: $V4, $V6"
 

@@ -153,31 +153,39 @@ displayBanner() {
     echo "   Kernel Version: $(uname -r)"
     printClientAddresses
 }
-# Prints the addresses a technician can read to somebody on the phone
-# (fogproject#4012): those of the interface that reaches the server, else of
-# every interface. IPv4 and global IPv6, with commas, without the prefix length.
-# No address prints nothing. Always returns 0: it runs on the error screens.
-# Only a numeric web= host picks the interface. A host name needs a DNS lookup,
-# and that can block.
-clientAddresses() {
-    local server="${web-}" iface=""
-    server=${server#*://}
-    server=${server%%/*}
-    if [[ $server =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})(:[0-9]+)?$ || $server =~ ^\[([0-9A-Fa-f:.]+)\](:[0-9]+)?$ ]]; then
-        iface=$(ip -o route get "${BASH_REMATCH[1]}" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
-    fi
-    ip -o addr show ${iface:+dev "$iface"} 2>/dev/null | awk '
+# Prints the global addresses of one interface, or of all of them, with commas
+# and without the prefix length.
+interfaceAddresses() {
+    ip -o addr show ${1:+dev} ${1:+"$1"} 2>/dev/null | awk '
         ($3 == "inet" || $3 == "inet6") && / scope global / {
             split($4, a, "/")
             if (a[1] !~ /^(127\.|169\.254\.|fe80:|::1$)/) list = list (list == "" ? "" : ", ") a[1]
         }
-        END {if (list != "") print list}'
-    return 0
+        END {if (list != "") print list}' || :
+}
+# Prints the addresses a technician can read to somebody on the phone
+# (fogproject#4012): those of the interface that reaches the server, else of
+# every interface. No address prints nothing. It runs on the error screens, so
+# no failed command may end the script, also with "set -e".
+# Only a numeric web= host picks the interface. A host name needs a DNS lookup,
+# and that can block.
+clientAddresses() {
+    local server="${web-}" iface="" found=""
+    server=${server#*://}
+    server=${server%%/*}
+    if [[ $server =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})(:[0-9]+)?$ || $server =~ ^\[([0-9A-Fa-f:.]+)\](:[0-9]+)?$ ]]; then
+        iface=$(ip -o route get "${BASH_REMATCH[1]}" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}') || :
+        [[ -z $iface ]] || found=$(interfaceAddresses "$iface") || :
+    fi
+    # A client that has the server's own address by mistake gets "dev lo" here.
+    # That is when a technician needs the address most, so list them all.
+    [[ -n $found ]] || found=$(interfaceAddresses) || :
+    [[ -z $found ]] || echo "$found"
 }
 # The screen line for clientAddresses(). No address, no line.
 printClientAddresses() {
-    local addresses
-    addresses=$(clientAddresses)
+    local addresses=""
+    addresses=$(clientAddresses) || :
     [[ -z $addresses ]] || echo "   IP Address: $addresses"
 }
 # Gets all system mac addresses except for loopback
