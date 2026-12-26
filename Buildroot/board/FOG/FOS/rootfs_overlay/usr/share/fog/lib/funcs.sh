@@ -5228,6 +5228,8 @@ handleError() {
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
     # An open clear key mapping keeps the disk busy
     closeClearKeyPart
+    # Before the hybrid MBR: sfdisk writes the MBR of a GPT disk too.
+    restoreSourceTableOnError
     # fos#283: put back a hybrid MBR that a resizable capture made protective
     restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.

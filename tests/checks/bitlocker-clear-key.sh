@@ -437,7 +437,13 @@ for t in n mps mpa; do
     run_lib beginUpload
     why=""
     [[ $RC -eq 1 && $OUT == *"Failed to complete capture"* ]] || add "exit $RC"
-    [[ $(tail -1 <<< "$CALLS") == "cryptsetup close fogbitlk-sda4" && -z $(open_maps) ]] || add "last call: $(tail -1 <<< "$CALLS")"
+    last=$(sed -n '/^partclone.*fogbitlk-sda4/,$p' <<< "$CALLS" | tail -n +2)
+    want="cryptsetup close fogbitlk-sda4"
+    # n: the mapping is closed first, then the original table goes back
+    [[ $t == n ]] && want+=$'\n'"TABLE[] sfdisk --no-reread /dev/sda"
+    [[ $last == "$want" && -z $(open_maps) ]] || add "after partclone: $last"
+    cmp -s "$SANDBOX/table.sda" "$SANDBOX/table.orig" || add "the source table is not the original one"
+    [[ $t != n ]] || cmp -s "$SANDBOX/tmp/original.partitions" "$SANDBOX/table.orig" || add "no local copy of the original table"
     [[ -z $(writes) ]] || add "writes: $(writes)"
     note "$t: a failed partclone closes the mapping" "$why"
 done

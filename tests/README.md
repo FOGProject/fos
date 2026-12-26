@@ -111,6 +111,15 @@ tests/checks/move-partition.sh
                               # is looked up by its exact device name, so sda1
                               # never also matches sda14/sda15 (Debian/Ubuntu
                               # cloud images, fos#189)
+tests/checks/restore-moved-table.sh
+                              # an error while a resizable capture has the
+                              # partitions shrunk or moved in the table (GPT and
+                              # MBR): handleError() puts the original table
+                              # back once, from a local copy, before it
+                              # expands a partition. A restore that
+                              # fails prints the table. A read of the disk
+                              # decides if a write worked, and an empty or cut
+                              # copy on the share does no harm
 tests/checks/overlap-and-tiny-partitions.sh
                               # two-way overlap test in procsfdisk.awk
                               # check_overlap, 1-sector partitions kept by
