@@ -383,6 +383,9 @@ if [[ $mc == yes && $imgPartitionType != mbr && $isdebug != @([Yy][Ee][Ss]|[Yy])
     mcConnectFirst "$imagePath"
 fi
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
+# restorePartition() adds each partition it wrote. Set here, so a kernel argument
+# of that name does not count.
+restoredParts=""
 if [[ $imgPartitionType != mbr ]]; then
     putDataBack
 else

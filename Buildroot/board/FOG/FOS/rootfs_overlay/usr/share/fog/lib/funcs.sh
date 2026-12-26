@@ -2765,12 +2765,13 @@ turnOffFastStartup() {
     [[ $imgPartitionType == mbr ]] && return 0
     # Only what this deploy wrote. The mount removes a hibernation file, and
     # another partition can hold a Windows that this deploy did not write.
-    # A raw image is the whole of $hd. $disks can name more disks than that.
+    # A raw image is the whole of $hd, so the list names the disk. $disks can
+    # name more disks than that.
     local parts="$restoredParts" part="" fstype=""
     local found=0 failed="" unmounted=""
     if [[ $imgType == dd ]]; then
         parts=""
-        [[ -n $hd ]] && getPartitions "$hd"
+        [[ -n $hd && " $restoredParts " == *" $hd "* ]] && getPartitions "$hd"
     fi
     mkdir -p /ntfs >/dev/null 2>&1
     for part in $parts; do
@@ -6582,6 +6583,9 @@ restorePartition() {
         return
     fi
     writeImage "$imgpart" "$part" "$mc"
+    # What this deploy wrote, for turnOffFastStartup(). Only here: each return
+    # above wrote no NTFS partition. fog.download empties the list first.
+    restoredParts="$restoredParts $part"
     runPartprobe "$disk"
     resetFlag "$part"
 }
@@ -6679,9 +6683,6 @@ performRestore() {
     local restoreparts=""
     local sfdiskoriginalpartitionfilename=""
     [[ $imgType =~ [Nn] ]] && local tmpebrfilename=""
-    # The partitions that this deploy wrote, for turnOffFastStartup(). Set here,
-    # so a kernel argument of that name does not count.
-    restoredParts=""
     for disk in $disks; do
         sfdiskoriginalpartitionfilename=""
         sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
@@ -6691,7 +6692,6 @@ performRestore() {
             getPartitionNumber "$restorepart"
             [[ $imgType =~ [Nn] ]] && tmpEBRFileName "$disk_number" "$part_number"
             restorePartition "$restorepart" "$disk_number" "$imagePath" "$mc"
-            restoredParts="$restoredParts $restorepart"
             [[ $imgType =~ [Nn] ]] && restoreEBR "$restorepart" "$tmpebrfilename"
             [[ $imgType =~ [Nn] ]] && expandPartition "$restorepart" "$fixed_size_partitions"
             [[ $osClass == win7 && $imgType =~ [Nn] ]] && fixWin7boot "$restorepart"

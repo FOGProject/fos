@@ -10,8 +10,8 @@
 #
 # Mechanism: each case runs the end of the shipped fog.download (putDataBack and
 # what follows) with the shipped performRestore(), getValidRestorePartitions(),
-# completeTasking() and reportToServer(), in a sandbox copy with the paths
-# rewritten. Doubles on PATH stand in for the disk:
+# restorePartition(), completeTasking() and reportToServer(), in a sandbox copy
+# with the paths rewritten. Doubles on PATH stand in for the disk:
 #
 #   lsblk     prints the partitions of a disk from parts/<disk>
 #   blkid     prints ntfs for a partition that has a folder in fs/
@@ -140,7 +140,9 @@ verifySelectedDisk() { :; }
 mcConnectFirst() { :; }
 preparePartitions() { :; }
 runPartprobe() { :; }
-restorePartition() { say "RESTORE $1"; }
+writeImage() { say "WRITE $2"; }
+resetFlag() { :; }
+getDiskFromPartition() { disk=/dev/sda; }
 expandPartition() { :; }
 restoreEBR() { :; }
 fixWin7boot() { :; }
@@ -167,7 +169,8 @@ fresh() {
     rm -rf "${S:?}/fs" "$S/parts" "$S/image" "$S/ntfs" "$S/mounted" "$S/postdownload"
     mkdir -p "$S/fs/sda3/Recovery" "$S/parts" "$S/image" "$S/ntfs" "$S/postdownload"
     printf '/dev/sda%s\n' 1 2 3 > "$S/parts/sda"
-    touch "$S/image/"d1p{1,2,3}.img
+    # x is a raw image.
+    touch "$S/image/"{d1p{1,2,3}.img,x}
     windows sda2 "$1"
 }
 # Runs the deploy. $@ are name=value settings for the shell of fog.download.
@@ -283,6 +286,19 @@ windows sdb1 one
 deploy imgType=dd 'disks=/dev/sda /dev/sdb'
 check "a raw image: only the disk that it was written to" \
     "$(mounts)|$(hive sda2)|$(hive sdb1)" "/dev/sda2 /dev/sda3|one done|one"
+
+# restorePartition() writes nothing in these two.
+fresh one
+deploy imgType=dd imgPartitionType=1 nombr=1
+check "a raw image with one partition chosen: nothing is written or mounted" \
+    "$(calls ^WRITE)|$(mounts)|$(hive sda2)" "||one"
+warned "a raw image with one partition chosen" "$NOWIN"
+fresh one
+rm "$S/image/"*
+touch "$S/image/sys.img.000"
+deploy osClass=winother imgPartitionType=2 nombr=1
+check "a legacy image without a file for the partition: nothing is written or mounted" \
+    "$(calls ^WRITE)|$(mounts)|$(hive sda2)" "||one"
 
 fresh one
 deploy mc=yes
