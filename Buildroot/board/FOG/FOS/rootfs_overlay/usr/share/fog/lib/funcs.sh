@@ -4956,7 +4956,8 @@ fetchHostInfo() {
         # Left as a raw curl deliberately: -o writes a file rather than returning a
         # body, which is not what callServer is for.
         # report=1 asks for the report token (fogproject#2549). Every call sends
-        # it: each hostinfo.php call replaces the task's token on the server.
+        # it: each hostinfo.php call replaces the task's token on the server,
+        # except the image offer after a firmware check, which keeps it.
         # moveReportToken() takes it out of the reply before any caller reads it.
         # The call that asks for an upload token (contentup=1) has its token taken
         # out of the reply by moveReportToken(), into /tmp/fogcontentup.vars.
