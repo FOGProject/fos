@@ -1138,7 +1138,7 @@ t_noproof() {
     pci 0000:00:17.0 0x010601 ahci
     mkdir "$S/sys/bus/pci/devices/0000:00:17.0/remapped_nvme"
     orphancase "the count of ahci cannot be read" "the storage controller 0000:00:17.0 can hide an NVMe disk from FOS"
-    for label in 0x010400 0x010802 0x0c0400; do
+    for label in 0x010400 0x010802 0x080501 0x0c0400; do
         orphan
         pci 0000:00:0e.0 $label
         orphancase "a PCI device of class $label with no driver" "FOS has no driver for the storage controller 0000:00:0e.0"

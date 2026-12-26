@@ -417,8 +417,8 @@ beCheckControllers() {
         value=$(cat "$dev/class" 2>/dev/null)
         beOrphanReason="FOS cannot read the type of the PCI device ${dev##*/}"
         [[ $value == 0x* ]] || return 1
-        # Mass storage and Fibre Channel
-        [[ $value == 0x01* || $value == 0x0c04* ]] || continue
+        # Mass storage, SD and eMMC, Fibre Channel
+        [[ $value == 0x01* || $value == 0x0805* || $value == 0x0c04* ]] || continue
         beOrphanReason="FOS has no driver for the storage controller ${dev##*/}"
         [[ -L $dev/driver ]] || return 1
     done
