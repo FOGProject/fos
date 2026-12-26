@@ -151,6 +151,34 @@ displayBanner() {
     echo "   Version: $version"
     echo "   Init Version: $initversion"
     echo "   Kernel Version: $(uname -r)"
+    printClientAddresses
+}
+# Prints the addresses a technician can read to somebody on the phone
+# (fogproject#4012): those of the interface that reaches the server, else of
+# every interface. IPv4 and global IPv6, with commas, without the prefix length.
+# No address prints nothing. Always returns 0: it runs on the error screens.
+# Only a numeric web= host picks the interface. A host name needs a DNS lookup,
+# and that can block.
+clientAddresses() {
+    local server="${web-}" iface=""
+    server=${server#*://}
+    server=${server%%/*}
+    if [[ $server =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})(:[0-9]+)?$ || $server =~ ^\[([0-9A-Fa-f:.]+)\](:[0-9]+)?$ ]]; then
+        iface=$(ip -o route get "${BASH_REMATCH[1]}" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+    fi
+    ip -o addr show ${iface:+dev "$iface"} 2>/dev/null | awk '
+        ($3 == "inet" || $3 == "inet6") && / scope global / {
+            split($4, a, "/")
+            if (a[1] !~ /^(127\.|169\.254\.|fe80:|::1$)/) list = list (list == "" ? "" : ", ") a[1]
+        }
+        END {if (list != "") print list}'
+    return 0
+}
+# The screen line for clientAddresses(). No address, no line.
+printClientAddresses() {
+    local addresses
+    addresses=$(clientAddresses)
+    [[ -z $addresses ]] || echo "   IP Address: $addresses"
 }
 # Gets all system mac addresses except for loopback
 #getMACAddresses() {
@@ -5350,6 +5378,8 @@ handleError() {
                 ;;
         esac
     fi
+    # Last, so it is still on the screen while the computer waits (fogproject#4012).
+    printClientAddresses
     if [[ -z $isdebug ]]; then
         echo "##############################################################################"
         echo "#                                                                            #"
@@ -5377,6 +5407,8 @@ handleWarning() {
     echo "##############################################################################"
     echo -e "$str"
     reportToServer warning "$str"
+    # For the screen only, so it is not part of the report (fogproject#4012).
+    printClientAddresses
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                          Will continue in 1 minute                         #"

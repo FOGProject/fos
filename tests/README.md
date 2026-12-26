@@ -180,6 +180,13 @@ tests/checks/error-report.sh  # the failure report handleError() sends to
                               # console, a failed report still lets handleError
                               # reach its reboot notice, and no $web means no
                               # attempt at all
+tests/checks/client-ip.sh     # the client's IP address on the screen
+                              # (fogproject#4012): the interface that reaches a
+                              # numeric web= server, else every interface, IPv4
+                              # and global IPv6 on one line, no link-local or
+                              # loopback, no name lookup, nothing from a failing
+                              # ip; the banner, handleError() and handleWarning()
+                              # show it, and the server reports do not carry it
 tests/checks/disk-health.sh   # the SMART check on deploy and capture, diskHealthCheck()
                               # (fogproject#2354): every disk is recorded whatever
                               # diskcheck says, and only warn or block on a
