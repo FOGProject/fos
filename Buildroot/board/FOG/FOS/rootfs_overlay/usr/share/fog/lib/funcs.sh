@@ -3193,6 +3193,15 @@ removePageFile() {
             ;;
     esac
 }
+# Prints what to do when ntfs-3g refused a partition because Windows still has
+# changes for it in its cache. remove_hiberfile does not help there. Prints
+# nothing for any other error.
+#
+# $1 is the file with the messages of ntfs-3g
+windowsCacheHelp() {
+    grep -qi "kept in Windows cache" "$1" 2>/dev/null || return 0
+    printf '%s' '\n\n   Windows was shut down with Fast Startup, is hibernated, or did not shut down cleanly.\n   Start Windows, then restart it or run "shutdown /s /t 0", and capture again.\n   To avoid this, turn off Fast Startup in Windows.'
+}
 # Sets OS mbr, as needed, and returns the Name
 #    based on the OS id passed.
 #    Also sets osClass, the one value every other site branches on (ADR-0022).
