@@ -103,13 +103,17 @@ phase=$(<"$S/phase")
 echo "SFDISK $phase $*" >> "$S/calls"
 [[ $1 == -J ]] || exit 1
 f="$S/disks/${2##*/}.$phase"
+[[ -f $f.warn ]] && "$REAL_CAT" "$f.warn" >&2
 [[ -f $f.json ]] && exec "$REAL_CAT" "$f.json"
 # The message is translated. FOS compares the English one.
 [[ $LC_ALL == C && -f $f.err ]] && "$REAL_CAT" "$f.err" >&2 || echo "sfdisk: kaputt" >&2
 exit 1
 EOF
     double lsblk <<'EOF'
-[[ $1 == -Jlpo && $2 == KNAME,TYPE,PKNAME,PARTUUID ]] || exit 0
+case "$1 $2" in
+    "-Jlpo KNAME,TYPE,PKNAME,PARTUUID"|"-Jblpo KNAME,TYPE,PKNAME,PARTUUID,SIZE,RM") ;;
+    *) exit 0 ;;
+esac
 [[ -z $LSBLK_FAIL ]] || exit 1
 exec "$REAL_CAT" "$S/lsblk.json"
 EOF
@@ -267,10 +271,22 @@ notable() {
 }
 NOTABLE='does not contain a recognized partition table'
 IOERROR='cannot open: Input/output error'
-# The rows of lsblk on stdin, "<kname> <type> <pkname> <partuuid>", - for null
+# The rows of lsblk on stdin, "<kname> <type> <pkname> <partuuid>", - for null.
+# A size in bytes and "removable" can follow.
 devices() {
     jq -Rn '{blockdevices: [inputs | split(" ") | map(if . == "-" then null else . end)
-        | {kname: .[0], type: .[1], pkname: .[2], partuuid: .[3]}]}' > "$S/lsblk.json"
+        | {kname: .[0], type: .[1], pkname: .[2], partuuid: .[3],
+            size: (.[4] // "67108864" | tonumber), rm: (.[5] == "removable")}]}' > "$S/lsblk.json"
+}
+# Adds a PCI device. $1 is the address, $2 the class, $3 the driver, if any
+pci() {
+    local bus="$S/sys/bus/pci"
+    mkdir -p "$bus/devices/$1"
+    echo "$2" > "$bus/devices/$1/class"
+    [[ -n ${3-} ]] || return 0
+    mkdir -p "$bus/drivers/$3"
+    ln -s "../../drivers/$3" "$bus/devices/$1/driver"
+    ln -s "../../devices/$1" "$bus/drivers/$3/$1"
 }
 # Sets the entries of a case. $@ are the numbers, all of them by default.
 entries() {
@@ -976,7 +992,7 @@ t_orphans() {
     fresh
     CMDLINE="$extended" deploy
     check "an unreadable second disk blocks extra removals only" "$(gone)|$(line 000F)" \
-        "0001 0003 000E|   Kept Boot000F (rocky): FOS cannot account for all connected disks"
+        "0001 0003 000E|   Kept Boot000F (rocky): FOS cannot read the partition table of /dev/sdb"
 
     fresh
     table after sdb sdb1=$OTHER
@@ -1015,11 +1031,147 @@ t_orphans() {
     check "the additional flag alone does not run cleanup" "$(touched)" "0|"
 }
 
+# ---- when a missing partition is no proof -----------------------------------
+
+# One orphan (000F) and PXE. Every disk can be read, so 000F goes unless the
+# case changes something.
+orphan() {
+    fresh 0002 000F
+    table after sdb sdb1=$OTHER
+}
+# Adds a row to the lsblk of orphan(), in the form that devices() takes.
+adddisk() {
+    devices <<< "/dev/sda disk - -
+/dev/sda1 part /dev/sda $NEW
+/dev/sdb disk - -
+/dev/sdb1 part /dev/sdb $OTHER
+$1"
+}
+# Runs the deploy. $1 is the case, $2 the reason why 000F stays, or "goes".
+orphancase() {
+    CMDLINE='cleanbootentries=1 cleanorphanedbootentries=1' deploy
+    if [[ $2 == goes ]]; then
+        check "$1" "$(gone)" 000F
+    else
+        check "$1" "$(line 000F | sed 's/.*): //')|$(touched)|$(calls '^COMPLETE')" "$2|0||1"
+    fi
+}
+t_noproof() {
+    local label="" disk="" hd="" f="" row="" when=""
+    local moved="the connected disks or boot pointers changed during the check"
+    local noTable="FOS cannot read the partition table of"
+    # The hard disk node of Boot000F, after the label "rocky".
+    hd=$(sed -n 's/^000F //p' "$FIXTURE")
+    hd=${hd:44:84}
+    f=$(filenode '\EFI\rocky\shimx64.efi')
+
+    # The entry.
+    orphan
+    setvar Boot000F "$(entry 01000000 "$hd$f" rocky)"
+    orphancase "a built orphan goes like the fixture" goes
+    orphan
+    setvar Boot000F "$(entry 01000000 "02010c00d041030a00000000010106000002$hd$f" rocky)"
+    orphancase "an orphan with a full device path" "it is not a known system loader with a short GPT device path"
+    for label in 'Rocky Recovery' Diagnostics 'OEM Linux' 'PXE rocky' 'USB rocky'; do
+        orphan
+        setvar Boot000F "$(entry 01000000 "$hd$f" "$label")"
+        orphancase "an orphan with the label $label" "it has a protected boot label"
+    done
+    orphan
+    setvar Boot000F "$(entry 01000000 "${hd:0:48}$(printf '00%.0s' {1..16})0202$f" rocky)"
+    orphancase "an orphan with an ID of zeros" "its partition ID is not valid"
+
+    # The disks.
+    for row in "/dev/dm-0 lvm /dev/sdb -" "/dev/md0 raid1 /dev/sdb -" "/dev/dm-0 crypt /dev/sdb1 -"; do
+        orphan
+        adddisk "$row"
+        read -r disk label _ <<< "$row"
+        table after "${disk##*/}" "${disk##*/}p1=$OTHER"
+        orphancase "a device of type $label" "FOS does not check the disk $disk of type $label"
+    done
+    orphan
+    echo "The primary GPT table is corrupt, but the backup appears OK, so that will be used." > "$S/disks/sdb.after.warn"
+    orphancase "sfdisk reads a disk with a warning" "$noTable /dev/sdb"
+    orphan
+    notable after sdb "$NOTABLE"
+    orphancase "a disk with no partition table" "$noTable /dev/sdb"
+    orphan
+    table after sdb sdb1=00000000-0000-0000-0000-000000000000
+    orphancase "a partition with a bad ID" "$noTable /dev/sdb"
+    orphan
+    adddisk "/dev/sdc disk - - 0 removable"
+    orphancase "an empty card reader does not matter" goes
+    orphan
+    adddisk "/dev/sdc disk - - 0"
+    orphancase "a fixed disk of size 0" "$noTable /dev/sdc"
+    orphan
+    adddisk "/dev/sdc disk - - 67108864 removable"
+    orphancase "a removable disk that is not empty" "$noTable /dev/sdc"
+    for disk in mmcblk0boot0 mmcblk0boot1 mmcblk1rpmb; do
+        orphan
+        adddisk "/dev/$disk disk - -"
+        orphancase "the eMMC area $disk does not matter" goes
+    done
+    orphan
+    adddisk "/dev/mmcblk0 disk - -"
+    orphancase "an eMMC disk matters" "$noTable /dev/mmcblk0"
+    orphan
+    echo 'no json' > "$S/lsblk.json"
+    CMDLINE='cleanbootentries=1 cleanorphanedbootentries=1' deploy
+    check "lsblk prints no JSON: no message of jq on the screen" "$(touched)|$(grep -c '^jq:' "$S/out")" "0||0"
+
+    # The storage controllers.
+    orphan
+    pci 0000:00:02.0 0x030000
+    pci 0000:00:17.0 0x010601 ahci
+    echo 0 > "$S/sys/bus/pci/devices/0000:00:17.0/remapped_nvme"
+    pci 0000:01:00.0 0x010802 nvme
+    pci 0000:02:00.0 0x0c0400 lpfc
+    pci 0000:03:00.0 0x0c0330
+    orphancase "each storage controller has a driver" goes
+    orphan
+    pci 0000:00:17.0 0x010601 ahci
+    echo 1 > "$S/sys/bus/pci/devices/0000:00:17.0/remapped_nvme"
+    orphancase "ahci counts a hidden NVMe disk" "the storage controller 0000:00:17.0 can hide an NVMe disk from FOS"
+    # A read of a folder fails for root too.
+    orphan
+    pci 0000:00:17.0 0x010601 ahci
+    mkdir "$S/sys/bus/pci/devices/0000:00:17.0/remapped_nvme"
+    orphancase "the count of ahci cannot be read" "the storage controller 0000:00:17.0 can hide an NVMe disk from FOS"
+    for label in 0x010400 0x010802 0x0c0400; do
+        orphan
+        pci 0000:00:0e.0 $label
+        orphancase "a PCI device of class $label with no driver" "FOS has no driver for the storage controller 0000:00:0e.0"
+    done
+    orphan
+    mkdir -p "$S/sys/bus/pci/devices/0000:00:0e.0/class"
+    orphancase "a PCI class that cannot be read" "FOS cannot read the type of the PCI device 0000:00:0e.0"
+
+    # A change after the first scan. The first case proves that the hook runs.
+    orphan
+    echo 'echo HOOK >> "$S/calls"' > "$S/hook"
+    HOOK_READ='Boot000F 1' orphancase "nothing changes after the first scan" goes
+    check "the hook of the second scan ran" "$(calls '^HOOK')" 1
+    orphan
+    gpt sdb sdb1=0a1b2c3d-4e5f-4601-8273-94a5b6c7d8e9 > "$S/sdb.new"
+    echo '"$REAL_CAT" "$S/sdb.new" > "$S/disks/sdb.after.json"' > "$S/hook"
+    HOOK_READ='Boot000F 1' orphancase "the second scan finds other partitions" "$moved"
+    for when in BootNext BootCurrent; do
+        orphan
+        echo "printf '%b' '\\x07\\x00\\x00\\x00\\x0f\\x00' > \"\$VARS/$when-\$GUID\"" > "$S/hook"
+        HOOK_READ='Boot000F 1' orphancase "$when names the orphan after the first scan" "$moved"
+    done
+    orphan
+    pci 0000:00:17.0 0x010601 ahci
+    echo '"$REAL_RM" "$S/sys/bus/pci/devices/0000:00:17.0/driver"' > "$S/hook"
+    HOOK_READ='Boot000F 1' orphancase "a controller loses its driver after the first scan" "$moved"
+}
+
 # ---- run --------------------------------------------------------------------
 
 out="$(mktemp -d)" || exit 1
 trap 'rm -rf "${out:?}"' EXIT
-sections="main callers file forms proof order writes orphans"
+sections="main callers file forms proof order writes orphans noproof"
 for t in $sections; do
     (
         sandbox

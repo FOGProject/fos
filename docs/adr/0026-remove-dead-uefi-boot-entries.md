@@ -34,6 +34,19 @@ Everything else stays, and FOS prints a reason for each entry. An ID that FOS
 has never seen on this disk is not proof: the disk can be unplugged, or the entry
 can be from a deploy before the last one.
 
+**One exception, only when the server also sends `cleanorphanedbootentries=1`**
+(fogproject#3989). Then FOS also removes the entry of a known system loader
+whose partition is on no connected disk. This includes a system on a disk that
+is unplugged during the deploy. The proof has three parts:
+
+- all storage controllers have a driver, and none reports a hidden NVMe disk;
+- FOS reads the partition table of every connected disk. Only an empty card
+  reader and the boot and RPMB areas of an eMMC do not count;
+- two scans, before and after the decision, give the same result.
+
+Without this proof the entry stays, and the reason names the disk or the
+controller that blocks.
+
 **The snapshot comes before the first write.** `beSnapshot` runs directly after
 `verifySelectedDisk`. That is before an NVMe reformat, before each tool that
 writes the table, and before a multicast deploy joins its session. The cleanup
@@ -99,7 +112,7 @@ variables that are safe to remove (`variable_validate[]`, `fs/efivarfs/vars.c`).
 - **An entry with a device path that FOS does not check**, such as one with two
   disk nodes or a node after the file.
 - **An entry of an older deploy.** Its ID was not on the disk before this
-  deploy.
+  deploy. The exception is `cleanorphanedbootentries=1`, with the proof above.
 
 Optional data does not protect an entry. Windows writes it on each Windows Boot
 Manager entry.

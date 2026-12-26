@@ -398,34 +398,76 @@ beReadOtherDisks() {
         fi
     done <<< "$out"
 }
-# A current disk scan can prove absence only if all the detected disks can
+# Can Linux see every disk behind the storage controllers? Returns 1 and sets
+# beOrphanReason when a disk can be hidden. A board with no PCI bus passes.
+# SYSFS_ROOT is for tests, as in mdMembers().
+beCheckControllers() {
+    local pci="${SYSFS_ROOT:-/sys}/bus/pci" dev="" file="" value=""
+    # An Intel controller in RAID mode can hide NVMe disks. ahci counts them.
+    for file in "$pci"/drivers/ahci/*/remapped_nvme; do
+        [[ -e $file ]] || continue
+        value=$(cat "$file" 2>/dev/null)
+        [[ $value != 0 ]] || continue
+        dev="${file%/*}"
+        beOrphanReason="the storage controller ${dev##*/} can hide an NVMe disk from FOS"
+        return 1
+    done
+    for dev in "$pci"/devices/*; do
+        [[ -e $dev ]] || continue
+        value=$(cat "$dev/class" 2>/dev/null)
+        beOrphanReason="FOS cannot read the type of the PCI device ${dev##*/}"
+        [[ $value == 0x* ]] || return 1
+        # Mass storage and Fibre Channel
+        [[ $value == 0x01* || $value == 0x0c04* ]] || continue
+        beOrphanReason="FOS has no driver for the storage controller ${dev##*/}"
+        [[ -L $dev/driver ]] || return 1
+    done
+    return 0
+}
+# A current disk scan can prove absence only if all the connected disks can
 # be read. Use both the kernel's partition IDs and the on-disk tables: either
 # one showing a partition is enough to keep the corresponding entry.
+#
+# Returns 1 and sets beOrphanReason when the scan proves nothing.
 beReadOrphanDisks() {
-    local json="" rows="" disk="" id="" entry="" kind=""
+    local json="" rows="" disk="" id="" entry="" kind="" size="" removable=""
     beOrphanDisks=""
     beOrphanIds=()
-    json=$(lsblk -Jlpo KNAME,TYPE,PKNAME,PARTUUID 2>/dev/null) || return 1
+    beCheckControllers || return 1
+    beOrphanReason="FOS cannot list the connected disks"
+    json=$(lsblk -Jblpo KNAME,TYPE,PKNAME,PARTUUID,SIZE,RM 2>/dev/null) || return 1
     rows=$(jq -er '
         .blockdevices | arrays |
         if any(.[]; .type == "disk")
-           and all(.[]; .type as $t | ["disk","part","rom","loop"] | index($t) != null)
-        then .[] | [.type, .kname, (.partuuid // "-")] | join(" ")
-        else error("incomplete disk inventory") end
-    ' <<< "$json") || return 1
+        then .[] | [.type, .kname, (.size | tostring), (.rm | tostring), (.partuuid // "-")] | join(" ")
+        else error("no disk") end
+    ' <<< "$json" 2>/dev/null) || return 1
     rows=$(LC_ALL=C sort -u <<< "$rows")
-    while read -r kind disk id; do
+    while read -r kind disk size removable id; do
         [[ $disk == /dev/* ]] || return 1
-        if [[ $kind == part ]] && beIsId "$id"; then
-            beOrphanIds[$beId]=1
-        elif [[ $kind == disk ]]; then
-            beReadTable "$disk" strict
-            [[ $beTableState == read ]] || return 1
-            for entry in "${beTableIds[@]}"; do
-                beOrphanIds[${entry%% *}]=1
-            done
-            rows+=$'\n'"$disk: ${beTableIds[*]}"
-        fi
+        case $kind in
+            part) beIsId "$id" && beOrphanIds[$beId]=1 ;;
+            disk)
+                # The boot and RPMB areas of an eMMC hold no partitions.
+                [[ $disk =~ ^/dev/mmcblk[0-9]+(boot[0-9]+|rpmb)$ ]] && continue
+                # An empty card reader
+                [[ $size == 0 && $removable == true ]] && continue
+                beReadTable "$disk" strict
+                if [[ $beTableState != read ]]; then
+                    beOrphanReason="FOS cannot read the partition table of $disk"
+                    return 1
+                fi
+                for entry in "${beTableIds[@]}"; do
+                    beOrphanIds[${entry%% *}]=1
+                done
+                rows+=$'\n'"$disk: ${beTableIds[*]}"
+                ;;
+            rom|loop) ;;
+            *)
+                beOrphanReason="FOS does not check the disk $disk of type $kind"
+                return 1
+                ;;
+        esac
     done <<< "$rows"
     beOrphanDisks="$rows"
 }
@@ -511,8 +553,10 @@ beJudge() {
             beReason="it has a protected boot label"
             return 1 ;;
     esac
-    beReason="FOS cannot account for all connected disks"
-    [[ -n $beOrphanDisks ]] && beIsId "$beEntryId" || return 1
+    beReason="$beOrphanReason"
+    [[ -n $beOrphanDisks ]] || return 1
+    beReason="its partition ID is not valid"
+    beIsId "$beEntryId" || return 1
     beReason="its partition is on a connected disk"
     [[ -z ${beOrphanIds[$beId]} ]] || return 1
     beOrphans[$1]=1
@@ -539,7 +583,7 @@ beCheckAndReport() {
     local -A beNewIds=() beOtherIds=() beHexOf=() beLabels=() beBootable=()
     local -A beKept=() beGone=() beLeft=() beMountFailed=() beFullRead=() beStale=()
     local -A beOrphanIds=() beOrphans=()
-    local beOrphanDisks=""
+    local beOrphanDisks="" beOrphanReason=""
     local beMounted="" beNext="" beCurrent="" beOthersKnown=0
     sbEnsureEfiVars
     efiVars=$?
