@@ -1949,9 +1949,11 @@ contentIsStream() {
 # the values are set but not usable (fail closed: only four empty values mean
 # NFS).
 contentRefetch() {
+    local firmwareContent=""
+    [[ $fwContentAdmission == 1 ]] && firmwareContent="&firmwarecontent=1$(reportTokenField)"
     rm -f /tmp/fogcontent.vars /tmp/fogcontent.hdr
     clearContentVars
-    if ! fetchHostInfo strict "&taskinfo=1&content=1"; then
+    if ! fetchHostInfo strict "&taskinfo=1&content=1$firmwareContent"; then
         rm -f /tmp/hinfo.txt
         return 1
     fi
@@ -3738,6 +3740,7 @@ firmwareSend() {
 # finished any firmware update or reboot. The caller still needs admission.
 firmwareVerificationPost() {
     local fw
+    serverStatus=000
     firmwareScan || return 1
     fw=$(printf '%s' "$fwScan" | jq -ce 'del(.Devices[].Releases) | select(.Devices | length > 0)') || return 1
     _firmwarePost "$fw" final
@@ -4922,7 +4925,12 @@ fetchHostInfo() {
     fi
     (
         umask 077
-        fog.curl -Ls -o /tmp/hinfo.txt --data "sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1" "${web}service/hostinfo.php" -A ''
+        local post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
+        if [[ $2 == *'&firmwarecontent=1'* ]]; then
+            printf '%s' "$post" | fog.curl -fLs -o /tmp/hinfo.txt --data-binary @- "${web}service/hostinfo.php" -A ''
+        else
+            fog.curl -Ls -o /tmp/hinfo.txt --data "$post" "${web}service/hostinfo.php" -A ''
+        fi
         rc=$?
         moveReportToken $up
         exit $rc
