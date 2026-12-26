@@ -87,8 +87,8 @@ expect_vars testdisk 7.2 testdisk-7.2.tar.bz2 \
 expect_vars partimage 0.6.9 partimage-0.6.9.tar.bz2 \
     https://downloads.sourceforge.net/project/partimage/stable/0.6.9/partimage-0.6.9.tar.bz2
 # The github macro, and `:=` vs `=` assignment, are both exercised above.
-expect_vars partclone 0.3.47 partclone-0.3.47.tar.gz \
-    https://github.com/Thomas-Tsai/partclone/archive/0.3.47/partclone-0.3.47.tar.gz
+expect_vars partclone 0.3.56 partclone-0.3.56.tar.gz \
+    https://github.com/Thomas-Tsai/partclone/archive/0.3.56/partclone-0.3.56.tar.gz
 
 # ============================================================================
 echo "== seedPackage() behavior =="
