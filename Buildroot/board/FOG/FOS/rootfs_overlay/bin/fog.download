@@ -18,8 +18,10 @@ fi
 # A raw image has no partitions to choose from, and restorePartition() skips it.
 # Here, because the firmware step below can write the ESP. The quoted words are
 # those of the image page.
-if [[ $imgType == dd && $imgPartitionType =~ ^[0-9]+$ ]]; then
-    handleError "A Raw Image can only be deployed as a whole, and Image Partition is \"Partition $imgPartitionType only\". Set Image Partition to \"Everything\" on the image. This deploy wrote nothing to the disk ($0)\n   Args Passed: $*"
+if [[ $imgType == dd && $imgPartitionType =~ ^([0-9]+|mbr)$ ]]; then
+    rawChoice="Partition $imgPartitionType only"
+    [[ $imgPartitionType == mbr ]] && rawChoice="Partition Table and MBR only"
+    handleError "A Raw Image can only be deployed as a whole, and Image Partition is \"$rawChoice\". Set Image Partition to \"Everything\" on the image. This deploy wrote nothing to the disk ($0)\n   Args Passed: $*"
 fi
 # A deploy with fwfirst=1 runs the approved firmware updates first, on this
 # check-in (fogproject#2457 phase 4). It returns with the ESP unmounted, before

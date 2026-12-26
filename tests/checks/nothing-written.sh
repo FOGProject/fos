@@ -87,6 +87,8 @@ for first in 0 1 mc; do
 done
 whole 1 dd 10
 check "raw image, partition 10 chosen: stops" "$(calls . | grep -c 'Partition 10 only')" 1
+whole 1 dd mbr
+check "raw image, MBR only: stops" "$(calls . | grep -c 'Partition Table and MBR only')$(calls 'FIRMWARE\|^WRITE\|^TABLE\|^COMPLETE')" 1
 whole 1 dd all
 check "raw image, everything: finishes" "$(calls 'CHECKIN\|FIRMWARE\|^WRITE\|^HANDLE\|^COMPLETE')" \
     "CHECKIN|FIRMWARE|WRITE /dev/sda|COMPLETE"
@@ -152,7 +154,7 @@ check "everything, two partitions have no file (swap)" "$(result)" "WRITE /dev/s
 fresh one
 deploy imgPartitionType=2 nombr=1
 check "one partition with a file" "$(result)" "WRITE /dev/sda2|COMPLETE|END"
-for type in n mps mpa dd; do
+for type in n mps mpa; do
     fresh one
     rm "$S/image/"*
     deploy imgType=$type imgPartitionType=mbr

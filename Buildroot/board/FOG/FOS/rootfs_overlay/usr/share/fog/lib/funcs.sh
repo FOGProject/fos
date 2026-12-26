@@ -2479,12 +2479,10 @@ writeImage()  {
             #[[ ! $? -eq 0 ]] && cat </tmp/pigz1 | partclone.restore -O ${target} --ignore_crc -N -f 1 || true
             ;;
         *)
-            # No reader opened the FIFO, so the HTTPS writer is blocked on its
-            # open and a wait would hang the task forever. End it and fail.
-            if [[ -n $ctWriter ]]; then
-                kill "$ctWriter" 2>/dev/null
-                handleError "Unknown image format $format (${FUNCNAME[0]})\n   Args Passed: $*"
-            fi
+            # No reader opened the FIFO, so nothing was written, and the HTTPS
+            # writer is blocked on its open: a wait would hang the task forever.
+            [[ -n $ctWriter ]] && kill "$ctWriter" 2>/dev/null
+            handleError "Unknown image format $format (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
     esac
     exitcode=$?
