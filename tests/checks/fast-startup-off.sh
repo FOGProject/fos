@@ -150,12 +150,12 @@ deploy imgType=dd 'disks=/dev/sda /dev/sdb'
 check "a raw image: only the disk that it was written to" \
     "$(mounts)|$(hive sda2)|$(hive sdb1)" "/dev/sda2 /dev/sda3|one done|one"
 
-# restorePartition() writes nothing in these two.
+# restorePartition() writes nothing in these two, and the deploy stops:
+# tests/checks/nothing-written.sh.
 fresh one
 deploy imgType=dd imgPartitionType=1 nombr=1
 check "a raw image with one partition chosen: nothing is written or mounted" \
     "$(calls ^WRITE)|$(mounts)|$(hive sda2)" "||one"
-warned "a raw image with one partition chosen" "$NOWIN"
 fresh one
 rm "$S/image/"*
 touch "$S/image/sys.img.000"

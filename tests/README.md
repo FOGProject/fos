@@ -934,6 +934,15 @@ tests/checks/hostname.sh      # the host name that a deploy writes into Windows:
                               # clearMountedDevices(). Same sandbox
                               # (tests/lib/deploy-end.sh) and the same kind of
                               # reged double as fast-startup-off.sh
+tests/checks/nothing-written.sh
+                              # a deploy that writes nothing ends in an error,
+                              # not in the completion post: a raw image with one
+                              # partition chosen (before the firmware step and
+                              # every write), a chosen partition without a file,
+                              # and a restore that wrote nothing. MBR only, LVM,
+                              # multicast and "everything" with some files
+                              # missing still finish. Same sandbox
+                              # (tests/lib/deploy-end.sh)
 tests/checks/os-class.sh
                               # osClass (ADR-0022): a truth table of the osid
                               # lists each site had before the change, run

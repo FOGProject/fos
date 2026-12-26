@@ -6666,19 +6666,22 @@ restorePartition() {
     [[ -d $imagePath ]] && lvmFileName "$imagePath" "$disk_number" "$part_number"
     if [[ -n $lvmfilename && -r $lvmfilename ]]; then
         restoreLVMPartition "$part" "$disk_number" "$imagePath" "$mc"
+        restoredParts="$restoredParts $part"
         runPartprobe "$disk"
         return
     fi
     ls $imgpart >/dev/null 2>&1
     if [[ ! $? -eq 0 ]]; then
+        # With one partition chosen, there is nothing else to restore.
+        [[ $imgPartitionType =~ ^[0-9]+$ ]] && handleError "The image has no file for the chosen partition $part_number ($part): $imgpart (${FUNCNAME[0]})\n   Args Passed: $*"
         EBRFileName "$imagePath" "$disk_number" "$part_number"
         [[ -e $ebrfilename ]] && echo " * Not deploying content of extended partition" || echo " * Partition File Missing: $imgpart"
         runPartprobe "$disk"
         return
     fi
     writeImage "$imgpart" "$part" "$mc"
-    # What this deploy wrote, for deployedPartitions(). Only here: each return
-    # above wrote no NTFS partition. fog.download empties the list first.
+    # What this deploy wrote, for deployedPartitions() and for the check in
+    # fog.download that something was written. fog.download empties it first.
     restoredParts="$restoredParts $part"
     runPartprobe "$disk"
     resetFlag "$part"
