@@ -980,7 +980,9 @@ shrinkPartition() {
             local ntfsstatus=1
             local grown_from=0
             while true; do
-                yes | ntfsresize -fns ${sizentfsresize}k ${part} >/tmp/tmpoutput.txt 2>&1
+                # "ki" is 1024 bytes, "k" is 1000. The partition is cut at
+                # 1024 too, so the filesystem fills it.
+                yes | ntfsresize -fns ${sizentfsresize}ki ${part} >/tmp/tmpoutput.txt 2>&1
                 ntfsstatus="$?"
                 tmpoutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
                 test_string=$(cat /tmp/tmpoutput.txt | egrep -io "(ended successfully|bigger than the device size|volume size is already OK)" | tr -d '[[:space:]]' | tr -d \\0)
@@ -1050,7 +1052,7 @@ shrinkPartition() {
             if [[ $do_resizefs -eq 1 ]]; then
                 debugPause
                 dots "Resizing filesystem"
-                yes | ntfsresize -fs ${sizentfsresize}k ${part} >/tmp/output.txt 2>&1
+                yes | ntfsresize -fs ${sizentfsresize}ki ${part} >/tmp/output.txt 2>&1
                 checkStatus $? "done" "Could not resize disk (${FUNCNAME[0]})\n   Info: $(cat /tmp/output.txt)\n   Args Passed: $*"
             fi
             if [[ $do_resizepart -eq 1 ]]; then
