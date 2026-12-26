@@ -2479,12 +2479,10 @@ writeImage()  {
             #[[ ! $? -eq 0 ]] && cat </tmp/pigz1 | partclone.restore -O ${target} --ignore_crc -N -f 1 || true
             ;;
         *)
-            # No reader opened the FIFO, so the HTTPS writer is blocked on its
-            # open and a wait would hang the task forever. End it and fail.
-            if [[ -n $ctWriter ]]; then
-                kill "$ctWriter" 2>/dev/null
-                handleError "Unknown image format $format (${FUNCNAME[0]})\n   Args Passed: $*"
-            fi
+            # No reader opened the FIFO, so nothing was written, and the HTTPS
+            # writer is blocked on its open: a wait would hang the task forever.
+            [[ -n $ctWriter ]] && kill "$ctWriter" 2>/dev/null
+            handleError "Unknown image format $format (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
     esac
     exitcode=$?
@@ -2615,84 +2613,283 @@ makeAllSwapSystems() {
 }
 # Changes the hostname on windows systems
 #
+# The image is on the disk already. So a failure here is a line on the console
+# and in the task log, and the deploy goes on.
+#
 # $1 = Partition
 changeHostname() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $hostname || $hostearly -eq 0 ]] && return
-    local reg_hostname_keys=(
-        "\ControlSet001\Services\Tcpip\Parameters\NV Hostname"
-        "\ControlSet001\Services\Tcpip\Parameters\Hostname"
-        "\ControlSet001\Services\Tcpip\Parameters\NV HostName"
-        "\ControlSet001\Services\Tcpip\Parameters\HostName"
-        "\ControlSet001\Control\ComputerName\ActiveComputerName\ComputerName"
-        "\ControlSet001\Control\ComputerName\ComputerName\ComputerName"
-        "\ControlSet001\services\Tcpip\Parameters\NV Hostname"
-        "\ControlSet001\services\Tcpip\Parameters\Hostname"
-        "\ControlSet001\services\Tcpip\Parameters\NV HostName"
-        "\ControlSet001\services\Tcpip\Parameters\HostName"
-        "\CurrentControlSet\Services\Tcpip\Parameters\NV Hostname"
-        "\CurrentControlSet\Services\Tcpip\Parameters\Hostname"
-        "\CurrentControlSet\Services\Tcpip\Parameters\NV HostName"
-        "\CurrentControlSet\Services\Tcpip\Parameters\HostName"
-        "\CurrentControlSet\Control\ComputerName\ActiveComputerName\ComputerName"
-        "\CurrentControlSet\Control\ComputerName\ComputerName\ComputerName"
-        "\CurrentControlSet\services\Tcpip\Parameters\NV Hostname"
-        "\CurrentControlSet\services\Tcpip\Parameters\Hostname"
-        "\CurrentControlSet\services\Tcpip\Parameters\NV HostName"
-        "\CurrentControlSet\services\Tcpip\Parameters\HostName"
-    )
+    local regfile="" failed=""
     dots "Mounting directory"
-    if [[ ! -d /ntfs ]]; then
-        mkdir -p /ntfs >/dev/null 2>&1
-        if [[ ! $? -eq 0 ]]; then
-            echo "Failed"
-            debugPause
-            handleError " * Could not create mount location (${FUNCNAME[0]})\n    Args Passed: $*"
-        fi
-    fi
+    mkdir -p /ntfs >/dev/null 2>&1
     umount /ntfs >/dev/null 2>&1
-    ntfs-3g -o remove_hiberfile,rw $part /ntfs >/tmp/ntfs-mount-output 2>&1
-    checkStatus $? "done-pause" " * Could not mount $part (${FUNCNAME[0]})\n    Args Passed: $*\n    Reason: $(cat /tmp/ntfs-mount-output | tr -d \\0)"
-    if [[ ! -f /usr/share/fog/lib/EOFREG ]]; then
-        case $osClass in
-            xp)
-                regfile="$REG_LOCAL_MACHINE_XP"
-                ;;
-            vista|winother|win7|winmodern)
-                regfile="$REG_LOCAL_MACHINE_7"
-                ;;
-        esac
-        local regkey
-        {
-            for regkey in "${reg_hostname_keys[@]}"; do
-                echo "ed $regkey"
-                echo "$hostname"
-            done
-            echo "q"
-            echo "y"
-            echo
-        } >/usr/share/fog/lib/EOFREG
+    if ! ntfs-3g -o remove_hiberfile,rw "$part" /ntfs >/tmp/ntfs-mount-output 2>&1; then
+        echo "Failed"
+        debugPause
+        failed="Could not mount $part: $(tr -d '\0' < /tmp/ntfs-mount-output)"
+        echo " * Failed to change hostname. $failed"
+        reportToServer warning "Failed to change hostname. ${failed//\\/\\\\}"
+        return 0
     fi
+    echo "Done"
+    debugPause
+    case $osClass in
+        xp)
+            regfile="$REG_LOCAL_MACHINE_XP"
+            ;;
+        vista|winother|win7|winmodern)
+            regfile="$REG_LOCAL_MACHINE_7"
+            ;;
+    esac
     if [[ -e $regfile ]]; then
         dots "Changing hostname"
-        reged -e $regfile < /usr/share/fog/lib/EOFREG >/dev/null 2>&1
-        case $? in
-            [0-2])
-                echo "Done"
-                debugPause
-                ;;
-            *)
-                echo "Failed"
-                debugPause
-                umount /ntfs >/dev/null 2>&1
-                echo " * Failed to change hostname"
-                return
-                ;;
-        esac
+        if setHostnameInHive "$regfile" "$hostname"; then
+            echo "Done"
+        else
+            echo "Failed"
+            failed=1
+        fi
+        debugPause
     fi
-    rm -rf /usr/share/fog/lib/EOFREG
     umount /ntfs >/dev/null 2>&1
+    if [[ -n $failed ]]; then
+        echo " * Failed to change hostname"
+        reportToServer warning "Failed to change hostname on $part"
+    fi
+    return 0
+}
+# Runs reged commands on a registry hive.
+#
+# Sets regOut to the text that reged printed. Returns the exit status of reged:
+# 2 when it wrote the hive, 0 when it wrote nothing, 1 when it could not open
+# the hive. Another status is a run that did not end by itself.
+#
+# The commands must hold a q. At the end of its input reged runs the last
+# command again, without end. The limits on the time and on the output are for
+# a hive that makes it loop all the same.
+#
+# $1 is the hive, the rest are the commands
+regedRun() {
+    local hive="$1"
+    shift
+    regOut=$(
+        printf '%s\n' "$@" 2>/dev/null | timeout -k 2 30 reged -e "$hive" 2>/dev/null | head -c 65536
+        exit "${PIPESTATUS[1]}"
+    )
+}
+# Reads a DWORD from regOut, where the reged command "hex <name>" printed it.
+# Not "cat <name>": it prints only the low 16 bits.
+#
+# Sets regValue to the number, or to nothing when there is no such DWORD.
+#
+# $1 is the name of the value
+regedDword() {
+    local re="Value <$1> of type REG_DWORD \(4\), data length 4 \[0x4\]"$'\n'":00000  ([0-9A-F]{2}) ([0-9A-F]{2}) ([0-9A-F]{2}) ([0-9A-F]{2}) "
+    regValue=""
+    [[ $regOut =~ $re ]] && regValue=$((16#${BASH_REMATCH[4]}${BASH_REMATCH[3]}${BASH_REMATCH[2]}${BASH_REMATCH[1]}))
+    return 0
+}
+# Reads a string value from regOut, where the reged command "hex <name>" printed
+# it.
+#
+# Sets regValue to its bytes as hex, with no blanks, and returns 0. An empty
+# value has no bytes. Returns 1 when there is no such value, and 2 when it is
+# not a string.
+#
+# $1 is the name of the value
+regedString() {
+    local line="" on=0
+    regValue=""
+    [[ $regOut == *"No such value <$1>"* ]] && return 1
+    [[ $regOut == *"Value <$1> has zero length"* ]] && return 0
+    [[ $regOut == *"Value <$1> of type REG_SZ (1),"* || $regOut == *"Value <$1> of type REG_EXPAND_SZ (2),"* ]] || return 2
+    while IFS= read -r line; do
+        if [[ $line == *"Value <$1> of type"* ]]; then
+            on=1
+        elif [[ $on -eq 1 && $line == :* ]]; then
+            # ":00000  " and 16 bytes of 3 characters, then the same as text
+            line="${line:8:48}"
+            regValue+="${line// /}"
+        else
+            on=0
+        fi
+    done <<< "$regOut"
+}
+# Returns 0 when "cd <key>" from the root key reached that key.
+#
+# Test it before a write. After a cd that fails, reged stays in the key where it
+# was, and a write goes there. The prompt names the current key. cd also takes
+# the start of a name, so the whole name counts. In a long path the prompt shows
+# "(...)" for the first name.
+#
+# $1 is the key, from the root
+regedAt() {
+    [[ $regOut == *$'\n'"$1> "* || $regOut == *$'\n'"(...)\\${1#\\*\\}> "* ]]
+}
+# Sets controlSet to the control set that this Windows starts with, such as
+# ControlSet001. It is 001 when the hive does not say. Returns 1 when reged
+# cannot read the hive.
+#
+# $1 is the hive
+regedControlSet() {
+    regedRun "$1" 'cd \Select' 'hex Current' q || return 1
+    regedDword Current
+    printf -v controlSet 'ControlSet%03d' "${regValue:-1}"
+}
+# Sets the host name in a SYSTEM hive, in the control set that this Windows
+# starts with and in ControlSet001.
+#
+# It changes only a value that is there. Returns 0 only when each of them reads
+# back as the new name, and the first of the two sets has at least one. Names that
+# are right already need no write.
+#
+# $1 is the hive, $2 the host name
+setHostnameInHive() {
+    local hive="$1" name="$2"
+    local regOut="" regValue="" controlSet="" want=""
+    local hostnameEdits=() hostnameFound=0
+    # A string in a hive is UTF-16 with a zero at the end.
+    want=$(printf '%s\0' "$name" | od -An -v -tx1 | tr -d ' \n' | sed 's/../&00/g')
+    regedControlSet "$hive" || return 1
+    hostnameReadHive "$hive" "$name" "${want^^}" || return 1
+    if [[ ${#hostnameEdits[@]} -gt 0 ]]; then
+        regedRun "$hive" "${hostnameEdits[@]}" q y
+        [[ $? -eq 2 ]] || return 1
+        hostnameReadHive "$hive" "$name" "${want^^}" || return 1
+    fi
+    [[ $hostnameFound -gt 0 && ${#hostnameEdits[@]} -eq 0 ]]
+}
+# Compares the host name values of a SYSTEM hive with the new name.
+#
+# Sets hostnameFound to the number of values in the control set that this Windows
+# starts with, and hostnameEdits to the reged commands for the values that
+# differ, in both sets. Returns 1 when it cannot tell.
+#
+# $1 is the hive, $2 the host name, $3 the bytes of its value as hex
+hostnameReadHive() {
+    local hive="$1" name="$2" want="$3"
+    local set="" key="" value="" keyEdits=() values=()
+    hostnameEdits=()
+    hostnameFound=0
+    for set in $(printf '%s\n' "$controlSet" ControlSet001 | uniq); do
+        # Key names in reged are case sensitive, and Windows has used both.
+        for key in 'Services\Tcpip\Parameters' 'services\Tcpip\Parameters' \
+            'Control\ComputerName\ActiveComputerName' 'Control\ComputerName\ComputerName'; do
+            key="\\$set\\$key"
+            values=(ComputerName)
+            [[ $key == *Parameters ]] && values=('NV Hostname' Hostname 'NV HostName' HostName)
+            regedRun "$hive" "cd $key" "${values[@]/#/hex }" q || return 1
+            regedAt "$key" || continue
+            keyEdits=()
+            for value in "${values[@]}"; do
+                regedString "$value"
+                case $? in
+                    1)
+                        continue
+                        ;;
+                    2)
+                        # ed asks other questions for another type.
+                        return 1
+                        ;;
+                esac
+                [[ $set == "$controlSet" ]] && hostnameFound=$((hostnameFound + 1))
+                [[ $regValue == "$want" ]] || keyEdits+=("ed $value" "$name")
+            done
+            # ed takes the next line as the new string only when the value is
+            # there. Without the value, the host name is the next command.
+            [[ ${#keyEdits[@]} -gt 0 ]] && hostnameEdits+=("cd $key" "${keyEdits[@]}")
+        done
+    done
+    return 0
+}
+# Sets HiberbootEnabled to 0 in a SYSTEM hive.
+#
+# Returns 0 only when the value reads back as 0. A value that is 0 already
+# needs no write.
+#
+# $1 is the hive
+setHiberbootOff() {
+    local hive="$1"
+    local key="" regOut="" regValue="" controlSet=""
+    regedControlSet "$hive" || return 1
+    key="\\$controlSet\\Control\\Session Manager\\Power"
+    regedRun "$hive" "cd $key" 'hex HiberbootEnabled' q || return 1
+    regedAt "$key" || return 1
+    regedDword HiberbootEnabled
+    [[ $regValue == 0 ]] && return 0
+    # A value of another type: ed asks other questions for it.
+    [[ -z $regValue && $regOut != *"No such value <HiberbootEnabled>"* ]] && return 1
+    # nv makes the value. When it is there, nv only says so.
+    regedRun "$hive" "cd $key" 'nv 4 HiberbootEnabled' 'ed HiberbootEnabled' 0 q y
+    [[ $? -eq 2 ]] || return 1
+    regedRun "$hive" "cd $key" 'hex HiberbootEnabled' q || return 1
+    regedDword HiberbootEnabled
+    [[ $regValue == 0 ]]
+}
+# Sets parts to the partitions that this deploy wrote. After an MBR only deploy
+# there are none.
+#
+# A step after the restore mounts only these. The mount removes a hibernation
+# file, and another partition can hold a Windows that this deploy did not write.
+# A raw image is the whole of $hd, so restoredParts names the disk. $disks can
+# name more disks than that.
+deployedPartitions() {
+    parts=""
+    if [[ $imgType != dd ]]; then
+        parts="$restoredParts"
+    elif [[ -n $hd && " $restoredParts " == *" $hd "* ]]; then
+        getPartitions "$hd"
+    fi
+    return 0
+}
+# Turns off Fast Startup in the Windows that this deploy wrote, so that its
+# shutdown is a full shutdown. Only with faststartupoff=1. The WinPE script does
+# the same for a WIM image (fogproject#3790).
+#
+# Nothing here calls checkStatus, handleError or handleWarning: a failure is a
+# line on the console and in the task log, never a failed or a held deploy.
+turnOffFastStartup() {
+    [[ $faststartupoff == 1 ]] || return 0
+    [[ $osClass == @(vista|winother|win7|winmodern) ]] || return 0
+    [[ $imgPartitionType == mbr ]] && return 0
+    local parts="" part="" fstype=""
+    local found=0 failed="" unmounted=""
+    deployedPartitions
+    mkdir -p /ntfs >/dev/null 2>&1
+    for part in $parts; do
+        fsTypeSetting "$part"
+        [[ $fstype == ntfs ]] || continue
+        umount /ntfs >/dev/null 2>&1
+        if ! ntfs-3g -o remove_hiberfile,rw "$part" /ntfs >/dev/null 2>&1; then
+            unmounted="$unmounted $part"
+            continue
+        fi
+        if [[ -f $REG_LOCAL_MACHINE_7 ]]; then
+            found=1
+            dots "Turning off Fast Startup ($part)"
+            if setHiberbootOff "$REG_LOCAL_MACHINE_7"; then
+                echo "Done"
+            else
+                echo "Failed"
+                failed="$failed $part"
+            fi
+            debugPause
+        fi
+        umount /ntfs >/dev/null 2>&1
+    done
+    [[ -n $failed ]] && fastStartupWarn "The registry could not be changed:$failed"
+    [[ $found -eq 0 ]] && fastStartupWarn "No Windows found on the deployed partitions${unmounted:+. Could not mount:$unmounted}"
+    return 0
+}
+# Says that Fast Startup was not turned off, on the console and in the task log.
+#
+# $1 is the reason
+fastStartupWarn() {
+    local str="Fast Startup was not turned off. $1"
+    echo " * $str"
+    reportToServer warning "$str"
 }
 # Fixes windows 7/8 boot, though may need
 #    to be updated to only impact windows 7
@@ -2787,9 +2984,19 @@ clearMountedDevices() {
                         umount /ntfs >/dev/null 2>&1
                         return
                     fi
+                    # reged exits 2 when it wrote the hive, 0 when it wrote nothing,
+                    # and 1 when it could not open the hive. Today it always
+                    # writes nothing: its command is delallv, not dellallv. This
+                    # is the source computer, so the right name would delete its
+                    # drive letters. That needs a decision, not a typo fix.
                     reged -e $REG_LOCAL_MACHINE_7 </usr/share/fog/lib/EOFMOUNT >/dev/null 2>&1
                     case $? in
-                        [0-2])
+                        0)
+                            echo "Nothing changed"
+                            debugPause
+                            umount /ntfs >/dev/null 2>&1
+                            ;;
+                        2)
                             echo "Done"
                             debugPause
                             umount /ntfs >/dev/null 2>&1
@@ -4159,6 +4366,9 @@ completeTasking() {
             # it still has to complete there. Without a token there is nothing
             # to complete against.
             if [[ $hostless -eq 1 ]]; then
+                # After the post-download scripts, and before the completion
+                # post: the server drops a report with no active task.
+                turnOffFastStartup || :
                 # Dead UEFI boot entries (fogproject#3567). fog.download loads
                 # the function only with cleanbootentries=1. It comes before the
                 # completion post: the server drops a report with no active task.
@@ -4172,15 +4382,14 @@ completeTasking() {
             # remove_hiberfile (it removes hiberfil.sys). Osid 51 shares the
             # linux class with 50 and loses that mount. See ADR-0022.
             if [[ $osClass == @(xp|vista|winother|win7|winmodern|other) ]]; then
-                for disk in $disks; do
-                    getPartitions "$disk"
-                    for part in $parts; do
-                        fsTypeSetting "$part"
-                        [[ $fstype == ntfs ]] && changeHostname "$part"
-                    done
+                deployedPartitions
+                for part in $parts; do
+                    fsTypeSetting "$part"
+                    [[ $fstype == ntfs ]] && changeHostname "$part"
                 done
             fi
             # As in the hostless arm above.
+            turnOffFastStartup || :
             declare -F beCleanBootEntries >/dev/null && { beCleanBootEntries || :; }
             . /bin/fog.imgcomplete
             ;;
@@ -6457,17 +6666,23 @@ restorePartition() {
     [[ -d $imagePath ]] && lvmFileName "$imagePath" "$disk_number" "$part_number"
     if [[ -n $lvmfilename && -r $lvmfilename ]]; then
         restoreLVMPartition "$part" "$disk_number" "$imagePath" "$mc"
+        restoredParts="$restoredParts $part"
         runPartprobe "$disk"
         return
     fi
     ls $imgpart >/dev/null 2>&1
     if [[ ! $? -eq 0 ]]; then
+        # With one partition chosen, there is nothing else to restore.
+        [[ $imgPartitionType =~ ^[0-9]+$ ]] && handleError "The image has no file for the chosen partition $part_number ($part): $imgpart (${FUNCNAME[0]})\n   Args Passed: $*"
         EBRFileName "$imagePath" "$disk_number" "$part_number"
         [[ -e $ebrfilename ]] && echo " * Not deploying content of extended partition" || echo " * Partition File Missing: $imgpart"
         runPartprobe "$disk"
         return
     fi
     writeImage "$imgpart" "$part" "$mc"
+    # What this deploy wrote, for deployedPartitions() and for the check in
+    # fog.download that something was written. fog.download empties it first.
+    restoredParts="$restoredParts $part"
     runPartprobe "$disk"
     resetFlag "$part"
 }

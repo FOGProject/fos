@@ -229,7 +229,7 @@ diskHealthCheck() { :; }
 verifySelectedDisk() { say VERIFY; }
 mcConnectFirst() { say MCJOIN; }
 preparePartitions() { say PREPARE; [[ $imgType == dd ]] || echo after > "$S/phase"; [[ -z $DEPLOY_FAILS ]] || handleError "no table"; }
-putDataBack() { say RESTORE; echo after > "$S/phase"; }
+putDataBack() { say RESTORE; echo after > "$S/phase"; restoredParts=/dev/sda9; }
 restoreHybridMBROnly() { :; }
 contentCleanup() { :; }
 killStatusReporter() { :; }

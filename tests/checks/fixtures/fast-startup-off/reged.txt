@@ -1,0 +1,400 @@
+### one select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+
+### one read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### one write 2
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> add_value: value HiberbootEnabled already exists
+
+\ControlSet001\Control\Session Manager\Power> EDIT: <HiberbootEnabled> of type REG_DWORD (4) with length 4 [0x4]
+DWORD: Old value 1 [0x1], enter new value (prepend 0x if hex, empty to keep old value)
+-> DWORD: New value 0 [0x0], 
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+ 0  <one>
+Commit changes to registry? (y/n) [n] :  0  <one> - OK 
+### one after 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  00 00 00 00                                     ....
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### missing select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+
+### missing read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> cat_vk: No such value <HiberbootEnabled>
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### missing write 2
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> 
+\ControlSet001\Control\Session Manager\Power> EDIT: <HiberbootEnabled> of type REG_DWORD (4) with length 4 [0x4]
+DWORD: Old value 0 [0x0], enter new value (prepend 0x if hex, empty to keep old value)
+-> DWORD: New value 0 [0x0], 
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+ 0  <missing>
+Commit changes to registry? (y/n) [n] :  0  <missing> - OK 
+### missing after 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  00 00 00 00                                     ....
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### zero select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+
+### zero read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  00 00 00 00                                     ....
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### nokey select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+
+### nokey read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\Session Manager\Power not found!
+
+> cat_vk: No such value <HiberbootEnabled>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+
+### set2 select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  02 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+
+### set2 read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet002\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\ControlSet002\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### set2 write 2
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet002\Control\Session Manager\Power> add_value: value HiberbootEnabled already exists
+
+\ControlSet002\Control\Session Manager\Power> EDIT: <HiberbootEnabled> of type REG_DWORD (4) with length 4 [0x4]
+DWORD: Old value 1 [0x1], enter new value (prepend 0x if hex, empty to keep old value)
+-> DWORD: New value 0 [0x0], 
+\ControlSet002\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+ 0  <set2>
+Commit changes to registry? (y/n) [n] :  0  <set2> - OK 
+### set2 after 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet002\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  00 00 00 00                                     ....
+
+
+\ControlSet002\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### noselect select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \Select not found!
+
+> cat_vk: No such value <Current>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+
+### noselect read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### noselect write 2
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> add_value: value HiberbootEnabled already exists
+
+\ControlSet001\Control\Session Manager\Power> EDIT: <HiberbootEnabled> of type REG_DWORD (4) with length 4 [0x4]
+DWORD: Old value 1 [0x1], enter new value (prepend 0x if hex, empty to keep old value)
+-> DWORD: New value 0 [0x0], 
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+ 0  <noselect>
+Commit changes to registry? (y/n) [n] :  0  <noselect> - OK 
+### noselect after 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  00 00 00 00                                     ....
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### text select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+
+### text read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_SZ (1), data length 4 [0x4]
+:00000  31 00 00 00                                     1...
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### high select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+
+### high read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  00 00 01 00                                     ....
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### high write 2
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> add_value: value HiberbootEnabled already exists
+
+\ControlSet001\Control\Session Manager\Power> EDIT: <HiberbootEnabled> of type REG_DWORD (4) with length 4 [0x4]
+DWORD: Old value 65536 [0x10000], enter new value (prepend 0x if hex, empty to keep old value)
+-> DWORD: New value 0 [0x0], 
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+ 0  <high>
+Commit changes to registry? (y/n) [n] :  0  <high> - OK 
+### high after 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Control\Session Manager\Power> Value <HiberbootEnabled> of type REG_DWORD (4), data length 4 [0x4]
+:00000  00 00 00 00                                     ....
+
+
+\ControlSet001\Control\Session Manager\Power> 
+Hives that have changed:
+ #  Name
+None!
+
+### nohive select 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+get_abs_path: Not a 'nk' node!
+
+> trav_path: Error: Not a 'nk' node!
+Key \Select not found!
+get_abs_path: Not a 'nk' node!
+
+> trav_path: Error: Not a 'nk' node!
+cat_vk: No such value <Current>
+get_abs_path: Not a 'nk' node!
+
+> 
+Hives that have changed:
+ #  Name
+None!
+
+### nohive read 0
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+get_abs_path: Not a 'nk' node!
+
+> trav_path: Error: Not a 'nk' node!
+Key \ControlSet001\Control\Session Manager\Power not found!
+get_abs_path: Not a 'nk' node!
+
+> trav_path: Error: Not a 'nk' node!
+cat_vk: No such value <HiberbootEnabled>
+get_abs_path: Not a 'nk' node!
+
+> 
+Hives that have changed:
+ #  Name
+None!
+

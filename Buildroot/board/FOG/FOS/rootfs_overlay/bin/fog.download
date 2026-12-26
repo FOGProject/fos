@@ -15,6 +15,14 @@ else
     # fog.checkin sets fwfirst=0 when the server took the step away.
     [[ $fwfirst == 1 ]] && fwStep=1
 fi
+# A raw image has no partitions to choose from, and restorePartition() skips it.
+# Here, because the firmware step below can write the ESP. The quoted words are
+# those of the image page.
+if [[ $imgType == dd && $imgPartitionType =~ ^([0-9]+|mbr)$ ]]; then
+    rawChoice="Partition $imgPartitionType only"
+    [[ $imgPartitionType == mbr ]] && rawChoice="Partition Table and MBR only"
+    handleError "A Raw Image can only be deployed as a whole, and Image Partition is \"$rawChoice\". Set Image Partition to \"Everything\" on the image. This deploy wrote nothing to the disk ($0)\n   Args Passed: $*"
+fi
 # A deploy with fwfirst=1 runs the approved firmware updates first, on this
 # check-in (fogproject#2457 phase 4). It returns with the ESP unmounted, before
 # any disk is written, and whatever the per-device results are the deploy goes
@@ -383,11 +391,18 @@ if [[ $mc == yes && $imgPartitionType != mbr && $isdebug != @([Yy][Ee][Ss]|[Yy])
     mcConnectFirst "$imagePath"
 fi
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
+# restorePartition() adds each partition it wrote. Set here, so a kernel argument
+# of that name does not count.
+restoredParts=""
 if [[ $imgPartitionType != mbr ]]; then
     putDataBack
 else
     echo " * Skipping partition restore (MBR Only)"
     restoreHybridMBROnly
+fi
+# Without this, a deploy that restored nothing finishes as a success.
+if [[ $imgPartitionType != mbr && -z $restoredParts ]]; then
+    handleError "This deploy restored no partition. The image $img has no data for the partitions that it had to restore ($0)\n   Args Passed: $*"
 fi
 # completeTasking sources the post-download scripts in this shell. They must not
 # see the token, the ct* variables or the mirror, and they read imagePath.
