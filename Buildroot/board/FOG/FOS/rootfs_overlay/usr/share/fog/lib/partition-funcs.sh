@@ -728,6 +728,38 @@ restoreHybridSourceOnError() {
     return 0
 }
 #
+# True when the table on the disk has the partitions of the file. sfdisk exits 0
+# when it gets an empty or a cut file, and can exit 1 after a write that worked,
+# so only this read tells. It skips the names: sfdisk drops one that is not
+# valid UTF-16, and a name does not place any data.
+#
+# $1 : disk
+# $2 : file from sfdisk -d
+sameSfdiskPartitions() {
+    local disk="$1"
+    local file="$2"
+    local table=""
+    table=$(flock $disk sfdisk -d $disk 2>/dev/null) || return 1
+    [[ $table == *start=* ]] || return 1
+    [[ $(sed 's/, name="[^"]*"//' <<< "$table") == "$(sed 's/, name="[^"]*"//' $file 2>/dev/null)" ]]
+}
+#
+# Saves the table of the source before a capture moves its partitions, and sets
+# movedTableDisk, so that handleError puts it back. Stops when the copy is not
+# complete. Nothing has moved at that point.
+#
+# $1 : disk
+saveTableBeforeMove() {
+    local disk="$1"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local table=""
+    movedTableFile="/tmp/before-move.partitions"
+    saveSfdiskPartitions "$disk" "$movedTableFile"
+    table=$(flock $disk sfdisk -d $disk 2>/dev/null)
+    [[ $? -eq 0 && $table == *start=* && $table == "$(cat $movedTableFile 2>/dev/null)" ]] || handleError "Could not save the partition table of $disk to $movedTableFile. No partition was moved. (${FUNCNAME[0]})\n   Args Passed: $*"
+    movedTableDisk="$disk"
+}
+#
 # Runs from handleError. A resizable capture moves the partitions of the source
 # in the table for a moment, and sets movedTableDisk for that time. An error in
 # it must not leave the moved table on the disk. The table comes from the local
@@ -738,15 +770,19 @@ restoreMovedTableOnError() {
     local disk="$movedTableDisk"
     # Clear it first: handleError can run again from expandPartition.
     movedTableDisk=""
-    [[ -s $movedTableFile && $(flock $disk sfdisk -d $disk 2>/dev/null) == "$(cat $movedTableFile)" ]] && return 0
-    # --no-reread: a disk that is still busy must get its table back too
-    if grep -q 'start=' $movedTableFile 2>/dev/null && flock $disk sfdisk --no-reread $disk < $movedTableFile >/tmp/sfdisk-restore.txt 2>&1; then
+    sameSfdiskPartitions "$disk" "$movedTableFile" && return 0
+    if grep -q 'start=' $movedTableFile 2>/dev/null; then
+        # --no-reread: a disk that is still busy must get its table back too
+        flock $disk sfdisk --no-reread $disk < $movedTableFile >/tmp/sfdisk-restore.txt 2>&1
         udevadm settle
-        echo " * Put the partition table of $disk back as it was before the move"
-        return 0
+        if sameSfdiskPartitions "$disk" "$movedTableFile"; then
+            echo " * Put the partition table of $disk back as it was before the move"
+            return 0
+        fi
     fi
-    # /tmp is RAM and FOS reboots after an error, so name the copy on the share too
-    echo "The partition table of $disk could not be put back. It is saved in $movedTableFile (lost at the reboot) and in $imagePath/d1.shrunken.partitions. Write it back with sfdisk before you start this computer."
+    # /tmp is RAM and FOS reboots after an error, so print the table
+    echo "The partition table of $disk could not be put back. Write these lines to $disk with sfdisk before you start this computer:"
+    cat $movedTableFile 2>/dev/null
     return 0
 }
 #

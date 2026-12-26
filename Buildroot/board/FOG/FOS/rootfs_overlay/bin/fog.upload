@@ -173,9 +173,7 @@ beginUpload() {
                 debugPause
                 saveSfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
                 # Until the table is back, handleError puts this copy back
-                movedTableFile="/tmp/before-move.partitions"
-                saveSfdiskPartitions "$hd" "$movedTableFile"
-                movedTableDisk="$hd"
+                saveTableBeforeMove "$hd"
                 prevPart=""
                 for part in $parts; do
                     movePartition "$part" "$prevPart"
@@ -190,7 +188,9 @@ beginUpload() {
             if [[ $hasgpt -eq 1 ]]; then
                 echo " * Moving Partitions back on disk $hd"
                 debugPause
-                applySfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
+                # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut
+                applySfdiskPartitions "$hd" "$movedTableFile"
+                sameSfdiskPartitions "$hd" "$movedTableFile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
                 movedTableDisk=""
             fi
             applyLVMMinimumSizes "$hd" 1 "$imagePath"

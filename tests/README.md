@@ -115,7 +115,9 @@ tests/checks/restore-moved-table.sh
                               # partitions moved in the table: handleError()
                               # puts the table back once, from a local copy,
                               # before it expands a partition. A restore that
-                              # fails prints one line with the saved file
+                              # fails prints the table. A read of the disk
+                              # decides if a write worked, and an empty or cut
+                              # copy on the share does no harm
 tests/checks/overlap-and-tiny-partitions.sh
                               # two-way overlap test in procsfdisk.awk
                               # check_overlap, 1-sector partitions kept by
