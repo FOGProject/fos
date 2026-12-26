@@ -403,7 +403,18 @@ beReadOtherDisks() {
 # SYSFS_ROOT is for tests, as in mdMembers().
 beCheckControllers() {
     local pci="${SYSFS_ROOT:-/sys}/bus/pci" dev="" file="" value=""
-    # An Intel controller in RAID mode can hide NVMe disks. ahci counts them.
+    # FOS allows no Thunderbolt device, so a disk in one never shows up. The
+    # controller of the computer itself has the value 1.
+    for file in "${SYSFS_ROOT:-/sys}"/bus/thunderbolt/devices/*/authorized; do
+        [[ -e $file ]] || continue
+        value=$(cat "$file" 2>/dev/null)
+        [[ $value == [1-9]* ]] && continue
+        dev="${file%/*}"
+        beOrphanReason="FOS cannot see behind the Thunderbolt device ${dev##*/}"
+        return 1
+    done
+    # An Intel controller in RAID mode can hide NVMe disks. Plain ahci counts
+    # them. The x64 kernel of FOS shows them as own PCI devices instead.
     for file in "$pci"/drivers/ahci/*/remapped_nvme; do
         [[ -e $file ]] || continue
         value=$(cat "$file" 2>/dev/null)
@@ -421,6 +432,13 @@ beCheckControllers() {
         [[ $value == 0x01* || $value == 0x0805* || $value == 0x0c04* ]] || continue
         beOrphanReason="FOS has no driver for the storage controller ${dev##*/}"
         [[ -L $dev/driver ]] || return 1
+        [[ $value == 0x0108* ]] || continue
+        # The nvme driver stays on a controller whose disk it cannot use.
+        beOrphanReason="FOS sees no disk on the NVMe controller ${dev##*/}"
+        for file in "$dev"/nvme/nvme*/nvme*n*; do
+            [[ -e $file ]] && continue 2
+        done
+        return 1
     done
     return 0
 }

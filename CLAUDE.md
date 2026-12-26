@@ -627,9 +627,9 @@ and add a new ADR for any similarly hard-to-reverse decision:
   and is on no disk now, or the partition is there and the boot file is not.
   Everything else stays, with a reason. One opt-in exception
   (`cleanorphanedbootentries=1`, fogproject#3989): a known system loader whose
-  partition is on no connected disk goes too. Its proof: all storage controllers
-  have a driver and hide no NVMe disk, all disks were read, and two scans are
-  equal. `beSnapshot` must stay before the first
+  partition is on no connected disk goes too. Its proof: all PCI storage
+  controllers have a driver and hide no disk, no Thunderbolt device waits for
+  approval, all disks were read, and two scans are equal. `beSnapshot` must stay before the first
   write, right after `verifySelectedDisk`. `beCleanBootEntries` must stay before
   the completion post, because the server drops a report with no active task. A
   listing without the file is not proof: the kernel skips a FAT block that it

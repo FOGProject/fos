@@ -39,7 +39,11 @@ can be from a deploy before the last one.
 whose partition is on no connected disk. This includes a system on a disk that
 is unplugged during the deploy. The proof has three parts:
 
-- all storage controllers have a driver, and none reports a hidden NVMe disk;
+- all PCI storage controllers have a driver, none reports a hidden NVMe disk,
+  each NVMe controller shows a disk, and no Thunderbolt device waits for
+  approval. Not covered: a controller that is not on the PCI bus, a PCIe card
+  reader of another class, and a SATA disk that the kernel cannot identify. It
+  looks like an empty port;
 - FOS reads the partition table of every connected disk. Only an empty card
   reader and the boot and RPMB areas of an eMMC do not count;
 - two scans, before and after the decision, give the same result.

@@ -1126,6 +1126,9 @@ t_noproof() {
     pci 0000:00:17.0 0x010601 ahci
     echo 0 > "$S/sys/bus/pci/devices/0000:00:17.0/remapped_nvme"
     pci 0000:01:00.0 0x010802 nvme
+    mkdir -p "$S/sys/bus/pci/devices/0000:01:00.0/nvme/nvme0/nvme0n1"
+    mkdir -p "$S/sys/bus/thunderbolt/devices/0-0"
+    echo 1 > "$S/sys/bus/thunderbolt/devices/0-0/authorized"
     pci 0000:02:00.0 0x0c0400 lpfc
     pci 0000:03:00.0 0x0c0330
     orphancase "each storage controller has a driver" goes
@@ -1143,6 +1146,14 @@ t_noproof() {
         pci 0000:00:0e.0 $label
         orphancase "a PCI device of class $label with no driver" "FOS has no driver for the storage controller 0000:00:0e.0"
     done
+    orphan
+    pci 0000:01:00.0 0x010802 nvme
+    mkdir -p "$S/sys/bus/pci/devices/0000:01:00.0/nvme/nvme0"
+    orphancase "an NVMe controller with a driver and no disk" "FOS sees no disk on the NVMe controller 0000:01:00.0"
+    orphan
+    mkdir -p "$S/sys/bus/thunderbolt/devices/0-1"
+    echo 0 > "$S/sys/bus/thunderbolt/devices/0-1/authorized"
+    orphancase "a Thunderbolt device that is not allowed" "FOS cannot see behind the Thunderbolt device 0-1"
     orphan
     mkdir -p "$S/sys/bus/pci/devices/0000:00:0e.0/class"
     orphancase "a PCI class that cannot be read" "FOS cannot read the type of the PCI device 0000:00:0e.0"
