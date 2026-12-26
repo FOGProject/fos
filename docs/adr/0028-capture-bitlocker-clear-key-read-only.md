@@ -6,6 +6,10 @@ Implemented in `checkCaptureBitlocker()` and `savePartition()` in `funcs.sh`,
 and in `bin/fog.upload` (fogproject#3764). Tested off target only. A capture and
 a deploy of a real Windows disk are not checked yet.
 
+Changed by ADR-0029: a resizable capture shrinks the partition on a layer in
+memory, so its image fits a smaller disk. The source is still only read. What
+this ADR says about the full size and the gap holds when there is no layer.
+
 ## Context
 
 Windows 11 prepares a disk for BitLocker during setup. Until a recovery key is

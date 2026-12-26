@@ -172,6 +172,17 @@ tests/checks/bitlocker-clear-key.sh
                               # mapping before each table change and after an
                               # error; every other BitLocker partition and a
                               # hibernated Windows stop first (fogproject#3764)
+tests/checks/capture-layer.sh
+                              # a resizable capture shrinks such a partition on
+                              # a layer in memory (ADR-0029): partclone reads a
+                              # device of the new size, d1.minimum.partitions
+                              # and d1.mbr have it too, each reason to keep the
+                              # full size has its text, an error or a leftover
+                              # layer is closed, and the disk is the same before
+                              # and after. The table tools are the real ones on
+                              # an image file; the NTFS tools and partclone too
+                              # where the host has them. dmsetup, losetup and
+                              # mount are doubles
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
