@@ -167,7 +167,14 @@ case $1 in
 esac
 exit 0
 STUB
-for t in ntfs-3g ntfsfix reged; do
+cat > "$STUBBIN/ntfs-3g" <<'STUB'
+#!/bin/bash
+log-call "ntfs-3g $*"
+[[ -z $FAKE_MOUNT_ERROR ]] && exit 0
+printf '%b\n' "$FAKE_MOUNT_ERROR" >&2
+exit 14
+STUB
+for t in ntfsfix reged; do
     printf '#!/bin/bash\nlog-call "%s $*"\nexit 0\n' "$t" > "$STUBBIN/$t"
 done
 for t in ntfs imager fat; do
@@ -307,9 +314,9 @@ parts_with() {
         echo "/dev/${d}5 ntfs NTFS"
     done > "$SANDBOX/parts"
 }
-export FAKE_BITLK FAKE_HIBER FAKE_INNER_FS FAKE_PARTCLONE_FAIL FAKE_CLOSE_FAIL FAKE_SGDISK_V FAKE_HIDDEN FAKE_BITLK_SDB FAKE_GETSZ FAKE_DD_FAIL
+export FAKE_MOUNT_ERROR FAKE_BITLK FAKE_HIBER FAKE_INNER_FS FAKE_PARTCLONE_FAIL FAKE_CLOSE_FAIL FAKE_SGDISK_V FAKE_HIDDEN FAKE_BITLK_SDB FAKE_GETSZ FAKE_DD_FAIL
 defaults() {
-    FAKE_BITLK_SDB="" FAKE_GETSZ="" FAKE_DD_FAIL=""
+    FAKE_BITLK_SDB="" FAKE_GETSZ="" FAKE_DD_FAIL="" FAKE_MOUNT_ERROR=""
     IMGTYPE=n DISKS="" STALE=""
     FAKE_BITLK=clear FAKE_HIBER=none FAKE_INNER_FS=ntfs
     FAKE_PARTCLONE_FAIL="" FAKE_CLOSE_FAIL="" FAKE_SGDISK_V=0 FAKE_HIDDEN=""
@@ -388,6 +395,23 @@ for t in n mps mpa; do
     fi
     note "$t, no BitLocker: unchanged" "$why"
 done
+
+# 3b. Fast Startup without BitLocker: the resizable capture stops at the first
+# mount, before it changes a table, and says what to do. The first text is from a
+# real disk.
+defaults; parts_with ntfs NTFS
+FAKE_MOUNT_ERROR='The disk contains an unclean file system (0, 0).\nMetadata kept in Windows cache, refused to mount.'
+run_lib beginUpload
+why=""
+[[ $RC -eq 1 ]] || add "exit $RC"
+[[ $OUT == *"refused to mount."*"shut down with Fast Startup"*'or run "shutdown /s /t 0", and capture again.'* ]] || add "message: $(tail -12 <<< "$OUT")"
+grep -E '^(ntfsresize|TABLE)' <<< "$CALLS" | grep -v rereadpt >/dev/null && add "went on: $CALLS"
+note "n, Fast Startup: says what to do in Windows" "$why"
+FAKE_MOUNT_ERROR='Failed to read $MFT: Input/output error'
+run_lib beginUpload
+why=""
+[[ $RC -eq 1 && $OUT == *"Input/output error"* && $OUT != *"Fast Startup"* ]] || add "exit $RC: $(tail -8 <<< "$OUT")"
+note "n, another mount error: no Fast Startup text" "$why"
 
 # 4. Refusals.
 refuse() {

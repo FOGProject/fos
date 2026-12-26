@@ -133,7 +133,7 @@ beginUpload() {
                                 *)
                                     echo "Failed"
                                     debugPause
-                                    handleError " * Could not mount $part ($0->${FUNCNAME[0]})\n    Args Passed: $*\n    Reason: $(cat /tmp/ntfs-mount-output | tr -d \\0)"
+                                    handleError " * Could not mount $part ($0->${FUNCNAME[0]})\n    Args Passed: $*\n    Reason: $(cat /tmp/ntfs-mount-output | tr -d \\0)$(windowsCacheHelp /tmp/ntfs-mount-output)"
                                     ;;
                             esac
                             umount /bcdstore >/dev/null 2>&1
