@@ -1510,8 +1510,10 @@ readContentValues() {
     local reUrl='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/([A-Za-z0-9._~-]+/)*service/content\.php$'
     local rePin='^[A-Za-z0-9+/]{43}=$'
     local reHex='^[0-9a-f]{64}$'
-    local line="" name="" val="" n="" q="'"
-    local url="" pin="" token="" digest=""
+    local name="" n="" q="'"
+    # +x: see contentRefetch().
+    local +x line="" val="" token=""
+    local url="" pin="" digest=""
     local nurl=0 npin=0 ntoken=0 ndigest=0 nempty=0 bad=0 present=0
     local expectedDigest=$(($# - 3))
     local shellError="The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
@@ -3974,7 +3976,9 @@ diskSelfTest() {
 # (passed, hot, failing, unknown), $4 the self-test result, when there is one
 reportDiskHealth() {
     local disk="$1" source="$2" verdict="$3" selftest="${4-}"
-    local have_detail="" body="" tries=0 maxtries=3 maxtime=10 raw="" status="" reply="" why=""
+    # +x: see contentRefetch().
+    local +x body=""
+    local have_detail="" tries=0 maxtries=3 maxtime=10 raw="" status="" reply="" why=""
     [[ -z $web ]] && return 0
     [[ $source == deploy || $source == capture ]] && { maxtries=1; maxtime=5; }
     [[ ${dh_disk-} == "$disk" ]] && have_detail=1
@@ -4278,6 +4282,7 @@ reportToServer() {
 #   serverBody    the response body, empty if there was none
 #   serverStatus  the HTTP status, 000 when curl never connected
 #   serverReason  a human-readable description, empty only on return 0
+#   serverCurlRc  the exit code of curl
 #   serverShutdown  0 or 1 from the X-FOG-Shutdown response header, "" when the
 #                   header is absent or not 0/1 (fogproject#2286)
 #   serverNext    "firmware" from the X-FOG-Next response header, "" when the
@@ -4296,12 +4301,15 @@ reportToServer() {
 # $4 "stdin" keeps sensitive POST data out of curl argv
 callServer() {
     local url="$1"
-    local data="${2-}"
+    # +x and export -n: see contentRefetch(). The data and the reply can hold a
+    # token or a password.
+    local +x data="${2-}"
     local -a limits=()
     [[ -z ${3-} ]] || limits=(--max-time "$3")
-    local raw=""
+    local +x raw=""
     local rc=0
     [[ -z $url ]] && handleError "No url passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    export -n serverBody
     serverBody=""
     serverStatus="000"
     serverReason=""
@@ -4322,6 +4330,7 @@ callServer() {
         raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
+    serverCurlRc=$rc
     if [[ $rc -eq 90 ]]; then
         # fog.curl's pinned mode: the server answered with a different key.
         serverReason="the TLS key of $url does not match fogpin= on the kernel command line (curl exit 90)"
@@ -4686,7 +4695,8 @@ reportTokenField() {
     local LC_ALL=C
     local file="/tmp/fogreport.vars"
     local re="^export fogreporttoken='[0-9a-f]{64}'\$"
-    local line="" val="" n=0
+    local +x line="" val=""
+    local n=0
     [[ -f $file && ! -L $file ]] || return 0
     while IFS= read -r line || [[ -n $line ]]; do
         n=$((n + 1))
@@ -4901,18 +4911,20 @@ installDebugSshKeys() {
 #
 # With "&firmwarecontent=1" in $2 (a deploy whose firmware the server has just
 # verified) the post carries the report token of this boot, and only a reply
-# replaces it. So /tmp/fogreport.vars stays until one arrives, and a request
-# that got none is made again, four times in all. Every reply is final, also an
-# HTTP error: 409 is the server's refusal. That body goes in on stdin, so the
-# token is in no argument list.
+# replaces it. So /tmp/fogreport.vars stays until a complete one arrives, and a
+# request with no complete reply is made again, four times in all: a reply that
+# was cut off counts as none. Every complete reply is final, also an HTTP error:
+# 409 is the server's refusal. That body goes in on stdin, so the token is in no
+# argument list.
 #
 # $1 is "strict" or empty
 # $2 is extra post data for hostinfo.php, starting with "&" (optional)
 fetchHostInfo() {
-    local key=""
+    # +x: see contentRefetch(). The key is the host's token.
+    local +x key="" lastkey=""
     local keyrc=0
-    local lastkey="" up="" tries=1 try=0 rc=0
-    [[ $2 == *'&firmwarecontent=1'* ]] && tries=4
+    local up="" tries=1 try=0 rc=0 admission=0
+    [[ $2 == *'&firmwarecontent=1'* ]] && admission=1 tries=4
     hostInfoMac=$(getMACAddresses)
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
@@ -4922,8 +4934,8 @@ fetchHostInfo() {
         callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)"
         keyrc=$?
         key="$serverBody"
-        if [[ $tries -gt 1 ]]; then
-            [[ $serverReason == "could not reach "* ]] && continue
+        if [[ $admission -eq 1 ]]; then
+            hostInfoReplied "$serverCurlRc" || continue
             # A key that reached no hostinfo.php is still locked, and the server
             # gives no second one. So the key of the failed try is still good.
             if [[ $key =~ ^[0-9a-f]{128}$ ]]; then
@@ -4940,7 +4952,7 @@ fetchHostInfo() {
         [[ -z $key && $1 != strict ]] && echo " * Could not get this host's key: ${serverReason:-the server returned no key}"
         [[ $1 == strict && ( $keyrc -ne 0 || ! $key =~ ^[0-9a-f]{128}$ ) ]] && return 1
         rm -f /tmp/hinfo.txt
-        [[ $tries -gt 1 ]] || rm -f /tmp/fogreport.vars
+        [[ $admission -eq 1 ]] || rm -f /tmp/fogreport.vars
         # Left as a raw curl deliberately: -o writes a file rather than returning a
         # body, which is not what callServer is for.
         # report=1 asks for the report token (fogproject#2549). Every call sends
@@ -4963,13 +4975,13 @@ fetchHostInfo() {
             local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
             local flags=-Ls
             local -a body=(--data "$post")
-            if [[ $tries -gt 1 ]]; then
+            if [[ $admission -eq 1 ]]; then
                 flags=-fLs
                 body=(--data-binary @-)
             fi
             fog.curl "$flags" -o /tmp/hinfo.txt "${body[@]}" "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
             rc=$?
-            if [[ $tries -gt 1 ]]; then
+            if [[ $admission -eq 1 ]]; then
                 hostInfoReplied $rc || exit $rc
                 rm -f /tmp/fogreport.vars
             fi
@@ -4977,7 +4989,7 @@ fetchHostInfo() {
             exit $rc
         )
         rc=$?
-        [[ $tries -gt 1 ]] && ! hostInfoReplied $rc && continue
+        [[ $admission -eq 1 ]] && ! hostInfoReplied $rc && continue
         # With "strict", a transfer that curl reports as failed is a failure even
         # when it left a file: a reply cut off mid-stream can still carry the mac
         # line and end inside a value.
@@ -4988,8 +5000,9 @@ fetchHostInfo() {
     rm -f /tmp/hinfo.txt
     return 1
 }
-# True when curl's exit code $1 means that a server answered: 0, 22 (an HTTP
-# error, with -f) or 90 (fog.curl: not the pinned TLS key).
+# True when curl's exit code $1 means that another try changes nothing: a
+# complete reply (0, or 22 for an HTTP error with -f), or 90 (fog.curl: not the
+# pinned TLS key).
 hostInfoReplied() {
     [[ $1 -eq 0 || $1 -eq 22 || $1 -eq 90 ]]
 }
@@ -5008,7 +5021,9 @@ hostInfoReplied() {
 # check in setFosSecrets().
 fosSecretNameRe='[A-Z][A-Z0-9_]{0,63}'
 fetchFosSecrets() {
-    local body="" tok="" code="" m="${hostInfoMac:-${mac-}}"
+    # +x: see contentRefetch().
+    local +x body="" tok=""
+    local code="" m="${hostInfoMac:-${mac-}}"
     rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
     [[ -n ${web-} && -n $m ]] || return 0
     # HTTPS only: over http:// the token and every secret would cross the
@@ -5048,7 +5063,9 @@ fetchFosSecrets() {
 # sentinel keeps $(...) from stripping them); bash cannot hold a NUL byte, so
 # one is dropped. A value is never printed.
 setFosSecrets() {
-    local line="" name="" val=""
+    # +x: see contentRefetch().
+    local +x line="" val=""
+    local name=""
     fosSecretNames=()
     [[ -f /tmp/fogsecrets.vars && ! -L /tmp/fogsecrets.vars ]] || return 0
     while IFS= read -r line || [[ -n $line ]]; do

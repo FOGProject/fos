@@ -282,6 +282,10 @@ task.
 - `fetchHostInfo()` sends `report=1` on every `hostinfo.php` request.
   `loadTaskInfo()`, `continueIntoTask()`, `contentRefetch()` and the USB path
   all call it. Each call replaces the token on the server.
+- The exception is the re-fetch after a firmware admission (fogproject#3148).
+  `contentRefetch()` sends `firmwarecontent=1` and the current token, which
+  the server keeps. It can post up to four times: a post with no complete reply
+  is made again. A complete reply is final, also an HTTP error.
 - Right after the curl, `moveReportToken()` moves the `fogreporttoken`
   statement. It goes from `/tmp/hinfo.txt` to `/tmp/fogreport.vars` (0600).
   The move uses the statement split of `splitHostInfoReply()`

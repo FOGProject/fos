@@ -75,7 +75,8 @@ fwCheckIn() {
 # a deploy, and the check-in that joins the session follows either way.
 fwStageCheckIn() {
     local count=0
-    local verification=""
+    # +x: see contentRefetch().
+    local +x verification=""
     local transport=""
     [[ $fwVerifyPhase == prepare ]] && verification="&firmware_verification=prepare$(reportTokenField)"
     [[ $verification == *'&fogreporttoken='* ]] && transport=stdin

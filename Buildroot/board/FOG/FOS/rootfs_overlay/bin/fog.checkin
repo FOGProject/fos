@@ -48,7 +48,8 @@ echo "$method"
 blGo=0
 nfsServerName=""
 checkin() {
-    local poststring="$1"
+    # +x: see contentRefetch() in funcs.sh.
+    local +x poststring="$1"
     local php_post="$2"
     dots "Attempting to check in"
     local count=0
@@ -118,6 +119,8 @@ case $mc in
 esac
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
+# A kernel-line poststring= is exported. This one can hold the report token.
+export -n poststring
 poststring="sysuuid=${sysuuid}&mac=$mac&type=$type"
 # The Secure Boot state (fogproject#3176). See sbStateField().
 poststring="${poststring}$(sbStateField)"
