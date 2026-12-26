@@ -14,6 +14,17 @@ PARTCLONE_CONF_OPTS = --enable-static-linking --enable-xfs --enable-btrfs --enab
 PARTCLONE_EXTRA_LIBS = -ldl -latomic
 PARTCLONE_CONF_ENV += LIBS="$(PARTCLONE_EXTRA_LIBS)"
 
+# The image has no use for partclone's docs or tests, and they are not built.
+# This is a hook and not a patch file, so a new version needs no rebase. It
+# fails the build when upstream changes the line, so the change is seen.
+define PARTCLONE_SKIP_DOCS_AND_TESTS
+	grep -qx 'SUBDIRS= po src docs tests' $(@D)/Makefile.am || \
+		{ echo "partclone.mk: the SUBDIRS line of Makefile.am changed" >&2; exit 1; }
+	$(SED) 's/^SUBDIRS= po src docs tests$$/SUBDIRS= po src/' $(@D)/Makefile.am
+endef
+
+PARTCLONE_POST_PATCH_HOOKS += PARTCLONE_SKIP_DOCS_AND_TESTS
+
 define PARTCLONE_PRE_CONFIGURE_AUTOGEN
     cd $(@D)/ && ./autogen
 endef

@@ -583,16 +583,18 @@ tests/checks/register-continue.sh
                               # the kernel arguments in force
 tests/checks/status-reporting.sh
                               # fog.statusreporter: what actually reaches
-                              # service/progress.php while a task images. It
-                              # read partclone's snapshot file as though it
-                              # were a stream -- truncating /tmp/status.fog
-                              # after every read, which posted an EMPTY status
-                              # whenever the read landed between the truncation
-                              # and the next tick, and left nothing for any
-                              # other reader. The check pins that the producer's
-                              # file survives a read, that a partial or short
-                              # line the server would discard is not sent at
-                              # all, that an unchanged value is not re-posted
+                              # the server while a task images. It reads
+                              # partclone's /tmp/partclone.json, and the check
+                              # feeds it documents a real partclone 0.3.56
+                              # wrote. It once treated the producer's snapshot
+                              # file as a stream, emptying it after every read,
+                              # which posted an EMPTY status whenever the read
+                              # landed between that and the next tick. The
+                              # check pins that the producer's file survives a
+                              # read, that a partial, foreign or "bitmap"
+                              # document sends nothing, that a failing jq or
+                              # awk neither ends the loop nor writes on the
+                              # console, that an unchanged value is not re-posted
                               # every three seconds (a host lookup, a task
                               # load, an image load and a save per post, times
                               # every client in a multicast), that it IS
@@ -603,33 +605,27 @@ tests/checks/status-reporting.sh
                               # guard jumped past the sleep and span at 100%
                               # CPU. The spin is measured from /proc, not from
                               # `ps -o time=`: the loop burns its time in the
-                              # `tail` it forks, so ps reports 00:00:00 for a
+                              # processes it forks, so ps reports 00:00:00 for a
                               # process eating a core
 tests/checks/link-speed-reporting.sh
                               # fog.statusreporter appends the NIC link speed
                               # (Mb/s, from the interface whose MAC matches) as
-                              # an 8th field, only to a 7-field partclone line
-                              # and only when the speed is known. -1, 0, empty,
+                              # an 8th field of the 7-field status line, only
+                              # when the speed is known. -1, 0, empty,
                               # unreadable, or no matching interface sends the
                               # line unchanged (fogproject#2391)
-tests/checks/partclone-status-patch.sh
-                              # the producer half of the same path: FOG's
-                              # partclone patch, which adds fogLogStatusFile()
-                              # to progress.c. That function used to call
-                              # exit(0) when it could not open
-                              # /tmp/status.fog, quitting partclone with a
-                              # SUCCESS status mid-restore -- funcs.sh reads
-                              # $exitcode, sees 0, and records a partially
-                              # written partition as a completed deploy. /tmp
-                              # in FOS is a ramdisk, so a full one reaches it.
-                              # The check pins that the function never exits,
-                              # that a failed open returns instead, that no
-                              # sprintf() takes a converted string as its
-                              # FORMAT argument, and that each hunk header's
-                              # counts match the lines under it -- the added
-                              # code is `+` lines in a unified diff, so
-                              # editing it by hand moves counts that nothing
-                              # else recomputes
+tests/checks/partclone-json-progress.sh
+                              # the producer half of the same path: progress
+                              # comes from partclone's own --json-status, not
+                              # from a FOG patch (fos#323). Pins that the
+                              # package carries no patch file, that the
+                              # partclone.mk hook which drops docs and tests
+                              # fails the build when the Makefile.am line
+                              # changes, that every live partclone call writes
+                              # /tmp/partclone.json, that the reporter signals
+                              # and ends nothing, and that its line for older
+                              # servers is byte for byte what the deleted C
+                              # patch wrote (fixtures/partclone-json/)
 tests/checks/wipe.sh          # wipeDisk() issues the right erase primitive per
                               # device class (NVMe/SSD/HDD) and mode
                               # (fast/normal/full), never issues an `nvme format`

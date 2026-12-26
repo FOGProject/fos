@@ -13,21 +13,28 @@
 # and progress.php is what fills the percentage, elapsed/remaining time and
 # bytes-copied columns the task list shows.
 #
-# The producer is partclone, not this script. FOG's own partclone patch
-# (Buildroot/package/partclone/partclone-*.patch) adds fogLogStatusFile(), which
-# rewrites /tmp/status.fog whole -- fopen(..., "w") -- on every UI tick with one
-# line:
+# The producer is partclone, not this script. FOS runs every partclone with
+# --json-status=/tmp/partclone.json, and partclone rewrites that document once a
+# second. There is no FOG patch in partclone for this (fos#323). A server older
+# than POST /fos/v1/task/progress takes one line at service/progress.php, which
+# readStatus() builds from the document:
 #
-#   bpm@elapsed@remaining@copied@total@percent@totalsize
+#   speed@elapsed@remaining@copied@total@percent@totalsize
 #
 # The server needs the first six of those fields; it discards a payload that
 # carries fewer (see the $strArrsSet guard in service/progress.php). When the
 # NIC link speed is known, postStatus() adds it as an optional eighth field.
 #
+# This script only reads. Nothing it does can end or fail an imaging run: it is
+# a background job that no other script waits for or takes a status from.
+#
+# A full /tmp cannot either. partclone turns the JSON off, goes on imaging, and
+# the last document stays.
+#
 # Three things this script used to do that it no longer does, all of them
 # consequences of treating the file as a stream when it is a snapshot:
 #
-#   * It truncated /tmp/status.fog after every read. partclone rewrites the file
+#   * It truncated the file after every read. partclone rewrites the file
 #     itself, so the truncation bought nothing -- and a read landing between the
 #     truncation and the next tick found the file EMPTY, which posted an empty
 #     status the server then discarded. It also meant nothing else could ever
@@ -64,9 +71,8 @@ mac="$1"
 web="$2"
 fogtoken="$3"
 
-statusfile="/tmp/status.fog"
+jsonfile="/tmp/partclone.json"
 reportfile="/tmp/fogreport.vars"
-rawfile="/tmp/status.fog.raw"
 # 1 while the server may have POST /fos/v1/task/progress. A 404 or 405 says
 # it is older than the route, and the rest of the task posts to progress.php.
 useapi=1
@@ -112,24 +118,87 @@ findLinkSpeed() {
 }
 linkmbps=$(findLinkSpeed)
 
-# The current line, or nothing. The file is rewritten whole on every tick, so
-# the last line IS the current state; a read that lands mid-write returns a
-# partial line and is rejected by validStatus below rather than sent.
+# Reads partclone's JSON once and sets, for this tick:
+#
+#   status     the line for progress.php
+#   numbers    the same report as fields of the API body
+#   partbytes  the size of the partition in bytes
+#
+# status stays empty, and nothing is sent, when the file is missing or is not a
+# whole document of schema 1, or a value is not a plain number. It also stays
+# empty in the "bitmap" state: the counters there are not blocks of the
+# partition (Btrfs counts to 10000 with a block size of 1), so they would give a
+# wrong partition size.
+#
+# The line is what FOG's partclone patch wrote, byte for byte, so an older server
+# sees no change. awk does the arithmetic because it rounds as C's printf does:
+# the speed per minute in decimal units, the sizes in binary units with one more
+# decimal for each unit step, and times as HH:MM:SS.
 readStatus() {
-    tail -n 1 "$statusfile" 2>/dev/null | tr -d '\000'
-}
-
-# True when the line carries the six fields the server requires. A shorter one
-# is either a partial write or output from something that is not partclone --
-# partimage writes its own progress here too, in its own format -- and the
-# server discards both. Refusing to send it keeps the difference between "no
-# progress" and "progress the server threw away" out of the access log.
-validStatus() {
-    local line="$1"
-    local fields
-    local IFS='@'
-    read -ra fields <<< "$line"
-    [[ ${#fields[@]} -ge 6 ]]
+    local LC_ALL=C
+    local doc re out block current total pct rate elapsed remaining copied
+    status=""
+    numbers=""
+    partbytes=0
+    [[ -f $jsonfile ]] || return 0
+    doc=$(jq -r 'select(.schema_version == 1) | .partclone
+        | select(.state == "running" or .state == "done")
+        | [.block_size, (.progress | .current_block, .total_block, .data_percent,
+            .rate_bytes_per_sec, .elapsed_sec, .remaining_sec)]
+        | select(all(.[]; type == "number"))
+        | map(tostring) | join(" ")' "$jsonfile" 2>/dev/null) || return 0
+    re='^([0-9]{1,16}) ([0-9]{1,16}) ([0-9]{1,16}) ([0-9]{1,3}(\.[0-9]+)?) ([0-9]{1,16}) ([0-9]{1,16}) ([0-9]{1,16})$'
+    [[ $doc =~ $re ]] || return 0
+    block=$((10#${BASH_REMATCH[1]}))
+    current=$((10#${BASH_REMATCH[2]}))
+    total=$((10#${BASH_REMATCH[3]}))
+    pct=${BASH_REMATCH[4]}
+    rate=$((10#${BASH_REMATCH[6]}))
+    elapsed=$((10#${BASH_REMATCH[7]}))
+    remaining=$((10#${BASH_REMATCH[8]}))
+    copied=$((block * current))
+    total=$((block * total))
+    [[ $copied =~ ^[0-9]{1,16}$ && $total =~ ^[0-9]{1,16}$ ]] || return 0
+    out=$(LC_ALL=C awk -v copied="$copied" -v total="$total" -v pct="$pct" \
+        -v rate="$rate" -v elapsed="$elapsed" -v remaining="$remaining" '
+        function size(v,    i) {
+            i = 0
+            while (v > 1024 && i < 8) { v /= 1024; i++ }
+            return sprintf("%." i "f %s", v, unit[i + 1])
+        }
+        # The patch held the speed in a C float. Round to its 24 bits, or the
+        # second decimal differs now and then.
+        function float(x,    e, m) {
+            if (x <= 0) return x
+            while (x >= 16777216) { x /= 2; e++ }
+            while (x < 8388608) { x *= 2; e-- }
+            m = int(x)
+            if (x - m > 0.5 || (x - m == 0.5 && m % 2)) m++
+            return m * 2 ^ e
+        }
+        function hms(s) {
+            if (s > 86400)
+                return sprintf(" > %3d hrs", int(s / 3600) % 1000)
+            return sprintf("%02d:%02d:%02d", int(s / 3600) % 24, int(s / 60) % 60, s % 60)
+        }
+        BEGIN {
+            split("iB KiB MiB GiB TiB PiB EiB ZiB YiB", unit, " ")
+            pct += 0
+            if (pct > 100) pct = 100
+            speed = rate * 60
+            if (speed >= 1000000000) { speed /= 1000000000; per = "GB" }
+            else if (speed >= 1000000) { speed /= 1000000; per = "MB" }
+            else if (speed >= 1000) { speed /= 1000; per = "KB" }
+            else per = "byte"
+            printf "%.2f\n", pct
+            printf "%6.2f%s@%s@%s@%s@%s@%6.2f@%f\n", float(speed), per, hms(elapsed + 0),
+                hms(remaining + 0), size(copied + 0), size(total + 0), pct, total
+        }' 2>/dev/null) || return 0
+    [[ $out == *$'\n'*@* ]] || return 0
+    status=${out#*$'\n'}
+    numbers="\"bytes_done\":$copied,\"bytes_total\":$total,\"rate_bps\":$rate"
+    numbers+=",\"elapsed_s\":$elapsed,\"remaining_s\":$remaining,\"percent\":${out%%$'\n'*}"
+    partbytes=$total
 }
 
 # The report token of the task (fogproject#2549), or nothing. progress.php
@@ -152,54 +221,24 @@ reportToken() {
     printf '%s' "${val%\'}"
 }
 
-# The partclone patch's number line, /tmp/status.fog.raw, as the JSON body of
-# POST /fos/v1/task/progress, or nothing. The patch writes it next to
-# status.fog on every tick:
-#
-#   bytes_done=N bytes_total=N rate_bps=N elapsed_s=N remaining_s=N percent=N.NN
-#
-# Every value is checked as digits before it goes into the body, and any line
-# that is not exactly that set prints nothing, so a partial write or another
-# producer's file falls back to the status.fog post. No body without the
-# report token: the route needs it, and a hostless task has none.
-rawBody() {
+# The numbers from readStatus() as the JSON body of
+# POST /fos/v1/task/progress, or nothing. No body without the report token: the
+# route needs it, and a hostless task has none.
+apiBody() {
     local LC_ALL=C
-    local IFS=' '
-    local token line pair key val json="" seen=0
+    local token json
     [[ $mac =~ ^[0-9A-Fa-f:|]+$ ]] || return 0
     token=$(reportToken)
-    [[ -n $token ]] || return 0
-    line=$(tail -n 1 "$rawfile" 2>/dev/null | tr -d '\000')
-    [[ -n $line ]] || return 0
-    for pair in $line; do
-        key=${pair%%=*}
-        val=${pair#*=}
-        case $key in
-            bytes_done|bytes_total|rate_bps|elapsed_s|remaining_s)
-                [[ $val =~ ^[0-9]{1,16}$ ]] || return 0
-                json+=",\"$key\":$((10#$val))"
-                seen=$((seen + 1))
-                ;;
-            percent)
-                [[ $val =~ ^[0-9]{1,3}\.[0-9]{2}$ ]] || return 0
-                json+=",\"percent\":$val"
-                ;;
-            *)
-                return 0
-                ;;
-        esac
-    done
-    [[ $seen -eq 5 && $json == *'"percent":'* ]] || return 0
+    [[ -n $token && -n $numbers ]] || return 0
+    json=",$numbers"
     [[ -n $linkmbps ]] && json+=",\"link_mbps\":$linkmbps"
-    # The size of the partition, as status.fog's seventh field carries it.
+    # The size of the partition, as the line's seventh field carries it.
     # The server records it in the image on a capture only.
-    val=${line#*bytes_total=}
-    val=${val%% *}
-    ((10#$val > 0)) && json+=",\"partition_bytes\":$((10#$val))"
+    ((partbytes > 0)) && json+=",\"partition_bytes\":$partbytes"
     printf '{"mac":"%s","fogreporttoken":"%s"%s}' "$mac" "$token" "$json"
 }
 
-# Posts a rawBody() body. True when the server stored it: the request ended on
+# Posts an apiBody() body. True when the server stored it: the request ended on
 # the route, answered 200, and the body says so. -L stays, for a server that
 # sends HTTP to HTTPS. A server older than the route can redirect too: one
 # with the API off sends 308 to its login page, which answers 200. A request
@@ -212,7 +251,6 @@ postApi() {
         --data-binary "$1" \
         "${web}fos/v1/task/progress" 2>/dev/null)
     body=${out%$'\n'*}
-    # postStatus runs this with IFS='@', so the split names its own IFS.
     IFS=' ' read -r code url <<< "${out##*$'\n'}"
     # With no answer curl still writes 000 and the URL asked, so a timeout
     # keeps the route for the next tick. An empty answer is read the same way.
@@ -227,13 +265,11 @@ postStatus() {
     local line="$1"
     local out="$1"
     local tokenArg=()
-    local fields
-    local IFS='@'
     [[ -z $mac || -z $web ]] && return 0
     # The numbers to /fos/v1/task/progress when the server has it, else the
     # status line to progress.php, as every older server takes it.
     local body=""
-    ((useapi)) && body=$(rawBody)
+    ((useapi)) && body=$(apiBody)
     if [[ -n $body ]] && postApi "$body"; then
         lastsent="$line"
         lastpost=$SECONDS
@@ -243,13 +279,11 @@ postStatus() {
     local reporttoken
     reporttoken=$(reportToken)
     [[ -n $reporttoken ]] && tokenArg+=(--data-urlencode "fogreporttoken=$reporttoken")
-    # Append the link speed as an eighth field, but only to a line that has
-    # exactly the seven partclone writes. A line in any other format is sent as
-    # it is. The server reads fields 1-6 and, when present, field 8; an older
-    # server ignores the extra field. lastsent below keeps the unmodified line,
-    # so the change and keepalive checks in the loop are not affected.
-    read -ra fields <<< "$line"
-    [[ -n $linkmbps && ${#fields[@]} -eq 7 ]] && out="$line@$linkmbps"
+    # Append the link speed as an eighth field. The server reads fields 1-6
+    # and, when present, field 8; an older server ignores the extra field.
+    # lastsent below keeps the unmodified line, so the change and keepalive
+    # checks in the loop are not affected.
+    [[ -n $linkmbps ]] && out="$line@$linkmbps"
     fog.curl -Ls --max-time 5 \
         --data-urlencode "sysuuid=$sysuuid" \
         --data-urlencode "mac=$mac" \
@@ -261,8 +295,8 @@ postStatus() {
 }
 
 while :; do
-    status=$(readStatus)
-    if [[ -n $status ]] && validStatus "$status"; then
+    readStatus
+    if [[ -n $status ]]; then
         elapsed=$((SECONDS - lastpost))
         # Changed and the floor has passed, or nothing has changed for long
         # enough that a silent client and a stalled one would look the same in

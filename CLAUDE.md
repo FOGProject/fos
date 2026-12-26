@@ -206,7 +206,7 @@ tests/checks/replace-host.sh        # bin/fog.replacehost (fogproject#3049): pre
 tests/checks/man-reg-login.sh       # fogLogin() in lib/reg-funcs.sh: password sent byte for byte, asked once, three rejections leave no credential
 tests/checks/register-continue.sh   # continueIntoTask: deploy-now after registration without a reboot, and when it must reboot instead; loadTaskInfo: taskinfo=1 reads the task settings from hostinfo.php (ADR-0023); continueIntoFirmware: a Firmware Update task queued behind a deploy runs before the final action (fogproject#3147)
 tests/checks/tls-trust.sh           # fog.curl: fogpin= pinning, CA-bundle verification, warn-once -k fallback (fos#102)
-tests/checks/partclone-status-patch.sh  # FOG's partclone patch: fogLogStatusFile() never ends the restore, and the hunks are countable
+tests/checks/partclone-json-progress.sh  # progress from partclone --json-status: no patch file, the partclone.mk hook fails on a changed Makefile.am, every live call has the option, the reporter ends nothing, its old-server line matches the deleted C patch (fos#323)
 
 tests/checks/secureboot-config.sh   # kernel configs carry the Secure Boot hardening symbols (ADR-0010)
 tests/checks/pcie-aspm-config.sh    # kernel configs can control PCIe ASPM (ADR-0013)
