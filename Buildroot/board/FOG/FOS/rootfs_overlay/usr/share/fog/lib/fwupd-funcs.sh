@@ -76,17 +76,14 @@ fwCheckIn() {
 fwStageCheckIn() {
     local count=0
     local verification=""
+    local transport=""
     [[ $fwVerifyPhase == prepare ]] && verification="&firmware_verification=prepare$(reportTokenField)"
+    [[ $verification == *'&fogreporttoken='* ]] && transport=stdin
     dots "Asking to update firmware first"
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $count -lt 10 ]]; do
-        local post="sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification"
-        if [[ $verification == *'&fogreporttoken='* ]]; then
-            callServer "${web}service/mc_checkin.php" "$post" "" stdin
-        else
-            callServer "${web}service/mc_checkin.php" "$post"
-        fi
+        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification" "" "$transport"
         case $serverBody in
             "##@GO")
                 echo "Done"
