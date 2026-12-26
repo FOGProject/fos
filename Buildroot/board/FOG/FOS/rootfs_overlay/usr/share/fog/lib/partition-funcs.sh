@@ -1157,35 +1157,6 @@ fillDiskWithPartitions() {
     runPartprobe "$disk"
 }
 #
-# Stops a resizable deploy that does not fit, before the old table of the target
-# is erased. It computes the table that fillDiskWithPartitions writes later, and
-# only reads the disk. No table files (a legacy image): nothing to check here.
-#
-# $1 : the disk device (e.g. /dev/sda)
-# $2 : imagePath
-# $3 : disk number (e.g. 1)
-checkFillFits() {
-    local disk="$1"
-    local imagePath="$2"
-    local disk_number="$3"
-    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    local sfdiskminimumpartitionfilename=""
-    local sfdiskoriginalpartitionfilename=""
-    local fixed_size_file=""
-    local fixed=""
-    sfdiskMinimumPartitionFileName "$imagePath" "$disk_number"
-    sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
-    fixedSizePartitionsFileName "$imagePath" "$disk_number"
-    [[ ! -r $sfdiskoriginalpartitionfilename ]] && return 0
-    local filename="$sfdiskminimumpartitionfilename"
-    [[ ! -r $filename ]] && filename="$sfdiskoriginalpartitionfilename"
-    [[ -r $fixed_size_file ]] && fixed=$(cat $fixed_size_file | tr -d \\0)
-    processSfdisk "$filename" filldisk "$disk" "$(blockdev --getsz $disk)" "$fixed" "$sfdiskoriginalpartitionfilename" > /tmp/fill-check.txt && return 0
-    handleError "The image does not fit on $disk. Use a larger disk. (${FUNCNAME[0]})\n   Info: $(grep ERROR /tmp/fill-check.txt)\n   Args Passed: $*"
-}
-#
 # Check if it will be ok to call fillDiskWithPartitions
 #
 # $1 : the disk device (e.g. /dev/sda)

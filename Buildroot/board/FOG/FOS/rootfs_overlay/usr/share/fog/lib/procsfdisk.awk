@@ -470,7 +470,8 @@ function move_partition(partition_names, partitions, args, pName, new_start, new
 # old_sorted_in is locally scoped
 # disk_end is locally scoped
 # old_lastlba is locally scoped
-function fill_disk(partition_names, partitions, args, n, fixed_partitions, original_variable, original_fixed, new_variable, pName, p_type, p_number, p_size, p_minsize, partition_starts, ordered_starts, old_sorted_in, disk_end, old_lastlba) {
+# new_lastlba is locally scoped
+function fill_disk(partition_names, partitions, args, n, fixed_partitions, original_variable, original_fixed, new_variable, pName, p_type, p_number, p_size, p_minsize, partition_starts, ordered_starts, old_sorted_in, disk_end, old_lastlba, new_lastlba) {
     # The "find the next partition" scan below infers a partition's original
     # size from where its neighbor starts, so the partition_names traversals
     # need a defined order -- ascending partition number, the order the dump
@@ -671,11 +672,23 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
     }
     place_partitions(partition_names, partitions, ordered_starts, disk_end);
     # The alignment and the clamp both round down, so a partition can come out
-    # smaller than the file system in it. Only then, compute the table again.
-    if (below_minimum(partition_names, partitions) && !fit_minimums(partition_names, partitions, ordered_starts, disk_end, old_lastlba)) {
-        PROCINFO["sorted_in"] = old_sorted_in;
-        printf("# ERROR: the partitions do not fit on the disk (%d) at their minimum sizes.\n", int(diskSize));
-        return 1;
+    # smaller than the file system in it. Only then, compute the table again. If
+    # that does not fit, keep this table: the minimum can be more than the
+    # partition needs (btrfs), and a deploy makes a swap partition again. A GPT
+    # dump without the lba lines does not say where the backup GPT starts.
+    if (below_minimum(partition_names, partitions) && (label != "gpt" || (firstlba && old_lastlba))) {
+        new_lastlba = lastlba;
+        for (pName in partition_names) {
+            partitions[pName, "new_start"] = partitions[pName, "start"];
+            partitions[pName, "new_size"] = partitions[pName, "size"];
+        }
+        if (!fit_minimums(partition_names, partitions, ordered_starts, disk_end, old_lastlba)) {
+            lastlba = new_lastlba;
+            for (pName in partition_names) {
+                partitions[pName, "start"] = partitions[pName, "new_start"];
+                partitions[pName, "size"] = partitions[pName, "new_size"];
+            }
+        }
     }
     PROCINFO["sorted_in"] = old_sorted_in;
     # Check for any overlaps.
@@ -703,17 +716,27 @@ function below_minimum(partition_names, partitions, pName) {
 #  1. Pack the partitions at the sizes fill_disk() chose. One that is below its
 #     minimum gets the minimum, rounded up. When that is too much for the disk,
 #     take the rest from the partitions with the most room above their minimum,
-#     down to the exact minimum.
+#     down to the exact minimum. On GPT the last resort is the space that
+#     disk_end keeps free in front of the backup GPT when first-lba is large.
 #  2. If that does not fit, use the original table without a change. It always
 #     fits on a disk of the original size, also with no free sector anywhere.
 # Requires partition_names, partitions and ordered_starts, as in fill_disk().
 # disk_end is the exclusive upper bound for the end of a partition.
-# old_lastlba is the last-lba of the original table, 0 for none.
+# old_lastlba is the last-lba of the original table.
 # The rest is locally scoped
-function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old_lastlba, pName, quantum, p_size, p_minsize, excess, room, most, take, reserve) {
+function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old_lastlba, pName, quantum, p_size, p_minsize, excess, room, most, take, backup_start, containers, logicals) {
     quantum = int(SECTOR_SIZE);
+    # The backup GPT is 16 KiB of entries and the header.
+    backup_start = int(diskSize);
+    if (label == "gpt") {
+        backup_start -= int(16384 / int(LOGICAL_SECTOR_SIZE)) + 1;
+    }
     PROCINFO["sorted_in"] = "by_partition_number";
     for (pName in partition_names) {
+        if (label != "gpt") {
+            containers += is_extended(partitions[pName, "type"]);
+            logicals += (int(partitions[pName, "number"]) > 4);
+        }
         p_size = int(partitions[pName, "want"]);
         p_minsize = int(partitions[pName, "minsize"]);
         if (p_size < p_minsize) {
@@ -723,6 +746,10 @@ function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old
             }
         }
         partitions[pName, "size"] = p_size;
+    }
+    # place_partitions() leaves no room for an extended partition that is empty.
+    if (containers && !logicals) {
+        return 0;
     }
     # No clamp here: 2^52 sectors is past the end of any disk.
     excess = place_partitions(partition_names, partitions, ordered_starts, 2 ^ 52) - disk_end;
@@ -749,28 +776,26 @@ function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old
         partitions[most, "size"] -= take;
         excess -= take;
     }
+    if (excess > 0 && excess <= backup_start - disk_end) {
+        disk_end = backup_start;
+        lastlba = backup_start - 1;
+        excess = 0;
+    }
     if (excess <= 0) {
         place_partitions(partition_names, partitions, ordered_starts, disk_end);
         return 1;
     }
-    # The original table. Its last-lba stays when the backup GPT (16 KiB of
-    # entries and the header) fits behind it.
-    disk_end = int(diskSize);
+    # The original table, with its last-lba when the disk is large enough.
     if (label == "gpt") {
-        reserve = int(16384 / int(LOGICAL_SECTOR_SIZE)) + 1;
-        disk_end -= reserve;
-        if (old_lastlba > 0) {
-            if (old_lastlba + 1 > disk_end) {
-                return 0;
-            }
+        lastlba = backup_start - 1;
+        if (old_lastlba < lastlba) {
             lastlba = old_lastlba;
-            disk_end = old_lastlba + 1;
         }
     }
     for (pName in partition_names) {
         partitions[pName, "start"] = partitions[pName, "old_start"];
         partitions[pName, "size"] = partitions[pName, "old_size"];
-        if (partitions[pName, "start"] + partitions[pName, "size"] > disk_end) {
+        if (partitions[pName, "start"] + partitions[pName, "size"] > backup_start) {
             return 0;
         }
     }

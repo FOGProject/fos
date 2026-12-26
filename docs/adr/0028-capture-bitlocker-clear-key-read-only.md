@@ -33,8 +33,10 @@ is put back later, but an error or a power loss before that leaves the entry at
 the wrong start, and Windows cannot find the volume. The gap in front of the
 partition stays in the minimum partition table. A deploy packs the partitions
 again, so the gap changes nothing on a disk of the same size or a larger one. On
-a smaller GPT disk it counts: a deploy first loads `d1.mbr`, which holds the gap,
-and `sgdisk` refuses a disk on which that table does not fit.
+a smaller GPT disk it counts. A deploy erases the old table and then loads
+`d1.mbr`, which holds the gap. `sgdisk` refuses it when the last partition of
+that table does not end before the backup GPT. So a disk can be refused although
+the packed partitions would fit on it.
 
 **The mapping is open only for the check and for the read.** It keeps the disk
 busy, and a partition table change needs a disk that is not busy. `handleError()`
@@ -59,10 +61,13 @@ Read-only, FOS cannot remove `hiberfil.sys`.
 
 ## Consequences
 
-- The target disk must have room for the partition at its original size.
+- The target disk must have room for the partition at its original size. A disk
+  that is too small behaves as for any other image: FOS does not check it first.
+  The partition table step or partclone stops the deploy.
 - The partition keeps its size, so its minimum is often not a multiple of the
-  256 KiB alignment. `fill_disk()` in `procsfdisk.awk` never makes a partition
-  smaller than its minimum, and a disk of the original size always fits.
+  256 KiB alignment. When the disk has room for every minimum, `fill_disk()` in
+  `procsfdisk.awk` makes no partition smaller than its minimum. A disk of the
+  original size always has room.
 - A table that fails `sgdisk -v` stops the capture of such a disk in the image
   types `n`, `mps` and `mpa`. FOS does not run `fixparts` there.
 - A first sector that FOS cannot read stops the capture, because FOS cannot tell

@@ -6284,8 +6284,6 @@ restorePartitionTablesAndBootLoaders() {
         return
     fi
     validateImageSectorSize "$disk" "$disk_number" "$imagePath"
-    # Before anything is erased. The other image types keep their table.
-    [[ $imgType == [Nn] ]] && checkFillFits "$disk" "$imagePath" "$disk_number"
     clearPartitionTables "$disk"
     majorDebugEcho "Partition table should be empty now."
     majorDebugShowCurrentPartitionTable "$disk" "$disk_number"

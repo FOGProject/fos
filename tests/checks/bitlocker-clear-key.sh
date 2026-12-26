@@ -32,8 +32,7 @@
 #   8. The table entry of the partition never moves, and the gap this leaves in
 #      d1.minimum.partitions changes nothing in a deploy (GPT and MBR, the same
 #      size, a larger disk and the smallest that fits). No partition comes out
-#      smaller than its NTFS. A disk that is too small stops a resizable deploy
-#      before the erase. sfdisk accepts the table, when the host has it.
+#      smaller than its NTFS. sfdisk accepts the table, when the host has it.
 #   9. A mapping left by an earlier capture is closed before the first re-read of
 #      a partition table, which fails while the disk is busy.
 #  10. mpa: a refusal on the second disk comes before the first is captured.
@@ -531,15 +530,6 @@ deploy_table() {
     disk=/dev/sda
     processSfdisk "$SANDBOX/$1.$2" filldisk /dev/sda "$FAKE_GETSZ" "$3" "$SANDBOX/orig.$2"
 }
-# The first steps of a deploy, up to the erase
-restore_tables() {
-    type=down
-    cp "$SANDBOX/min.$1" "$SANDBOX/images/d1.minimum.partitions"
-    cp "$SANDBOX/orig.$1" "$SANDBOX/images/d1.partitions"
-    echo "$2" > "$SANDBOX/images/d1.fixed_size_partitions"
-    clearPartitionTables() { echo ERASED; exit 0; }
-    restorePartitionTablesAndBootLoaders /dev/sda 1 "$SANDBOX/images" 9 all
-}
 for label in gpt dos; do
     [[ $label == gpt ]] && { c=4 last=5 before=3 fixed=1:2:5; } || { c=3 last=4 before=2 fixed=1:4; }
     # The minimum table with the gap closed, as a capture without BitLocker has it.
@@ -570,24 +560,6 @@ for label in gpt dos; do
         fi
         note "deploy from the table with the gap: $label, $sectors sectors" "$why"
     done
-    # A disk that is too small: stop before the table on it is erased.
-    for type in n mps; do
-        defaults; FAKE_GETSZ=$((least - 1000)) IMGTYPE=$type
-        run_lib restore_tables "$label" "$fixed"
-        why=""
-        if [[ $type == n ]]; then
-            [[ $RC -eq 1 && $OUT == *"The image does not fit on /dev/sda."* ]] || add "exit $RC, message: $OUT"
-            [[ $OUT == *ERASED* ]] && add "the target was erased first"
-        else
-            [[ $OUT == *ERASED* ]] || add "exit $RC, message: $OUT"
-        fi
-        note "$type deploy to a disk that is too small: $label" "$why"
-    done
-    defaults; FAKE_GETSZ=$((least + 100))
-    run_lib restore_tables "$label" "$fixed"
-    why=""
-    [[ $OUT == *ERASED* ]] || add "exit $RC, message: $OUT"
-    note "n deploy to the smallest disk that fits: goes on: $label" "$why"
 done
 
 # A smaller GPT disk. The deploy loads d1.mbr first, and it holds the gap: sgdisk
