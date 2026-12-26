@@ -1949,7 +1949,9 @@ contentIsStream() {
 # the values are set but not usable (fail closed: only four empty values mean
 # NFS).
 contentRefetch() {
-    local firmwareContent=""
+    # +x: a kernel-line variable of this name is exported, and a local keeps
+    # that. This one holds the token.
+    local +x firmwareContent=""
     [[ $fwContentAdmission == 1 ]] && firmwareContent="&firmwarecontent=1$(reportTokenField)"
     rm -f /tmp/fogcontent.vars /tmp/fogcontent.hdr
     clearContentVars
@@ -3737,13 +3739,21 @@ firmwareSend() {
     debugPause
 }
 # Report a fresh read-only scan after Core prepared the deployment and FOS
-# finished any firmware update or reboot. The caller still needs admission.
+# finished any firmware update or reboot. The caller still needs admission. When
+# it returns 1, serverReason or else fwScanWhy says why.
 firmwareVerificationPost() {
     local fw
     serverStatus=000
+    # An earlier call can have left one, and it would hide the scan's reason.
+    serverReason=""
     firmwareScan || return 1
-    fw=$(printf '%s' "$fwScan" | jq -ce 'del(.Devices[].Releases) | select(.Devices | length > 0)') || return 1
-    _firmwarePost "$fw" final
+    if ! fw=$(printf '%s' "$fwScan" | jq -ce 'del(.Devices[].Releases) | select(.Devices | length > 0)'); then
+        fwScanWhy="fwupd found no device with firmware"
+        return 1
+    fi
+    _firmwarePost "$fw" final && return 0
+    fwScanWhy="the server's reply was \"${serverBody:0:60}\""
+    return 1
 }
 # Post either the advisory inventory or a final deployment observation.
 _firmwarePost() {
@@ -4889,59 +4899,99 @@ installDebugSshKeys() {
 # because it can hold the AD join password; an older file is removed first so it
 # cannot keep a looser mode.
 #
+# With "&firmwarecontent=1" in $2 (a deploy whose firmware the server has just
+# verified) the post carries the report token of this boot, and only a reply
+# replaces it. So /tmp/fogreport.vars stays until one arrives, and a request
+# that got none is made again, four times in all. Every reply is final, also an
+# HTTP error: 409 is the server's refusal. That body goes in on stdin, so the
+# token is in no argument list.
+#
 # $1 is "strict" or empty
 # $2 is extra post data for hostinfo.php, starting with "&" (optional)
 fetchHostInfo() {
     local key=""
     local keyrc=0
+    local lastkey="" up="" tries=1 try=0 rc=0
+    [[ $2 == *'&firmwarecontent=1'* ]] && tries=4
     hostInfoMac=$(getMACAddresses)
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
-    callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)"
-    keyrc=$?
-    key="$serverBody"
-    # Said nothing at all when the key could not be fetched. The next call then
-    # posts an empty hosttoken, and whatever comes back is written to
-    # /tmp/hinfo.txt and SOURCED -- so a failure here surfaced much later, as
-    # missing kernel arguments rather than as a failed request.
-    [[ -z $key && $1 != strict ]] && echo " * Could not get this host's key: ${serverReason:-the server returned no key}"
-    [[ $1 == strict && ( $keyrc -ne 0 || ! $key =~ ^[0-9a-f]{128}$ ) ]] && return 1
-    rm -f /tmp/hinfo.txt /tmp/fogreport.vars
-    # Left as a raw curl deliberately: -o writes a file rather than returning a
-    # body, which is not what callServer is for.
-    # report=1 asks for the report token (fogproject#2549). Every call sends
-    # it: each hostinfo.php call replaces the task's token on the server.
-    # moveReportToken() takes it out of the reply before any caller reads it.
-    # The call that asks for an upload token (contentup=1) has its token taken
-    # out of the reply by moveReportToken(), into /tmp/fogcontentup.vars.
-    local up=""
-    if [[ $2 == *"&contentup=1"* ]]; then
-        up="up"
-        rm -f /tmp/fogcontentup.vars
-        # Set before the post: from here on the server may mint a token.
-        # loadTaskInfo() removes it once the reply is read; fog.upload stops
-        # the task while it is left (readContentUpVars()).
-        : > /tmp/fogcontentup.asked
-    fi
-    (
-        umask 077
-        local post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
-        local flags=-Ls
-        local -a body=(--data "$post")
-        if [[ $2 == *'&firmwarecontent=1'* ]]; then
-            flags=-fLs
-            body=(--data-binary @-)
+    while [[ $try -lt $tries ]]; do
+        try=$((try + 1))
+        [[ $try -gt 1 ]] && usleep 2000000
+        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)"
+        keyrc=$?
+        key="$serverBody"
+        if [[ $tries -gt 1 ]]; then
+            [[ $serverReason == "could not reach "* ]] && continue
+            # A key that reached no hostinfo.php is still locked, and the server
+            # gives no second one. So the key of the failed try is still good.
+            if [[ $key =~ ^[0-9a-f]{128}$ ]]; then
+                lastkey="$key"
+            elif [[ -n $lastkey ]]; then
+                key="$lastkey"
+                keyrc=0
+            fi
         fi
-        fog.curl "$flags" -o /tmp/hinfo.txt "${body[@]}" "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
+        # Said nothing at all when the key could not be fetched. The next call then
+        # posts an empty hosttoken, and whatever comes back is written to
+        # /tmp/hinfo.txt and SOURCED -- so a failure here surfaced much later, as
+        # missing kernel arguments rather than as a failed request.
+        [[ -z $key && $1 != strict ]] && echo " * Could not get this host's key: ${serverReason:-the server returned no key}"
+        [[ $1 == strict && ( $keyrc -ne 0 || ! $key =~ ^[0-9a-f]{128}$ ) ]] && return 1
+        rm -f /tmp/hinfo.txt
+        [[ $tries -gt 1 ]] || rm -f /tmp/fogreport.vars
+        # Left as a raw curl deliberately: -o writes a file rather than returning a
+        # body, which is not what callServer is for.
+        # report=1 asks for the report token (fogproject#2549). Every call sends
+        # it: each hostinfo.php call replaces the task's token on the server.
+        # moveReportToken() takes it out of the reply before any caller reads it.
+        # The call that asks for an upload token (contentup=1) has its token taken
+        # out of the reply by moveReportToken(), into /tmp/fogcontentup.vars.
+        if [[ $2 == *"&contentup=1"* ]]; then
+            up="up"
+            rm -f /tmp/fogcontentup.vars
+            # Set before the post: from here on the server may mint a token.
+            # loadTaskInfo() removes it once the reply is read; fog.upload stops
+            # the task while it is left (readContentUpVars()).
+            : > /tmp/fogcontentup.asked
+        fi
+        (
+            umask 077
+            # +x: a kernel-line variable of this name is exported, and a local
+            # keeps that. This one can hold the token.
+            local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
+            local flags=-Ls
+            local -a body=(--data "$post")
+            if [[ $tries -gt 1 ]]; then
+                flags=-fLs
+                body=(--data-binary @-)
+            fi
+            fog.curl "$flags" -o /tmp/hinfo.txt "${body[@]}" "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
+            rc=$?
+            if [[ $tries -gt 1 ]]; then
+                hostInfoReplied $rc || exit $rc
+                rm -f /tmp/fogreport.vars
+            fi
+            moveReportToken $up
+            exit $rc
+        )
         rc=$?
-        moveReportToken $up
-        exit $rc
-    )
-    # With "strict", a transfer that curl reports as failed is a failure even
-    # when it left a file: a reply cut off mid-stream can still carry the mac
-    # line and end inside a value.
-    [[ $? -ne 0 && $1 == strict ]] && return 1
-    [[ -f /tmp/hinfo.txt ]]
+        [[ $tries -gt 1 ]] && ! hostInfoReplied $rc && continue
+        # With "strict", a transfer that curl reports as failed is a failure even
+        # when it left a file: a reply cut off mid-stream can still carry the mac
+        # line and end inside a value.
+        [[ $rc -ne 0 && $1 == strict ]] && return 1
+        [[ -f /tmp/hinfo.txt ]]
+        return
+    done
+    rm -f /tmp/hinfo.txt
+    return 1
+}
+# True when curl's exit code $1 means that a server answered: 0, 22 (an HTTP
+# error, with -f) or 90 (fog.curl: not the pinned TLS key).
+hostInfoReplied() {
+    [[ $1 -eq 0 || $1 -eq 22 || $1 -eq 90 ]]
 }
 # Fetches the secrets of the post-init and post-download scripts
 # (fogproject#2607). One POST to service/fossecrets.php, once per task, before

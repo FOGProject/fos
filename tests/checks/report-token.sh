@@ -348,6 +348,57 @@ printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
 sh_run "" 'contentFallback "test" >/dev/null; echo "field=[$(reportTokenField)]"'
 note "8c. the NFS fallback (contentCleanup) keeps the token for the later posts" "$([[ $OUT == *"field=[&fogreporttoken=$TOK]"* ]] || echo "saw: $OUT")"
 
+# ---- 9. the re-fetch after a firmware verification (fogproject#3148) -----------
+# Only the token of this boot opens it, so a request that got no reply is made
+# again with it. This fog.curl double takes its exit code from $ADMITRC, one
+# word per call. The server gives a key once, and refuses the next ask while it
+# is locked.
+mkdir -p "$SANDBOX/admit"
+cat > "$SANDBOX/admit/fog.curl" <<'EOF'
+#!/bin/bash
+env >> "$SANDBOX/admit.env"
+printf '%s\n' "$*" >> "$SANDBOX/admit.argv"
+out=""
+while [[ $# -gt 0 ]]; do [[ $1 == -o ]] && out="$2"; shift; done
+body=$(cat)
+printf '%s\n' "$body" >> "$SANDBOX/hostinfo.calls"
+n=$(grep -c . "$SANDBOX/hostinfo.calls")
+rc=$(cut -d' ' -f"$n" <<< "$ADMITRC")
+[[ $rc -eq 0 ]] && printf '%s\n' "$FAKE_HINFO" > "$out"
+[[ $rc -eq 18 ]] && printf '%s\n' "$FAKE_HINFO" | head -n 1 > "$out"
+exit "$rc"
+EOF
+chmod +x "$SANDBOX/admit/fog.curl"
+admit() { # $1 = the exit codes
+    clean
+    rm -f "$SANDBOX"/admit.*
+    printf "export fogreporttoken='%s'\n" "$TOK" > "$SANDBOX/tmp/fogreport.vars"
+    export ADMITRC="$1"
+    sh_run "$(reply "$TOK2")" 'PATH="$SANDBOX/admit:$PATH"
+        export post=kernel firmwareContent=kernel
+        asked=0
+        callServer() {
+            asked=$((asked + 1)); serverReason=""; serverBody="'"$KEY"'"
+            [[ $asked -gt 1 ]] && serverBody="Host token is currently in use"
+            return 0
+        }
+        fwContentAdmission=1
+        contentRefetch; echo "rc=$? file=[$(cat "$SANDBOX/tmp/fogreport.vars" 2>/dev/null)]"'
+    CALLS=$(grep -c . "$SANDBOX/hostinfo.calls" 2>/dev/null)
+}
+want="sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY&taskinfo=1&content=1&firmwarecontent=1&fogreporttoken=$TOK&report=1"
+admit "7 18 0"
+why=""
+[[ $CALLS -eq 3 && $(sort -u "$SANDBOX/hostinfo.calls") == "$want" ]] || why="$CALLS request(s): $(sort -u "$SANDBOX/hostinfo.calls")"
+[[ $OUT == *"file=[export fogreporttoken='$TOK2']"* ]] || why="${why:+$why; }after the reply: $OUT"
+note "9. a transport error asks again with the same token and key, and the reply replaces the token" "$why"
+note "9b. the token is in no argument list and no environment" "$(grep -qs "$TOK" "$SANDBOX/admit.argv" "$SANDBOX/admit.env" && echo "it is there")"
+admit "22 0"
+note "9c. an HTTP error (409) is final, and the token is gone" \
+    "$([[ $CALLS -eq 1 && $OUT == *"rc=1 file=[]"* ]] || echo "$CALLS request(s), $OUT")"
+admit "7 7 7 7 0"
+note "9d. it gives up after four tries" "$([[ $CALLS -eq 4 && $OUT == *"rc=1 "* ]] || echo "$CALLS request(s), $OUT")"
+
 echo
 if [[ $fails -ne 0 ]]; then
     echo "$fails check(s) failed"

@@ -339,10 +339,13 @@ run_final() {
         export SANDBOX FIX FAKE_FW_OUT FAKE_FW_RC FAKE_FW_ERR FAKE_TIMEOUT FAKE_FWPOST
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug=""
         . "$SANDBOX/funcs.sh"
+        serverReason="left by an earlier call"
         if firmwareVerificationPost; then
             echo 'verification=observed'
         else
             echo 'verification=failed'
+            # As bin/fog.download words its error.
+            echo "why=${serverReason:-${fwScanWhy:-verification failed}}"
         fi
     )" 2>&1
 }
@@ -365,6 +368,7 @@ FAKE_FW_OUT=devices.json FAKE_FWPOST=ok
 run_final
 why=""
 [[ $OUT == *"verification=failed"* && $(fwposts) -eq 1 ]] || why="the advisory ACK should not confirm the final report"
+[[ $OUT == *"why=the server's reply was \"##\""* ]] || why="${why:+$why; }the error does not name the reply: $OUT"
 note "an older Core's advisory reply does not confirm the final report" "$why"
 
 reset
@@ -372,6 +376,7 @@ FAKE_FW_OUT=empty.json FAKE_FWPOST=observed
 run_final
 why=""
 [[ $OUT == *"verification=failed"* && $(fwposts) -eq 0 ]] || why="the empty scan must not post final evidence"
+[[ $OUT == *"why=fwupd found no device with firmware"* ]] || why="${why:+$why; }the error does not name the empty scan: $OUT"
 note "an empty scan supplies no final observation" "$why"
 
 echo
