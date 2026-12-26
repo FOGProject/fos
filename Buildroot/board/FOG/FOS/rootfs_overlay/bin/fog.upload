@@ -228,6 +228,14 @@ beginUpload() {
             done
             ;;
         mpa)
+            # Every disk first, so a refusal comes before anything is stored
+            for disk in $disks; do
+                [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+                getPartitions "$disk"
+                for part in $parts; do
+                    checkCaptureBitlocker "$part"
+                done
+            done
             disk_number=1
             for disk in $disks; do
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
@@ -237,9 +245,6 @@ beginUpload() {
                 debugPause
                 echo " * Processing Hard Disk: $disk"
                 debugPause
-                for part in $parts; do
-                    checkCaptureBitlocker "$part"
-                done
                 echo " * Saving disk size, partition table and boot loader information"
                 debugPause
                 echo -n "${disk_number}:" > ${imagePath}/d${disk_number}.size
@@ -271,6 +276,7 @@ beginUpload() {
             ;;
     esac
 }
+closeStaleClearKeyParts
 findHDDInfo
 # Record the SMART health of the disks this capture reads. Never warns or stops a capture (#2354)
 if [[ $imgType == mpa ]]; then

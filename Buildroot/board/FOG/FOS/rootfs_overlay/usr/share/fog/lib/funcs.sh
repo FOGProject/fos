@@ -598,6 +598,16 @@ closeClearKeyPart() {
     cryptsetup close "$clearKeyOpen" >/tmp/cryptsetup.txt 2>&1 || return 1
     clearKeyOpen=""
 }
+# Closes every mapping that an earlier capture left open, for example after
+# Ctrl-C in a debug task. It must run before the first runPartprobe, which fails
+# while the disk is busy.
+closeStaleClearKeyParts() {
+    local map=""
+    for map in /dev/mapper/fogbitlk-*; do
+        [[ -e $map ]] || continue
+        cryptsetup close "${map##*/}" >/tmp/cryptsetup.txt 2>&1 || handleError "Could not close ${map##*/}, which an earlier capture left open (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    done
+}
 # Capture only. Lets a partition with no BitLocker pass, accepts one that opens
 # with its clear key, and stops the capture for any other.
 #
@@ -631,16 +641,14 @@ checkCaptureBitlocker() {
     [[ $fstype != ntfs ]] && handleError "$found It opens without a key, but it holds no NTFS. Please disable BITLOCKER before capturing an image. (${FUNCNAME[0]})\n   Args Passed: $*"
     # A read-only mount does not check for hibernation. ntfscat reads the volume
     # without a mount, and refuses one that is marked dirty, as partclone does.
-    # A hibernation file in use starts with "hibr" or "HIBR".
-    local hibernated=$(ntfscat "$clearKeyMap" hiberfil.sys 2>/tmp/ntfscat.txt | head -c 4 | od -An -tx1 | tr -d ' \n')
-    case $hibernated in
-        68696272|48494252)
-            handleError "$found Windows on it is hibernated or used Fast Startup. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
-            ;;
-        "")
-            grep -q "Couldn't open inode: No such file" /tmp/ntfscat.txt || handleError "$found FOS cannot check that Windows on it is shut down. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/ntfscat.txt)\n   Args Passed: $*"
-            ;;
-    esac
+    # A hibernation file in use starts with "hibr" or "HIBR", or is shorter than
+    # its 4096 byte header on a non-system partition (as ntfs-3g.probe decides).
+    local hibernated=$(ntfscat "$clearKeyMap" hiberfil.sys 2>/tmp/ntfscat.txt | head -c 4096 | od -An -v -tx1 | tr -d ' \n')
+    if [[ -z $hibernated ]]; then
+        grep -q "Couldn't open inode: No such file" /tmp/ntfscat.txt || handleError "$found FOS cannot check that Windows on it is shut down. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/ntfscat.txt)\n   Args Passed: $*"
+    elif [[ $hibernated == @(68696272|48494252)* || ${#hibernated} -lt 8192 ]]; then
+        handleError "$found Windows on it is hibernated or used Fast Startup. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
     closeClearKeyPart || handleError "$found FOS could not close it again (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
     clearKeyParts="$clearKeyParts $part"
     echo " * BitLocker is not active on $part. FOS captures it without a key. The image is not encrypted."
@@ -841,6 +849,9 @@ movePartition() {
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
     # Skip if we don't know about the previous partition, e.g. call on the very first partition
     [[ -z $prevPart ]] && return
+    # Its table entry never moves: an error or a power loss before the table is
+    # put back would leave Windows unable to find the volume (ADR-0028).
+    isClearKeyPart "$part" && return
     local disk=""
     getDiskFromPartition "$part"
     local tmp_file1="/tmp/move1.$$"
@@ -6601,8 +6612,12 @@ runFixparts() {
         # default again, as it was before fos#284. The FOG server setting
         # FOG_CAPTURE_AUTO_REPAIR sends captureautorepair=0 to turn it off. An
         # older FOG server sends no argument, so FOS repairs. A resizable capture
-        # with a clear key BitLocker partition never repairs (fogproject#3764).
-        if ! captureAutoRepairEnabled || [[ $imgType == [Nn] && -n $clearKeyParts ]]; then
+        # with a clear key BitLocker partition never repairs (ADR-0028).
+        if [[ $imgType == [Nn] && -n $clearKeyParts ]]; then
+            handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair it, because the disk has a BitLocker partition ($(trim "$clearKeyParts")) that FOS only reads. Repair the table with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or turn BitLocker off in Windows, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+            return 1
+        fi
+        if ! captureAutoRepairEnabled; then
             handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
             return 1
         fi

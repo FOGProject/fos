@@ -29,6 +29,14 @@
 #      run in a resizable capture with such a partition.
 #   7. isBitlockedPartition(), which fog.chpass calls, still refuses it, without
 #      a call to cryptsetup.
+#   8. The table entry of the partition never moves, and the gap this leaves in
+#      d1.minimum.partitions changes nothing in a deploy (GPT and MBR, the same
+#      size and a larger disk). sfdisk accepts the table, when the host has it.
+#   9. A mapping left by an earlier capture is closed before the first re-read of
+#      a partition table, which fails while the disk is busy.
+#  10. mpa: a refusal on the second disk comes before the first is captured.
+#
+# Every case runs with text on stdin, so a cryptsetup call that reads it fails.
 #
 # Mechanism: a sandbox copy of the libraries with /tmp, /dev/mapper and the mount
 # points moved into the sandbox, and PATH doubles that log every call in order.
@@ -59,7 +67,10 @@ for f in funcs.sh partition-funcs.sh; do
     rewrite "$REPO_LIB/$f" > "$SANDBOX/lib/$f"
 done
 rewrite "$OVERLAY/bin/fog.upload" | awk '/^beginUpload\(\) \{/,/^\}/' > "$SANDBOX/beginUpload.sh"
-grep -q partclone.imager "$SANDBOX/beginUpload.sh" || { echo "ERROR: cannot read beginUpload() from fog.upload" >&2; exit 2; }
+# What fog.upload runs after the function, down to the call of it.
+rewrite "$OVERLAY/bin/fog.upload" | awk 'after {print} /^beginUpload$/ {exit} /^beginUpload\(\) \{/ {f = 1} f && /^\}/ {after = 1}' > "$SANDBOX/start.sh"
+REAL_SFDISK="$(PATH="$PATH:/usr/sbin:/sbin" command -v sfdisk)"
+grep -q partclone.imager "$SANDBOX/beginUpload.sh" && grep -q '^findHDDInfo$' "$SANDBOX/start.sh" || { echo "ERROR: cannot read beginUpload() from fog.upload" >&2; exit 2; }
 
 # Every double logs "<tool> <args>". A tool that changes or re-reads a partition
 # table logs "TABLE[<open mappings>] <tool> <args>".
@@ -109,6 +120,7 @@ case $1 in
         [[ $* == "open --type bitlk --readonly "* ]] || exit 1
         [[ -n $(cat) ]] && exit 1
         [[ -e $SANDBOX/mapper/$6 ]] && { echo "Device $6 already exists." >&2; exit 5; }
+        [[ $5 == /dev/sdb* && -n $FAKE_BITLK_SDB ]] && FAKE_BITLK=$FAKE_BITLK_SDB
         case $FAKE_BITLK in
             clear) : > "$SANDBOX/mapper/$6" ;;
             active) echo "Nothing to read on input." >&2; exit 1 ;;
@@ -131,6 +143,9 @@ log-call "ntfscat $*"
 case $FAKE_HIBER in
     none) echo "ERROR: Couldn't open inode: No such file or directory" >&2; exit 1 ;;
     zero) head -c 8192 /dev/zero ;;
+    exact) head -c 4096 /dev/zero ;;
+    short) head -c 4095 /dev/zero ;;
+    empty) ;;
     dirty) echo "Volume is scheduled for a check or it was shutdown uncleanly." >&2; echo "ERROR: couldn't mount volume" >&2; exit 1 ;;
     *) printf '%s' "$FAKE_HIBER"; head -c 8188 /dev/zero ;;
 esac
@@ -169,7 +184,7 @@ disk=${*: -1}
 case $1 in
     -d) cat "$SANDBOX/table.${disk##*/}" ;;
     -l) ;;
-    *) log-table "sfdisk $*"; cat > "$SANDBOX/table.new"; mv "$SANDBOX/table.new" "$SANDBOX/table.${disk##*/}" ;;
+    *) log-table "sfdisk $*"; cat > "$SANDBOX/table.new"; cat "$SANDBOX/table.new" >> "$SANDBOX/tables"; mv "$SANDBOX/table.new" "$SANDBOX/table.${disk##*/}" ;;
 esac
 STUB
 cat > "$STUBBIN/sgdisk" <<'STUB'
@@ -194,15 +209,16 @@ cat > "$STUBBIN/parted" <<'STUB'
 echo " 1      1049kB  106MB   105MB   fat32  EFI   boot, esp"
 echo " 2      106MB   123MB   16.8MB         MSR   msftres"
 [[ -n $FAKE_HIDDEN ]] && echo " 4      21.6GB  43.1GB  21.5GB         Data  hidden"
+echo " 5      44.0GB  44.6GB  524MB          Recovery  hidden"
 exit 0
 STUB
 cat > "$STUBBIN/blockdev" <<'STUB'
 #!/bin/bash
 case $1 in
-    --getsz) echo 104857600 ;;
+    --getsz) echo "${FAKE_GETSZ:-104857600}" ;;
     --getsize64) echo 53687091200 ;;
     --getss|--getpbsz) echo 512 ;;
-    --rereadpt) log-table "blockdev $*" ;;
+    --rereadpt) log-table "blockdev $*"; [[ -z $(ls "$SANDBOX/mapper") ]] || exit 1 ;;
 esac
 STUB
 for t in udevadm umount usleep; do
@@ -228,6 +244,7 @@ run_lib() {
     rm -rf "$SANDBOX/mapper" "$SANDBOX/images" "$SANDBOX/tmp"
     mkdir -p "$SANDBOX/mapper" "$SANDBOX/images" "$SANDBOX/tmp" "$SANDBOX/ntfs" "$SANDBOX/bcdstore"
     : > "$SANDBOX/calls"
+    : > "$SANDBOX/tables"
     [[ -n $STALE ]] && : > "$SANDBOX/mapper/fogbitlk-sda4"
     local d
     for d in sda sdb; do
@@ -244,6 +261,7 @@ sector-size: 512
 /dev/${d}2 : start=      206848, size=       32768, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE, uuid=00000000-0000-0000-0000-000000000002
 /dev/${d}3 : start=      239616, size=    41943040, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=00000000-0000-0000-0000-000000000003
 /dev/${d}4 : start=    42182656, size=    41943040, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=00000000-0000-0000-0000-000000000004
+/dev/${d}5 : start=    86016000, size=     1024000, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, uuid=00000000-0000-0000-0000-000000000005
 TAB
     done
     cp "$SANDBOX/table.sda" "$SANDBOX/table.orig"
@@ -268,7 +286,7 @@ TAB
         imgPartitionType=all
         imagePath="$SANDBOX/images"
         imgType="$IMGTYPE"
-        "$@"
+        "$@" <<< "text that no command may take as a key"
     )"
     RC=$?
     CALLS="$(cat "$SANDBOX/calls")"
@@ -281,18 +299,21 @@ parts_with() {
         echo "/dev/${d}2 - -"
         echo "/dev/${d}3 ntfs NTFS"
         echo "/dev/${d}4 $1 $2"
+        echo "/dev/${d}5 ntfs NTFS"
     done > "$SANDBOX/parts"
 }
-export FAKE_BITLK FAKE_HIBER FAKE_INNER_FS FAKE_PARTCLONE_FAIL FAKE_CLOSE_FAIL FAKE_SGDISK_V FAKE_HIDDEN
+export FAKE_BITLK FAKE_HIBER FAKE_INNER_FS FAKE_PARTCLONE_FAIL FAKE_CLOSE_FAIL FAKE_SGDISK_V FAKE_HIDDEN FAKE_BITLK_SDB FAKE_GETSZ
 defaults() {
+    FAKE_BITLK_SDB="" FAKE_GETSZ=""
     IMGTYPE=n DISKS="" STALE=""
     FAKE_BITLK=clear FAKE_HIBER=none FAKE_INNER_FS=ntfs
     FAKE_PARTCLONE_FAIL="" FAKE_CLOSE_FAIL="" FAKE_SGDISK_V=0 FAKE_HIDDEN=""
     parts_with BitLocker "$SIG"
 }
-# Problems with what touched partition 4 of a disk: a writing tool, or a table
-# change while a mapping is open.
+# Problems with what touched partition 4 of a disk: a writing tool, a table
+# that moves or resizes it, or a table change while a mapping is open.
 writes() {
+    grep -E '^/dev/sd[ab]4 ' "$SANDBOX/tables" | grep -v 'start= *42182656, size= *41943040,'
     grep -E '^(ntfs-3g|ntfsresize|ntfsfix|dd-write) ' <<< "$CALLS" | grep -E "/dev/sd[ab]4|$SANDBOX/mapper"
     grep -E '^TABLE\[[^]]' <<< "$CALLS"
 }
@@ -301,7 +322,7 @@ add() { why="${why:+$why; }$1"; }
 
 # 1 and 2. A clear key partition in the three partition image types.
 for t in n mps mpa; do
-    for h in none zero; do
+    for h in none zero exact; do
         defaults; IMGTYPE=$t FAKE_HIBER=$h
         run_lib beginUpload
         why=""
@@ -322,17 +343,17 @@ defaults
 run_lib beginUpload
 why=""
 grep -qx '/dev/sda4 ntfs' "$SANDBOX/images/d1.original.fstypes" 2>/dev/null || add "fstypes: $(tr '\n' '|' < "$SANDBOX/images/d1.original.fstypes")"
-[[ $(cat "$SANDBOX/images/d1.fixed_size_partitions" 2>/dev/null) == 1:2 ]] || add "fixed: $(cat "$SANDBOX/images/d1.fixed_size_partitions")"
+[[ $(cat "$SANDBOX/images/d1.fixed_size_partitions" 2>/dev/null) == 1:2:5 ]] || add "fixed: $(cat "$SANDBOX/images/d1.fixed_size_partitions")"
 grep '^/dev/sda4 ' "$SANDBOX/images/d1.minimum.partitions" 2>/dev/null | grep -q 'size= *41943040,' || add "minimum table: $(grep sda4 "$SANDBOX/images/d1.minimum.partitions")"
 grep '^/dev/sda3 ' "$SANDBOX/images/d1.minimum.partitions" 2>/dev/null | grep -q 'size= *41943040,' && add "partition 3 was not shrunk, so the case proves nothing"
-[[ $OUT == *"NTFS Partition count of: 2"* ]] || add "wrong NTFS count"
+[[ $OUT == *"NTFS Partition count of: 3"* ]] || add "wrong NTFS count"
 cmp -s "$SANDBOX/table.sda" "$SANDBOX/table.orig" || add "the source table is not the original one"
 note "n: counts as ntfs, not listed as fixed, keeps its size, source table is put back" "$why"
 
 defaults; FAKE_HIDDEN=1
 run_lib beginUpload
 why=""
-[[ $(cat "$SANDBOX/images/d1.fixed_size_partitions" 2>/dev/null) == 1:2:4 ]] || add "fixed: $(cat "$SANDBOX/images/d1.fixed_size_partitions")"
+[[ $(cat "$SANDBOX/images/d1.fixed_size_partitions" 2>/dev/null) == 1:2:4:5 ]] || add "fixed: $(cat "$SANDBOX/images/d1.fixed_size_partitions")"
 [[ $RC -eq 0 && -z $(writes) ]] || add "exit $RC, writes: $(writes)"
 note "n: the hidden partition rule still lists it as fixed" "$why"
 
@@ -392,6 +413,8 @@ defaults; FAKE_INNER_FS=""; refuse "nothing known inside" "holds no NTFS"
 defaults; FAKE_HIBER=hibr; refuse "hibernated (hibr)" "shutdown /s /t 0"
 defaults; FAKE_HIBER=HIBR; refuse "hibernated (HIBR)" "shutdown /s /t 0"
 defaults; FAKE_HIBER=dirty; refuse "dirty volume" "shutdown /s /t 0"
+defaults; FAKE_HIBER=short; refuse "hiberfil.sys under 4096 bytes" "shutdown /s /t 0"
+defaults; FAKE_HIBER=empty; refuse "empty hiberfil.sys" "shutdown /s /t 0"
 
 # 5. Errors with the mapping open, and a stale mapping.
 for t in n mps mpa; do
@@ -403,11 +426,31 @@ for t in n mps mpa; do
     [[ -z $(writes) ]] || add "writes: $(writes)"
     note "$t: a failed partclone closes the mapping" "$why"
 done
-defaults; STALE=1
-run_lib beginUpload
+start_upload() {
+    getHardDisk() { :; }
+    diskHealthCheck() { :; }
+    . "$SANDBOX/start.sh"
+}
+for t in n mps mpa dd; do
+    defaults; STALE=1 IMGTYPE=$t
+    [[ $t == dd ]] && parts_with ntfs NTFS
+    run_lib start_upload
+    why=""
+    [[ $RC -eq 0 && $(grep -m1 -E '^(cryptsetup|TABLE)' <<< "$CALLS") == "cryptsetup close fogbitlk-sda4" ]] || add "exit $RC, first: $(grep -m1 -E '^(cryptsetup|TABLE)' <<< "$CALLS")"
+    [[ -z $(open_maps) ]] || add "mapping left open"
+    note "$t: a stale mapping is closed before the first re-read" "$why"
+done
+defaults; STALE=1 FAKE_CLOSE_FAIL=1
+run_lib start_upload
 why=""
-[[ $RC -eq 0 && $(grep -m1 '^cryptsetup' <<< "$CALLS") == "cryptsetup close fogbitlk-sda4" ]] || add "exit $RC, first: $(grep -m1 '^cryptsetup' <<< "$CALLS")"
-note "a stale mapping is closed first" "$why"
+[[ $RC -eq 1 && $OUT == *"which an earlier capture left open"* ]] || add "exit $RC"
+note "a stale mapping that does not close stops the capture with its name" "$why"
+defaults; parts_with ntfs NTFS
+run_lib start_upload
+why=""
+[[ $RC -eq 0 ]] || add "exit $RC"
+grep -q '^cryptsetup' <<< "$CALLS" && add "ran cryptsetup"
+note "no stale mapping and no BitLocker: no cryptsetup call" "$why"
 defaults; FAKE_CLOSE_FAIL=1
 run_lib beginUpload
 why=""
@@ -427,7 +470,7 @@ note "resetFlag and the expand of handleError skip the partition" "$why"
 defaults; FAKE_SGDISK_V=1
 run_lib beginUpload
 why=""
-[[ $RC -eq 1 && $OUT == *"does not repair the source disk"* ]] || add "exit $RC"
+[[ $RC -eq 1 && $OUT == *"does not repair it, because the disk has a BitLocker partition (/dev/sda4)"* ]] || add "exit $RC, message: $(grep 'sgdisk -v' <<< "$OUT")"
 grep -q 'fixparts' <<< "$CALLS" && add "fixparts ran"
 note "n: no fixparts on a disk with a clear key partition" "$why"
 defaults; FAKE_SGDISK_V=1; parts_with ntfs NTFS
@@ -444,6 +487,68 @@ why=""
 grep -q '^cryptsetup' <<< "$CALLS" && add "ran cryptsetup"
 grep -q 'isBitlockedPartition "\$part"' "$OVERLAY/bin/fog.chpass" || add "fog.chpass does not call isBitlockedPartition"
 note "isBitlockedPartition refuses a clear key partition (fog.chpass)" "$why"
+
+# 8. The entry does not move, the one after it is packed, and a deploy works.
+defaults
+run_lib beginUpload
+cp "$SANDBOX/images/d1.minimum.partitions" "$SANDBOX/min.gpt"
+cp "$SANDBOX/table.orig" "$SANDBOX/orig.gpt"
+# start_of / size_of <file> <partition>
+start_of() { sed -n "s#^$2 : start= *\([0-9]*\),.*#\1#p" "$1"; }
+size_of() { sed -n "s#^$2 : .*size= *\([0-9]*\),.*#\1#p" "$1"; }
+why=""
+[[ $(start_of "$SANDBOX/min.gpt" /dev/sda4) == 42182656 ]] || add "partition 4 starts at $(start_of "$SANDBOX/min.gpt" /dev/sda4) in the minimum table"
+[[ $(( $(start_of "$SANDBOX/min.gpt" /dev/sda3) + $(size_of "$SANDBOX/min.gpt" /dev/sda3) )) -lt 42182656 ]] || add "no gap before partition 4, so the case proves nothing"
+[[ $(start_of "$SANDBOX/min.gpt" /dev/sda5) -lt 84200000 ]] || add "partition 5 was not packed: $(start_of "$SANDBOX/min.gpt" /dev/sda5)"
+[[ -z $(writes) ]] || add "moved: $(writes)"
+note "n: the table entry never moves, the partition after it does" "$why"
+
+# The same layout as MBR, with four primary partitions.
+for f in min orig; do
+    sed -e '/^label: /s/gpt/dos/' -e '/^\(first\|last\)-lba/d' -e '/^label-id/s/:.*/: 0x12345678/' -e '/^\/dev\/sda2 /d' \
+        -e 's#^/dev/sda3#/dev/sda2#; s#^/dev/sda4#/dev/sda3#; s#^/dev/sda5#/dev/sda4#' \
+        -e 's/type=.*/type=7/' "$SANDBOX/$f.gpt" > "$SANDBOX/$f.dos"
+done
+deploy_table() {
+    disk=/dev/sda
+    processSfdisk "$SANDBOX/$1.$2" filldisk /dev/sda "$FAKE_GETSZ" "$3" "$SANDBOX/orig.$2"
+}
+for label in gpt dos; do
+    [[ $label == gpt ]] && { c=4 last=5 before=3 fixed=1:2:5; } || { c=3 last=4 before=2 fixed=1:4; }
+    # The minimum table with the gap closed, as a capture without BitLocker has it.
+    p=$(( $(start_of "$SANDBOX/min.$label" /dev/sda$before) + $(size_of "$SANDBOX/min.$label" /dev/sda$before) ))
+    sed "/^\/dev\/sda$c /s/start= *[0-9]*/start= $p/" "$SANDBOX/min.$label" > "$SANDBOX/packed.$label"
+    for sectors in 104857600 419430400; do
+        defaults; FAKE_GETSZ=$sectors
+        run_lib deploy_table packed "$label" "$fixed"
+        packed="$OUT"
+        run_lib deploy_table min "$label" "$fixed"
+        T="$SANDBOX/deploy"
+        echo "$OUT" > "$T"
+        why=""
+        [[ $RC -eq 0 && $OUT != *ERROR* ]] || add "exit $RC: $(grep ERROR <<< "$OUT")"
+        [[ $OUT == "$packed" ]] || add "the gap changes the deploy"
+        [[ $(size_of "$T" /dev/sda$c) -ge 41943040 ]] || add "the partition is smaller than its NTFS: $(size_of "$T" /dev/sda$c)"
+        [[ $sectors -gt 104857600 && $(size_of "$T" /dev/sda$c) -le 41943040 ]] && add "it does not grow on a larger disk"
+        [[ $(size_of "$T" /dev/sda$last) -eq 1024000 ]] || add "the recovery partition changed size: $(size_of "$T" /dev/sda$last)"
+        [[ $(start_of "$T" /dev/sda$last) -ge $(( $(start_of "$T" /dev/sda$c) + $(size_of "$T" /dev/sda$c) )) ]] || add "the recovery partition is not after it"
+        if [[ -n $REAL_SFDISK ]]; then
+            rm -f "$SANDBOX/disk.img"
+            truncate -s $((sectors * 512)) "$SANDBOX/disk.img"
+            "$REAL_SFDISK" --no-reread --no-tell-kernel "$SANDBOX/disk.img" < "$T" > "$SANDBOX/sfdisk.out" 2>&1 || add "sfdisk: $(tail -2 "$SANDBOX/sfdisk.out")"
+        fi
+        note "deploy from the table with the gap: $label, $sectors sectors" "$why"
+    done
+done
+
+# 10. A refusal on the second disk of mpa.
+defaults; IMGTYPE=mpa DISKS="/dev/sda /dev/sdb" FAKE_BITLK_SDB=active
+run_lib beginUpload
+why=""
+[[ $RC -eq 1 && $OUT == *"in partition /dev/sdb4 header. BitLocker is active"* ]] || add "exit $RC"
+grep -qE '^(partclone|TABLE)' <<< "$CALLS" && add "ran: $(grep -m1 -E '^(partclone|TABLE)' <<< "$CALLS")"
+[[ -z $(ls "$SANDBOX/images") ]] || add "image folder: $(ls "$SANDBOX/images" | tr '\n' ' ')"
+note "mpa: a refusal on disk 2 comes before disk 1 is stored" "$why"
 
 echo "----"
 echo "$PASS passed, $FAIL failed"

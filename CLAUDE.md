@@ -643,6 +643,13 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `beCleanBootEntries`. Do not use `efibootmgr` here: its `-B` deletes the
   variable before it writes `BootOrder`. Guarded by
   `tests/checks/boot-entries.sh`.
+- **0028 — BitLocker clear key capture.** FOS captures a BitLocker partition
+  whose key is unprotected on the disk, through a read-only mapping
+  (`checkCaptureBitlocker()`). The image is plain NTFS and is not encrypted.
+  Never write to such a partition and never move its table entry: a new writer
+  on the capture path must skip `isClearKeyPart`. Close the mapping before a
+  table change. Every other BitLocker partition stops the capture. Guarded by
+  `tests/checks/bitlocker-clear-key.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 
