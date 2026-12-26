@@ -210,7 +210,10 @@ readStatus() {
 reportToken() {
     local LC_ALL=C
     local re="^export fogreporttoken='[0-9a-f]{64}'\$"
-    local line="" val="" n=0
+    # +x, here and below: a kernel-line variable of the same name is exported,
+    # and a local keeps that. These hold the token.
+    local +x line="" val=""
+    local n=0
     [[ -f $reportfile && ! -L $reportfile ]] || return 0
     while IFS= read -r line || [[ -n $line ]]; do
         n=$((n + 1))
@@ -226,7 +229,8 @@ reportToken() {
 # route needs it, and a hostless task has none.
 apiBody() {
     local LC_ALL=C
-    local token json
+    local +x token
+    local json
     [[ $mac =~ ^[0-9A-Fa-f:|]+$ ]] || return 0
     token=$(reportToken)
     [[ -n $token && -n $numbers ]] || return 0
@@ -268,7 +272,7 @@ postStatus() {
     [[ -z $mac || -z $web ]] && return 0
     # The numbers to /fos/v1/task/progress when the server has it, else the
     # status line to progress.php, as every older server takes it.
-    local body=""
+    local +x body=""
     ((useapi)) && body=$(apiBody)
     if [[ -n $body ]] && postApi "$body"; then
         lastsent="$line"
@@ -276,7 +280,7 @@ postStatus() {
         return 0
     fi
     [[ -n $fogtoken ]] && tokenArg=(--data-urlencode "fogtoken=$fogtoken")
-    local reporttoken
+    local +x reporttoken
     reporttoken=$(reportToken)
     [[ -n $reporttoken ]] && tokenArg+=(--data-urlencode "fogreporttoken=$reporttoken")
     # Append the link speed as an eighth field. The server reads fields 1-6

@@ -527,9 +527,12 @@ and add a new ADR for any similarly hard-to-reverse decision:
   unsets the four kernel-line `fogcontent*` names (`clearCmdlineContentNames()`).
   Each unset is probed in a subshell first. A readonly name stays set and is
   never read. FOS makes one `hostinfo.php` call per boot, plus that re-fetch.
+  The exception is the re-fetch after a firmware admission (fogproject#3148).
+  It carries the report token of the boot, which the server keeps, and it can
+  post up to four times: a post with no complete reply is made again.
   `continueIntoFirmware()` makes one more after a deploy completed, for the
   Firmware Update task that the server queued behind it (fogproject#3147).
-  Every call ends the task's token on the server, so do not add a caller. A
+  Every other call ends the task's token on the server, so do not add a caller. A
   failed HTTPS stream or restore runs
   `wipefs -a` on its target before `handleError`; NFS is unchanged. Do not read
   `BASH_REMATCH` on this path: the kernel line can make it readonly. Right

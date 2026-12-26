@@ -48,7 +48,8 @@ echo "$method"
 blGo=0
 nfsServerName=""
 checkin() {
-    local poststring="$1"
+    # +x: see contentRefetch() in funcs.sh.
+    local +x poststring="$1"
     local php_post="$2"
     dots "Attempting to check in"
     local count=0
@@ -60,7 +61,11 @@ checkin() {
     # this printed " *  (In line for 5s)" forever with nothing to diagnose.
     # serverReason distinguishes them; the waiting behavior is unchanged.
     while [[ $res != "##@GO" ]]; do
-        callServer "${web}service/$php_post" "$poststring"
+        if [[ $poststring == *'&fogreporttoken='* ]]; then
+            callServer "${web}service/$php_post" "$poststring" "" stdin
+        else
+            callServer "${web}service/$php_post" "$poststring"
+        fi
         res="$serverBody"
         if [[ $res == "##@WAIT "* ]]; then
             # A hold: the server keeps a firmware-first deploy outside its
@@ -75,7 +80,14 @@ checkin() {
             # updated its firmware (fogproject#3147). The task fails with the
             # server's reason, before the disk is written.
             echo "Failed"
-            handleError "${res#\#\#@FAIL } ($0)\n   Args Passed: $*"
+            handleError "${res#\#\#@FAIL } ($0)"
+        fi
+        if [[ $res == '##@VERIFY' || $res == '##@VERIFY nofirmware' ]]; then
+            [[ $fwVerifyPhase == prepare ]] || handleError "Core did not admit this deployment after firmware verification"
+            fwVerifyRequired=1
+            [[ $res == '##@VERIFY nofirmware' ]] && fwfirst=0
+            echo "Firmware verification required"
+            return 0
         fi
         if [[ $res == "##@GO nofirmware" ]]; then
             # The server took the firmware step away after this boot started
@@ -107,12 +119,19 @@ case $mc in
 esac
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
+# A kernel-line poststring= is exported. This one can hold the report token.
+export -n poststring
 poststring="sysuuid=${sysuuid}&mac=$mac&type=$type"
 # The Secure Boot state (fogproject#3176). See sbStateField().
 poststring="${poststring}$(sbStateField)"
 # This boot has the firmware step. A server that took it away since then answers
 # "##@GO nofirmware" (fogproject#3147); an older server ignores the field.
 [[ $fwfirst == 1 ]] && poststring="${poststring}&fwfirst=1"
+case "$fwVerifyPhase" in
+    prepare|admit)
+        poststring="${poststring}&firmware_verification=$fwVerifyPhase$(reportTokenField)"
+        ;;
+esac
 # The boot token names the hostless task of an unregistered or pending host. The
 # server looks it up before it looks for a host, so it goes on every call.
 [[ -n $fogtoken ]] && poststring="${poststring}&fogtoken=$fogtoken"

@@ -75,11 +75,16 @@ fwCheckIn() {
 # a deploy, and the check-in that joins the session follows either way.
 fwStageCheckIn() {
     local count=0
+    # +x: see contentRefetch().
+    local +x verification=""
+    local transport=""
+    [[ $fwVerifyPhase == prepare ]] && verification="&firmware_verification=prepare$(reportTokenField)"
+    [[ $verification == *'&fogreporttoken='* ]] && transport=stdin
     dots "Asking to update firmware first"
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $count -lt 10 ]]; do
-        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1"
+        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification" "" "$transport"
         case $serverBody in
             "##@GO")
                 echo "Done"
@@ -90,6 +95,16 @@ fwStageCheckIn() {
                 echo "Skipped"
                 debugPause
                 return 1
+                ;;
+            "##@VERIFY"|"##@VERIFY nofirmware")
+                [[ $fwVerifyPhase == prepare ]] || handleError "Unexpected firmware verification response from Core"
+                fwVerifyRequired=1
+                echo "Firmware verification required"
+                [[ $serverBody == '##@VERIFY' ]]
+                return $?
+                ;;
+            "##@FAIL "*)
+                handleError "${serverBody#\#\#@FAIL }"
                 ;;
         esac
         let count+=1

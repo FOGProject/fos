@@ -4,6 +4,9 @@
 # its session (fogproject#3147): a host that joined cannot reboot for a capsule
 # and join again. Such a deploy has fwfirst=mc, which an older FOS ignores.
 fwStep=""
+fwVerifyPhase=prepare
+fwVerifyRequired=0
+fwContentAdmission=0
 if [[ $fwfirst == mc ]]; then
     . /usr/share/fog/lib/fwupd-funcs.sh
     fwStageCheckIn && fwStep=1
@@ -30,7 +33,25 @@ if [[ $fwStep == 1 ]]; then
     [[ -n $fwCapsuleStaged ]] && fwReboot "Boot from PXE again to continue deployment."
     [[ -n $fwEspBusy ]] && handleError "Could not unmount the EFI system partition after the firmware updates, so the deploy does not write the disk ($0)\n   Args Passed: $*"
 fi
-[[ $fwfirst == mc ]] && . /bin/fog.checkin
+# Multicast normally checks in after the optional firmware stage. Skip that
+# check-in when the stage already prepared the required verification.
+[[ $fwfirst == mc && $fwVerifyRequired != 1 ]] && . /bin/fog.checkin
+if [[ $fwVerifyRequired == 1 ]]; then
+    # A conflict can mean that the first report was stored and a retry saw a
+    # different dock or USB device. Only the server can decide admission.
+    if ! firmwareVerificationPost && [[ $serverStatus != 409 ]]; then
+        handleError "Could not record the final firmware observation: ${serverReason:-${fwScanWhy:-verification failed}}"
+    fi
+    fwVerifyPhase=admit
+    . /bin/fog.checkin
+    if [[ -f /tmp/fogcontent.vars ]]; then
+        fwContentAdmission=1
+        contentResult=0
+        contentRefetch || contentResult=$?
+        [[ $contentResult == 0 || $contentResult == 2 ]] || handleError "Could not refresh image access after firmware verification"
+    fi
+fi
+unset fwVerifyPhase fwVerifyRequired
 . /bin/fog.checkimgvar
 hd=""
 disks=""

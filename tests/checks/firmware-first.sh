@@ -131,7 +131,9 @@ echo 'echo "complete" >> "$SANDBOX/order.log"' > "$SANDBOX/nonimgcomplete.stub"
     sed -n '/^checkin() {$/,/^}$/p' "$CHK"
     echo 'poststring="sysuuid=${sysuuid}&mac=$mac&type=$type"'
     grep -F '&fwfirst=1' "$CHK"
-    echo 'checkin "$poststring" Pre_Stage1.php'
+    sed -n '/^case "\$fwVerifyPhase" in$/,/^esac$/p' "$CHK"
+    echo '[[ $mc == yes ]] && php_post=mc_checkin.php || php_post=Pre_Stage1.php'
+    echo 'checkin "$poststring" "$php_post"'
 } | sed "s#/tmp/#$SANDBOX/tmp/#g" > "$SANDBOX/fog.checkin.stub"
 
 sed "s#^statefile=.*#statefile=\"$SANDBOX/fog.tls\"#" "$OVERLAY/bin/fog.curl" > "$STUBBIN/fog.curl"
@@ -147,6 +149,7 @@ cat > "$STUBBIN/curl" <<'EOF'
 data="" url="" out="" prev="" fields=""
 for a in "$@"; do
     [[ $prev == --data ]] && data="$a"
+    [[ $prev == --data-binary && $a == @- ]] && data=$(cat)
     [[ $prev == -o ]] && out="$a"
     [[ $prev == --data-urlencode ]] && fields+="$a"$'\n'
     prev="$a"
@@ -155,20 +158,31 @@ done
 echo "$url $data" >> "$SANDBOX/curl.log"
 body="##" code=200
 case $url in
-    *Pre_Stage1.php)
-        n=$(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log")
-        body="${FAKE_GO:-##@GO}"
-        if [[ -n $FAKE_CHECKIN_N && $n -le $FAKE_CHECKIN_N ]]; then
-            body="$FAKE_CHECKIN_BODY"
-            echo "checkin-hold" >> "$SANDBOX/order.log"
+    *Pre_Stage1.php|*service/mc_checkin.php)
+        if [[ $data == *'&fwstage=1'* ]]; then
+            echo "stage" >> "$SANDBOX/order.log"
+            if [[ $FAKE_VERIFY == 1 ]]; then
+                body="${FAKE_PREPARE:-##@VERIFY}"
+                echo "prepare" >> "$SANDBOX/order.log"
+            else
+                body="${FAKE_STAGE:-##@GO}"
+            fi
         else
-            echo "checkin" >> "$SANDBOX/order.log"
+            n=$(grep -c -e 'Pre_Stage1.php' -e 'mc_checkin.php' "$SANDBOX/curl.log")
+            body="${FAKE_GO:-##@GO}"
+            if [[ -n $FAKE_CHECKIN_N && $n -le $FAKE_CHECKIN_N ]]; then
+                body="$FAKE_CHECKIN_BODY"
+                echo "checkin-hold" >> "$SANDBOX/order.log"
+            elif [[ $FAKE_VERIFY == 1 && $data == *'&firmware_verification=prepare'* ]]; then
+                body="${FAKE_PREPARE:-##@VERIFY}"
+                echo "prepare" >> "$SANDBOX/order.log"
+            elif [[ $FAKE_VERIFY == 1 && $data == *'&firmware_verification=admit'* ]]; then
+                body="${FAKE_ADMIT:-##@GO}"
+                echo "admit" >> "$SANDBOX/order.log"
+            else
+                echo "checkin" >> "$SANDBOX/order.log"
+            fi
         fi ;;
-    *service/mc_checkin.php)
-        # The firmware step of a multicast deploy. Anything else is wrong here:
-        # the check-in stub posts to Pre_Stage1.php.
-        [[ $data == *'&fwstage=1' ]] && echo "stage" >> "$SANDBOX/order.log"
-        body="${FAKE_STAGE:-##@GO}" ;;
     *service/taskerror.php)
         printf '%s' "$fields" >> "$SANDBOX/report.log"
         echo "report" >> "$SANDBOX/order.log" ;;
@@ -177,7 +191,13 @@ case $url in
             n=$(ls "$SANDBOX"/fwpost.* 2>/dev/null | wc -l)
             cp "${data#@}" "$SANDBOX/fwpost.$((n + 1))"
         fi
-        echo "post" >> "$SANDBOX/order.log" ;;
+        if [[ $data == @* ]] && grep -q '&firmware_verification=final' "${data#@}"; then
+            echo "final" >> "$SANDBOX/order.log"
+            body="${FAKE_FINAL_REPLY:-##@OBSERVED}"
+            code="${FAKE_FINAL_STATUS:-200}"
+        else
+            echo "post" >> "$SANDBOX/order.log"
+        fi ;;
 esac
 if [[ -n $out ]]; then
     printf '%s' "$body" > "$out"
@@ -269,6 +289,7 @@ reset() {
     esac
     FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST="" FAKE_UMOUNT_FAIL=""
     FAKE_META_WHY="" FAKE_GO="" FWAFTER="" FAKE_STAGE="" CONFIRM_REBOOT=""
+    FAKE_VERIFY="" FAKE_PREPARE="" FAKE_ADMIT="" FAKE_FINAL_REPLY="" FAKE_FINAL_STATUS=""
 }
 # The host restarts after a capsule run: /tmp is gone, the logs start again,
 # and the firmware applies each staged capsule. The ESP stays.
@@ -286,11 +307,13 @@ run() {
         set +u
         export PATH="$FWBIN:$STUBBIN:$PATH"
         export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL FAKE_META_WHY FAKE_GO FAKE_STAGE
+        export FAKE_VERIFY FAKE_PREPARE FAKE_ADMIT FAKE_FINAL_REPLY FAKE_FINAL_STATUS
         export ORDER_LOG="$SANDBOX/order.log"
-        unset FWUPD_UEFI_ESP_PATH fwfirst fwafter confirmreboot
+        unset FWUPD_UEFI_ESP_PATH fwfirst fwafter confirmreboot mc
         [[ -n $CONFIRM_REBOOT ]] && export confirmreboot="$CONFIRM_REBOOT"
         [[ -n $FWAFTER ]] && export fwafter="$FWAFTER"
         [[ -n $FWFIRST ]] && export fwfirst="$FWFIRST"
+        [[ $FWFIRST == mc ]] && export mc=yes
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" img=testimg
         bash "$SANDBOX/$1" < /dev/null
         echo "RC=$?"
@@ -369,22 +392,30 @@ why=$(in_order checkin scan post install scan post umount checkimgvar deploy)
 note "fwfirst=1, no capsule: check-in, firmware installs and posts, ESP unmounted, then the deploy" "$why"
 
 # 6. fwfirst=1, capsule staged: the host reboots, the task is not completed,
-# and the deploy does not start.
+# and the deploy does not start. Model the report token already loaded by FOS
+# from hostinfo. A fresh boot receives a different token for the same task.
 reset cod
 host_windows
 FWFIRST=1
+first_token=$(printf '%064d' 1)
+reboot_token=$(printf '%064d' 2)
+printf "export fogreporttoken='%s'\n" "$first_token" > "$SANDBOX/tmp/fogreport.vars"
 run fog.download
 why=$(in_order checkin scan post install scan post umount reboot)
 [[ $(count complete) -eq 0 && $(count deploy) -eq 0 ]] || why=$(join_why "$why" "completed or deployed after staging a capsule")
 esp_file EFI/fog/fwupdate-staged || why=$(join_why "$why" "no marker on the ESP")
 [[ $(count checkin) -eq 1 ]] || why=$(join_why "$why" "$(count checkin) check-ins")
-note "fwfirst=1, capsule staged: unmount, reboot, no completion, no deploy" "$why"
+[[ $(count reboot) -eq 1 ]] || why=$(join_why "$why" "expected exactly one reboot")
+grep -q "&fogreporttoken=$first_token" "$SANDBOX/fwpost.1" || why=$(join_why "$why" "first post did not carry its boot's report token")
+grep -q '&firmware_verification=final' "$SANDBOX"/fwpost.* && why=$(join_why "$why" "sent a final observation before reboot")
+note "fwfirst=1, capsule staged: advisory inventory, one reboot, no deploy" "$why"
 
 # 7. The next boot, marker present: the same deploy checks in, runs the second
 # pass (the capsule applied), removes the marker, posts the inventory, and the
 # deploy goes on. No second staging, no second reboot.
 next_boot applied
 FWFIRST=1
+printf "export fogreporttoken='%s'\n" "$reboot_token" > "$SANDBOX/tmp/fogreport.vars"
 run fog.download
 why=$(in_order checkin scan post umount checkimgvar deploy)
 esp_file EFI/fog/fwupdate-staged && why=$(join_why "$why" "the marker is still on the ESP")
@@ -392,7 +423,74 @@ esp_file EFI/fog/fwupdate-staged && why=$(join_why "$why" "the marker is still o
 [[ $OUT == *"Checking the capsules staged before the reboot"* ]] || why=$(join_why "$why" "no second pass")
 [[ $(count post) -ge 1 ]] || why=$(join_why "$why" "no inventory post")
 [[ $(order) == *"deploy mounts=0 " ]] || why=$(join_why "$why" "the ESP was still mounted at the deploy")
-note "fwfirst=1, marker present: second pass, marker removed, inventory posted, the deploy goes on" "$why"
+grep -q "&fogreporttoken=$reboot_token" "$SANDBOX/fwpost.1" || why=$(join_why "$why" "the rebooted host did not report with its current token")
+grep -q -e "&fogreporttoken=$first_token" -e '&firmware_verification=final' "$SANDBOX"/fwpost.* && why=$(join_why "$why" "the legacy path sent a stale token or a final report")
+note "fwfirst=1, marker present: new token on the advisory report, no second reboot, then deploy" "$why"
+
+# A required verification prepares on each boot and keeps the final scan and
+# imaging admission after the capsule reboot. Tokens stand in for hostinfo.
+reset nocap
+host_windows
+FWFIRST=1
+FAKE_VERIFY=1
+run fog.download
+why=$(in_order prepare scan post install scan post umount scan final admit checkimgvar deploy)
+[[ $(count reboot) -eq 0 && $(count final) -eq 1 ]] || why=$(join_why "$why" "the same-boot update did not finish before its one final observation")
+note "verification required: a firmware update without reboot finishes before the final scan" "$why"
+
+reset cod
+host_windows
+FWFIRST=1
+FAKE_VERIFY=1
+printf "export fogreporttoken='%s'\n" "$first_token" > "$SANDBOX/tmp/fogreport.vars"
+run fog.download
+why=$(in_order prepare scan post install scan post umount reboot)
+[[ $(count reboot) -eq 1 && $(count admit) -eq 0 && $(count final) -eq 0 && $(count deploy) -eq 0 ]] || why=$(join_why "$why" "the first boot did not stop at one reboot")
+grep -q "firmware_verification=prepare&fogreporttoken=$first_token" "$SANDBOX/curl.log" || why=$(join_why "$why" "preparation did not use this boot's token")
+note "verification required: prepare and reboot without a final scan or admission" "$why"
+
+next_boot applied
+printf "export fogreporttoken='%s'\n" "$reboot_token" > "$SANDBOX/tmp/fogreport.vars"
+run fog.download
+why=$(in_order prepare scan post umount scan final admit checkimgvar deploy)
+[[ $(count reboot) -eq 0 && $(count "install uefi_capsule") -eq 0 && $(count final) -eq 1 && $(count admit) -eq 1 ]] || why=$(join_why "$why" "unexpected reboot, install, final report, or admission count")
+grep -q "firmware_verification=prepare&fogreporttoken=$reboot_token" "$SANDBOX/curl.log" || why=$(join_why "$why" "preparation did not run with the new token")
+grep -q "firmware_verification=admit&fogreporttoken=$reboot_token" "$SANDBOX/curl.log" || why=$(join_why "$why" "admission did not use the new token")
+grep -q "&fogreporttoken=$reboot_token&firmware_verification=final" "$SANDBOX"/fwpost.* || why=$(join_why "$why" "the final observation did not use the new token")
+note "verification required: reprepare on the next boot, report, then admit without rebooting again" "$why"
+
+reset nocap
+host_windows
+FAKE_VERIFY=1
+FAKE_PREPARE='##@VERIFY nofirmware'
+FAKE_FINAL_REPLY='##'
+run fog.download
+why=$(in_order prepare scan final report)
+[[ $(count admit) -eq 0 && $(count deploy) -eq 0 ]] || why=$(join_why "$why" "a legacy report acknowledgment let the deploy continue")
+note "verification required: no admission after an unacknowledged final report" "$why"
+
+reset nocap
+host_windows
+FAKE_VERIFY=1
+FAKE_PREPARE='##@VERIFY nofirmware'
+FAKE_FINAL_REPLY='##'
+FAKE_FINAL_STATUS=409
+run fog.download
+why=$(in_order prepare scan final admit checkimgvar deploy)
+[[ $(count report) -eq 0 ]] || why=$(join_why "$why" "the report conflict was treated as a failed deployment")
+note "verification required: a conflicting repeat leaves the admission decision to Core" "$why"
+
+reset nocap
+host_windows
+FWFIRST=mc
+FAKE_VERIFY=1
+FAKE_PREPARE='##@VERIFY nofirmware'
+FAKE_ADMIT='##@FAIL The installed firmware is below the minimum'
+run fog.download
+why=$(in_order stage prepare scan final admit report)
+[[ $(count install) -eq 0 && $(count reboot) -eq 0 && $(count deploy) -eq 0 ]] || why=$(join_why "$why" "a refused participant updated, rebooted, or reached imaging")
+[[ $OUT == *"The installed firmware is below the minimum"* ]] || why=$(join_why "$why" "no server refusal reason")
+note "multicast verification required: an observed report alone does not admit a participant" "$why"
 
 # 8. A failed install still deploys: the device keeps its old version.
 reset nocap

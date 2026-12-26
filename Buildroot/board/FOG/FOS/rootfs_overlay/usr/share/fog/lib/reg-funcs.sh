@@ -3,6 +3,10 @@
 #
 # Source it after funcs.sh. fogLogin() needs callServer, $web, $sysuuid and
 # $mac from the caller.
+#
+# A kernel-line variable is exported, and a login must not reach the environment
+# of another program. So the names that hold it are not exported.
+export -n user64 pass64
 user64=""
 pass64=""
 fogAuthed=""
@@ -17,8 +21,8 @@ fogLogin() {
     local ret=""
     local retry=3
     # Local, so the plaintext password does not outlive this function.
-    local username=""
-    local password=""
+    local +x username=""
+    local +x password=""
     while [[ ! $retry -eq 0 ]]; do
         echo " * Enter FOG GUI Username and Password"
         echo -n "    Username: "
