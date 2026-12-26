@@ -83,6 +83,7 @@ export PATH="$STUBBIN:$PATH"
 . "$SANDBOX/funcs.sh" >/dev/null 2>&1
 runPartprobe() { :; }
 saveSfdiskPartitions() { echo "saveSfdisk $*" >> "$SANDBOX/saves"; }
+saveLocalTableCopy() { :; }
 # Record the error and end the case, as the real handleError ends the task.
 handleError() { echo "handleError: $*" >> "$SANDBOX/errors"; exit 1; }
 # handleWarning reports type=warning to the Task Log and sleeps a minute; record it.

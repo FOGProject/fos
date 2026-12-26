@@ -172,6 +172,8 @@ beginUpload() {
                 echo " * Moving Partitions on disk $hd"
                 debugPause
                 saveSfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
+                local movedtablefile="/tmp/before-move.partitions"
+                saveLocalTableCopy "$hd" "$movedtablefile"
                 prevPart=""
                 for part in $parts; do
                     movePartition "$part" "$prevPart"
@@ -186,7 +188,9 @@ beginUpload() {
             if [[ $hasgpt -eq 1 ]]; then
                 echo " * Moving Partitions back on disk $hd"
                 debugPause
-                applySfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
+                # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut
+                applySfdiskPartitions "$hd" "$movedtablefile"
+                sameSfdiskPartitions "$hd" "$movedtablefile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
             fi
             applyLVMMinimumSizes "$hd" 1 "$imagePath"
             echo " * Processing Hard Disk: $hd"
