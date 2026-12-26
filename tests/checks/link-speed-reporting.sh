@@ -10,10 +10,9 @@
 # status line. Three things have to hold:
 #
 #   * a known speed (read from /sys/class/net/<iface>/speed, the interface
-#     found by its MAC, case-insensitive) is appended to a seven-field line;
+#     found by its MAC, case-insensitive) is appended to the seven-field line;
 #   * an unknown speed (-1, empty, not a number, no matching interface) sends
-#     the line unchanged;
-#   * a line that is not exactly seven fields is never altered, speed or not.
+#     the line unchanged.
 #
 # Mechanism mirrors tests/checks/status-reporting.sh: a sandbox copy of the
 # shipped reporter with its /tmp path and sysfs root rewritten, a PATH-shadowed
@@ -28,7 +27,7 @@ REPORTER="$REPO_BIN/fog.statusreporter"
 export SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
 
-STATUSFILE="$SANDBOX/status.fog"
+JSONFILE="$SANDBOX/partclone.json"
 POSTLOG="$SANDBOX/posts"
 NETSYS="$SANDBOX/net"
 STUBBIN="$SANDBOX/bin"
@@ -61,11 +60,12 @@ note() {
 }
 
 MAC="02:00:00:00:0E:11"
-SEVEN='108.53MB/min@00:01:23@00:04:17@12.50 GiB@44.20 GiB@ 28.28@47458910208'
-SIX='108.53MB/min@00:01:23@00:04:17@12.50 GiB@44.20 GiB@ 28.28'
-EIGHT="$SEVEN@5"
+# A document that a real partclone 0.3.56 wrote during a capture, and the line
+# FOG's partclone patch wrote for the same counters.
+DOC="$HERE/fixtures/partclone-json/capture-running.json"
+SEVEN='  2.96GB@00:00:03@00:00:08@141.00 MiB@8.000 GiB@ 26.58@8589934592.000000'
 
-sed -e "s#^statusfile=.*#statusfile=\"$STATUSFILE\"#" \
+sed -e "s#^jsonfile=.*#jsonfile=\"$JSONFILE\"#" \
     -e "s#^netsys=.*#netsys=\"$NETSYS\"#" \
     -e "s#^minpostsecs=.*#minpostsecs=0#" \
     "$REPORTER" > "$SANDBOX/fog.statusreporter"
@@ -75,17 +75,17 @@ firstStatus() {
     awk '/^status=/ { sub(/^status=/, ""); print; exit }' "$POSTLOG" | base64 -d 2>/dev/null
 }
 
-# run <speed-file-content|-> <status line> [iface mac]
+# run <speed-file-content|-> [iface mac] [reporter mac]
 # A fake sysfs with one interface (eth0) whose address is <iface mac>. A "-"
 # for the speed leaves the speed file absent, as a down link does.
 run() {
-    local speed="$1" line="$2" ifmac="${3:-$MAC}" repmac="${4:-$MAC}"
+    local speed="$1" ifmac="${2:-$MAC}" repmac="${3:-$MAC}"
     rm -rf "$NETSYS"; mkdir -p "$NETSYS/lo" "$NETSYS/eth0"
     printf '00:00:00:00:00:00\n' > "$NETSYS/lo/address"
     printf '%s\n' "$ifmac" > "$NETSYS/eth0/address"
     [[ $speed != "-" ]] && printf '%s\n' "$speed" > "$NETSYS/eth0/speed"
     : > "$POSTLOG"
-    printf '%s\n' "$line" > "$STATUSFILE"
+    cp "$DOC" "$JSONFILE"
     PATH="$STUBBIN:$PATH" bash "$SANDBOX/fog.statusreporter" "$repmac" "http://fog.example/fog/" &
     local pid=$!
     sleep 2
@@ -100,42 +100,36 @@ check() {
     [[ $got == "$2" ]] && note "$1" "" || note "$1" "got '$got'"
 }
 
-run 1000 "$SEVEN"
-check "1. speed 1000 appends @1000 to a seven-field line" "$SEVEN@1000"
+run 1000
+check "1. speed 1000 appends @1000 to the seven-field line" "$SEVEN@1000"
 
-run 1000 "$SEVEN" "02:00:00:00:0e:11"
+run 1000 "02:00:00:00:0e:11"
 check "2. the interface is matched on its MAC, case-insensitive" "$SEVEN@1000"
 
-run -1 "$SEVEN"
+run -1
 check "3. speed -1 (unknown) leaves the line unchanged" "$SEVEN"
 
-run 0 "$SEVEN"
+run 0
 check "4. speed 0 leaves the line unchanged" "$SEVEN"
 
-run "" "$SEVEN"
+run ""
 check "5. an empty speed leaves the line unchanged" "$SEVEN"
 
-run fast "$SEVEN"
+run fast
 check "6. a non-numeric speed leaves the line unchanged" "$SEVEN"
 
-run - "$SEVEN"
+run -
 check "7. an unreadable speed leaves the line unchanged" "$SEVEN"
 
-run 1000 "$SEVEN" "02:00:00:00:99:99"
+run 1000 "02:00:00:00:99:99"
 check "8. no interface with this MAC leaves the line unchanged" "$SEVEN"
 
-run 1000 "$SIX"
-check "9. a six-field line is never altered" "$SIX"
-
-run 1000 "$EIGHT"
-check "10. an eight-field line is never altered" "$EIGHT"
-
 # funcs.sh joins every MAC with '|' when the kernel line names none.
-run 1000 "$SEVEN" "$MAC" "aa:bb:cc:dd:ee:ff|$MAC"
-check "11. a '|'-joined MAC list matches the interface of any one MAC" "$SEVEN@1000"
+run 1000 "$MAC" "aa:bb:cc:dd:ee:ff|$MAC"
+check "9. a '|'-joined MAC list matches the interface of any one MAC" "$SEVEN@1000"
 
-run 1000 "$SEVEN" "$MAC" "02:00:00:00:0E:1"
-check "12. a MAC that is only a prefix of the interface's does not match" "$SEVEN"
+run 1000 "$MAC" "02:00:00:00:0E:1"
+check "10. a MAC that is only a prefix of the interface's does not match" "$SEVEN"
 
 echo
 echo "passed: $PASS   failed: $FAIL"

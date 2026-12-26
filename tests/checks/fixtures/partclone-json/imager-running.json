@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "timestamp": 1798248564,
+  "partclone": {
+    "version": "0.3.56",
+    "git_version": "155bd7f4",
+    "action": "clone",
+    "state": "running",
+    "source": "raw.img",
+    "target": "fifo",
+    "filesystem": "raw",
+    "block_size": 512,
+    "device_size": { "blocks": 819200, "bytes": 419430400 },
+    "space_in_use": { "blocks": 819200, "bytes": 419430400 },
+    "free_space": { "blocks": 0, "bytes": 0 },
+    "progress": {
+      "current_block": 288768,
+      "copied_blocks": 288768,
+      "total_block": 819200,
+      "data_percent": 35.25,
+      "total_percent": 35.25,
+      "rate_bytes_per_sec": 49283072,
+      "elapsed_sec": 3,
+      "remaining_sec": 5
+    }
+  }
+}
