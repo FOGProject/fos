@@ -4437,11 +4437,16 @@ completeTasking() {
 correctVistaMBR() {
     local disk="$1"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # The correction is for the partition entry of an MBR disk. On a GPT disk
+    # that entry is the protective one (type ee) and must stay as it is.
+    [[ $(xxd -s 450 -l 1 -p "$disk" 2>/dev/null) == ee ]] && return 0
     dots "Correcting Vista MBR"
     dd if=$disk of=/tmp.mbr count=1 bs=512 >/dev/null 2>&1
     checkStatus $? "silent" "Could not create backup (${FUNCNAME[0]})\n   Args Passed: $*"
-    xxd /tmp.mbr /tmp.mbr.txt >/dev/null 2>&1
-    checkStatus $? "silent" "xxd command failed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # fogmbrfix counts characters and expects 7 digits before the colon. xxd
+    # prints 8 since vim 8, which moved every change to the wrong byte.
+    xxd /tmp.mbr 2>/dev/null | sed 's/^0\([0-9a-f]\{7\}:\)/\1/' > /tmp.mbr.txt
+    checkStatus "${PIPESTATUS[0]}" "silent" "xxd command failed (${FUNCNAME[0]})\n   Args Passed: $*"
     rm /tmp.mbr >/dev/null 2>&1
     checkStatus $? "silent" "Couldn't remove /tmp.mbr file (${FUNCNAME[0]})\n   Args Passed: $*"
     fogmbrfix /tmp.mbr.txt /tmp.mbr.fix.txt >/dev/null 2>&1
