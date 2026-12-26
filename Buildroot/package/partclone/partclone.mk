@@ -13,6 +13,11 @@ PARTCLONE_DEPENDENCIES += host-pkgconf host-gettext util-linux e2fsprogs liburcu
 PARTCLONE_CONF_OPTS = --enable-static-linking --enable-xfs --enable-btrfs --enable-ntfs --enable-extfs --enable-fat --enable-hfsp --enable-apfs --enable-ncursesw --enable-f2fs --disable-xxhash
 PARTCLONE_EXTRA_LIBS = -ldl -latomic
 PARTCLONE_CONF_ENV += LIBS="$(PARTCLONE_EXTRA_LIBS)"
+# The torrent mode, which FOS does not use, makes a SHA-1 with the EVP functions
+# of OpenSSL when configure finds them. In a static build they bring all of
+# libcrypto into each program: 59 MB more in the memory of every client. Without
+# this function it calls SHA1_Update(), as in 0.3.47.
+PARTCLONE_CONF_ENV += ac_cv_func_EVP_MD_CTX_reset=no
 
 # The image has no use for partclone's docs or tests, and they are not built.
 # This is a hook and not a patch file, so a new version needs no rebase. It
