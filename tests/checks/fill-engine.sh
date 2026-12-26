@@ -289,6 +289,8 @@ old_case "dos: btrfs last, no room: not refused" "$SANDBOX/btrfs" "$SANDBOX/btrf
 printf "$m/dev/sdb1 : start= 2048, size= 44998656, type=83\n/dev/sdb2 : start= 45000704, size= 16777216, type=82\n" > "$SANDBOX/swap"
 sed '/sdb1/s/44998656/35651584/' "$SANDBOX/swap" > "$SANDBOX/swap.min"
 old_case "dos: swap last, no room: not refused" "$SANDBOX/swap" "$SANDBOX/swap.min" 50000000 "2048,35651584 35653632,14346240"
+printf "$m/dev/sdb1 : start= 63, size= 2048, type=83\n/dev/sdb4 : start= 2111, size= 151001, type=f\n/dev/sdb5 : start= 2112, size= 151000, type=83\n" > "$SANDBOX/ebr"
+old_case "dos: a logical 1 sector after the extended start: not refused" "$SANDBOX/ebr" "$SANDBOX/ebr" 153112 "63,2048 2172,150530 2174,150528"
 grep -v lba: "$SANDBOX/lba.gpt" > "$SANDBOX/nolba.gpt"
 old_case "gpt: no lba lines: the table as before" "$SANDBOX/nolba.gpt" "$SANDBOX/nolba.gpt" 11000948 "2048,1048576 1050624,9950208"
 

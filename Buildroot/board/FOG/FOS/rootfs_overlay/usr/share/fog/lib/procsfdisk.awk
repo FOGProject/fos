@@ -724,7 +724,7 @@ function below_minimum(partition_names, partitions, pName) {
 # disk_end is the exclusive upper bound for the end of a partition.
 # old_lastlba is the last-lba of the original table.
 # The rest is locally scoped
-function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old_lastlba, pName, quantum, p_size, p_minsize, excess, room, most, take, backup_start, containers, logicals) {
+function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old_lastlba, pName, quantum, p_size, p_minsize, excess, room, most, take, backup_start, containers, logicals, ext_start) {
     quantum = int(SECTOR_SIZE);
     # The backup GPT is 16 KiB of entries and the header.
     backup_start = int(diskSize);
@@ -796,6 +796,16 @@ function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old
         partitions[pName, "start"] = partitions[pName, "old_start"];
         partitions[pName, "size"] = partitions[pName, "old_size"];
         if (partitions[pName, "start"] + partitions[pName, "size"] > backup_start) {
+            return 0;
+        }
+        if (label != "gpt" && is_extended(partitions[pName, "type"])) {
+            ext_start = partitions[pName, "start"];
+        }
+    }
+    # check_partition() wants 2 sectors between the start of the extended
+    # partition and a logical one. sfdisk accepts 1, so an original can have it.
+    for (pName in partition_names) {
+        if (containers && int(partitions[pName, "number"]) > 4 && int(partitions[pName, "start"]) < int(ext_start) + 2) {
             return 0;
         }
     }
