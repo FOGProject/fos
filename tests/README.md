@@ -44,8 +44,9 @@ tests/golden/run.sh check     # regenerate and assert byte-identical to the fixt
 tests/golden/run.sh print     # dump current output to stdout
 ```
 
-Covered: every `*FileName()` output string, the `doInventory` dmidecode and
-base64 blocks, and the `changeHostname` registry `EOFREG` file contents.
+Covered: every `*FileName()` output string, and the `doInventory` dmidecode and
+base64 blocks. `tests/checks/hostname.sh` pins the registry commands of
+`changeHostname`.
 
 The library hardcodes `/usr/share/fog/lib` paths and calls hardware tools, so
 the harness sources a sandbox copy with those paths rewritten and the external
@@ -923,6 +924,16 @@ tests/checks/fast-startup-off.sh
                               # captured output (fixtures/fast-startup-off/).
                               # With a real reged on PATH it also runs on real
                               # hives
+tests/checks/hostname.sh      # the host name that a deploy writes into Windows:
+                              # only partitions that this deploy wrote are
+                              # mounted; the control set that Windows starts
+                              # with, and 001; Done means a read back of the
+                              # new name; a missing key writes nothing; a
+                              # failure, a failed mount too, is one warning
+                              # and the deploy goes on. Also the message of
+                              # clearMountedDevices(). Same sandbox
+                              # (tests/lib/deploy-end.sh) and the same kind of
+                              # reged double as fast-startup-off.sh
 tests/checks/os-class.sh
                               # osClass (ADR-0022): a truth table of the osid
                               # lists each site had before the change, run

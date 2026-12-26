@@ -1,0 +1,1529 @@
+### change before 0
+< cd \Select
+< hex Current
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+### change before 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### change before 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### change before 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### change before 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### change before 2
+< cd \ControlSet001\Services\Tcpip\Parameters
+< ed NV Hostname
+< NEWNAME
+< ed Hostname
+< NEWNAME
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< ed ComputerName
+< NEWNAME
+< q
+< y
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> EDIT: <NV Hostname> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+\ControlSet001\Services\Tcpip\Parameters> EDIT: <Hostname> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+\ControlSet001\Services\Tcpip\Parameters> 
+(...)\Control\ComputerName\ComputerName> EDIT: <ComputerName> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+ 0  <change>
+Commit changes to registry? (y/n) [n] :  0  <change> - OK 
+### change done 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### change done 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### change done 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### change done 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### same before 0
+< cd \Select
+< hex Current
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+### same before 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### same before 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### same before 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### same before 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \Select
+< hex Current
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  02 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \ControlSet002\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet002\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+\ControlSet002\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+\ControlSet002\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet002\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet002\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \ControlSet002\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \ControlSet002\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \ControlSet002\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### set2 before 2
+< cd \ControlSet002\Services\Tcpip\Parameters
+< ed NV Hostname
+< NEWNAME
+< ed Hostname
+< NEWNAME
+< cd \ControlSet002\Control\ComputerName\ComputerName
+< ed ComputerName
+< NEWNAME
+< cd \ControlSet001\Services\Tcpip\Parameters
+< ed NV Hostname
+< NEWNAME
+< ed Hostname
+< NEWNAME
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< ed ComputerName
+< NEWNAME
+< q
+< y
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet002\Services\Tcpip\Parameters> EDIT: <NV Hostname> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+\ControlSet002\Services\Tcpip\Parameters> EDIT: <Hostname> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+\ControlSet002\Services\Tcpip\Parameters> 
+(...)\Control\ComputerName\ComputerName> EDIT: <ComputerName> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+(...)\Control\ComputerName\ComputerName> 
+\ControlSet001\Services\Tcpip\Parameters> EDIT: <NV Hostname> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+\ControlSet001\Services\Tcpip\Parameters> EDIT: <Hostname> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+\ControlSet001\Services\Tcpip\Parameters> 
+(...)\Control\ComputerName\ComputerName> EDIT: <ComputerName> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+ 0  <set2>
+Commit changes to registry? (y/n) [n] :  0  <set2> - OK 
+### set2 done 0
+< cd \ControlSet002\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet002\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet002\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet002\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet002\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet002\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### set2 done 0
+< cd \ControlSet002\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### set2 done 0
+< cd \ControlSet002\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### set2 done 0
+< cd \ControlSet002\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### set2 done 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### set2 done 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### set2 done 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### set2 done 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen before 0
+< cd \Select
+< hex Current
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen before 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 6 [0x6]
+:00000  50 00 43 00 00 00                               P.C...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 6 [0x6]
+:00000  50 00 43 00 00 00                               P.C...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen before 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen before 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen before 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 6 [0x6]
+:00000  50 00 43 00 00 00                               P.C...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen before 2
+< cd \ControlSet001\Services\Tcpip\Parameters
+< ed NV Hostname
+< ABCDEFGHIJKLMNO
+< ed Hostname
+< ABCDEFGHIJKLMNO
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< ed ComputerName
+< ABCDEFGHIJKLMNO
+< q
+< y
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> EDIT: <NV Hostname> of type REG_SZ (1) with length 6 [0x6]
+[ 0]: PC
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: PC
+-> 
+\ControlSet001\Services\Tcpip\Parameters> EDIT: <Hostname> of type REG_SZ (1) with length 6 [0x6]
+[ 0]: PC
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: PC
+-> 
+\ControlSet001\Services\Tcpip\Parameters> 
+(...)\Control\ComputerName\ComputerName> EDIT: <ComputerName> of type REG_SZ (1) with length 6 [0x6]
+[ 0]: PC
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: PC
+-> 
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+ 0  <fifteen>
+Commit changes to registry? (y/n) [n] :  0  <fifteen> - OK 
+### fifteen done 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 32 [0x20]
+:00000  41 00 42 00 43 00 44 00 45 00 46 00 47 00 48 00 A.B.C.D.E.F.G.H.
+:00010  49 00 4A 00 4B 00 4C 00 4D 00 4E 00 4F 00 00 00 I.J.K.L.M.N.O...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 32 [0x20]
+:00000  41 00 42 00 43 00 44 00 45 00 46 00 47 00 48 00 A.B.C.D.E.F.G.H.
+:00010  49 00 4A 00 4B 00 4C 00 4D 00 4E 00 4F 00 00 00 I.J.K.L.M.N.O...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen done 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen done 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### fifteen done 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 32 [0x20]
+:00000  41 00 42 00 43 00 44 00 45 00 46 00 47 00 48 00 A.B.C.D.E.F.G.H.
+:00010  49 00 4A 00 4B 00 4C 00 4D 00 4E 00 4F 00 00 00 I.J.K.L.M.N.O...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### nokeys before 0
+< cd \Select
+< hex Current
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+### nokeys before 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeys before 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeys before 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeys before 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \Select
+< hex Current
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  02 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \ControlSet002\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\Services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \ControlSet002\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \ControlSet002\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \ControlSet002\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\Control\ComputerName\ComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4F 00 4C 00 44 00 4E 00 41 00 4D 00 45 00 00 00 O.L.D.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset before 2
+< cd \ControlSet001\Services\Tcpip\Parameters
+< ed NV Hostname
+< NEWNAME
+< ed Hostname
+< NEWNAME
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< ed ComputerName
+< NEWNAME
+< q
+< y
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> EDIT: <NV Hostname> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+\ControlSet001\Services\Tcpip\Parameters> EDIT: <Hostname> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+\ControlSet001\Services\Tcpip\Parameters> 
+(...)\Control\ComputerName\ComputerName> EDIT: <ComputerName> of type REG_SZ (1) with length 16 [0x10]
+[ 0]: OLDNAME
+
+Now enter new strings, one by one.
+Enter nothing to keep old.
+[ 0]: OLDNAME
+-> 
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+ 0  <nokeyset>
+Commit changes to registry? (y/n) [n] :  0  <nokeyset> - OK 
+### nokeyset done 0
+< cd \ControlSet002\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\Services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset done 0
+< cd \ControlSet002\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset done 0
+< cd \ControlSet002\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset done 0
+< cd \ControlSet002\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet002\Control\ComputerName\ComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset done 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\ControlSet001\Services\Tcpip\Parameters> Value <NV Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> Value <Hostname> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <NV HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> cat_vk: No such value <HostName>
+
+\ControlSet001\Services\Tcpip\Parameters> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset done 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset done 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### nokeyset done 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_SZ (1), data length 16 [0x10]
+:00000  4E 00 45 00 57 00 4E 00 41 00 4D 00 45 00 00 00 N.E.W.N.A.M.E...
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!
+### dword before 0
+< cd \Select
+< hex Current
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+\Select> Value <Current> of type REG_DWORD (4), data length 4 [0x4]
+:00000  01 00 00 00                                     ....
+
+
+\Select> 
+Hives that have changed:
+ #  Name
+None!
+### dword before 0
+< cd \ControlSet001\Services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### dword before 0
+< cd \ControlSet001\services\Tcpip\Parameters
+< hex NV Hostname
+< hex Hostname
+< hex NV HostName
+< hex HostName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\services\Tcpip\Parameters not found!
+
+> cat_vk: No such value <NV Hostname>
+
+> cat_vk: No such value <Hostname>
+
+> cat_vk: No such value <NV HostName>
+
+> cat_vk: No such value <HostName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### dword before 0
+< cd \ControlSet001\Control\ComputerName\ActiveComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> Key \ControlSet001\Control\ComputerName\ActiveComputerName not found!
+
+> cat_vk: No such value <ComputerName>
+
+> 
+Hives that have changed:
+ #  Name
+None!
+### dword before 0
+< cd \ControlSet001\Control\ComputerName\ComputerName
+< hex ComputerName
+< q
+reged version 0.1 140201, (c) Petter N Hagen
+Simple registry editor. ? for help.
+
+> 
+(...)\Control\ComputerName\ComputerName> Value <ComputerName> of type REG_DWORD (4), data length 4 [0x4]
+:00000  00 00 00 00                                     ....
+
+
+(...)\Control\ComputerName\ComputerName> 
+Hives that have changed:
+ #  Name
+None!

@@ -60,8 +60,9 @@ unknown osid still aborts (ADR-0003). See FOGProject/fog-plugins#43.
   has no `99` or `other` arm, so for osid 99 `regfile` stays empty and no
   registry is written, on the base and now. What 99 keeps is the NTFS mount:
   `changeHostname` mounts each NTFS partition with `ntfs-3g -o
-  remove_hiberfile,rw`, which removes `hiberfil.sys`. A failed mount aborts
-  through `checkStatus` and `handleError`. 50 and 51 share a class, so a class
+  remove_hiberfile,rw`, which removes `hiberfil.sys`. (Since this ADR, it
+  mounts only the partitions that the deploy wrote, and a failed mount is a
+  warning.) 50 and 51 share a class, so a class
   test cannot keep 51. For osid 51 (Chromium OS), `changeHostname` no longer
   runs after a deploy, so the NTFS mount and the hiberfile removal are lost.
   It never wrote a registry.
