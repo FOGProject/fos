@@ -959,11 +959,67 @@ t_writes() {
         "   Not removed Boot0001 (ubuntu): the firmware refused. It is no longer in the boot order|0003 000E| * UEFI boot entries: 2 removed, 14 kept, 1 not removed|0000,0002"
 }
 
+# ---- pre-existing orphaned system entries -----------------------------------
+
+t_orphans() {
+    local extended='cleanbootentries=1 cleanorphanedbootentries=1'
+    local rockyId=0a1b2c3d-4e5f-4601-8273-94a5b6c7d8e9 hexEntry=""
+    fresh
+    table after sdb sdb1=$OTHER
+    CMDLINE="$extended" deploy
+    check "extended also removes Rocky, whose known loader was already orphaned" \
+        "$(gone)|$(line 000F)" \
+        "0001 0003 000E 000F|   Removed Boot000F (rocky): its known system loader references a partition on no connected disk"
+    check "extended preserves the relative order and uses one BootOrder write" \
+        "$(bootorder)|$(calls '^WRITE')" "0000,0002,0005,0006,0007,0008,0009,000A,000B,000C,000D,0010,0011|1"
+
+    fresh
+    CMDLINE="$extended" deploy
+    check "an unreadable second disk blocks extra removals only" "$(gone)|$(line 000F)" \
+        "0001 0003 000E|   Kept Boot000F (rocky): FOS cannot account for all connected disks"
+
+    fresh
+    table after sdb sdb1=$OTHER
+    setvar BootNext 070000000f00
+    CMDLINE="$extended" deploy
+    check "BootNext protects a known orphan" "$(gone)|$(line 000F)" \
+        "0001 0003 000E|   Kept Boot000F (rocky): the next start uses it"
+
+    fresh 0002 000F
+    table after sdb sdb1=$rockyId
+    CMDLINE="$extended" deploy
+    check "a partition found directly on another disk protects the entry" "$(line 000F)|$(touched)" \
+        "   Kept Boot000F (rocky): its partition is on a connected disk|0|"
+
+    fresh 0002 000F
+    table after sdb sdb1=$OTHER
+    hexEntry=$(hex Boot000F)
+    setvar Boot000F "${hexEntry//7300680069006d00/74006f006f006c00}"
+    CMDLINE="$extended" deploy
+    check "an unrecognized EFI path is kept" "$(line 000F)|$(touched)" \
+        "   Kept Boot000F (rocky): it is not a known system loader with a short GPT device path|0|"
+
+    fresh 0000 0002
+    table after sdb sdb1=$OTHER
+    table after sda sda2=$ROOT
+    devices <<< "/dev/sda disk - -
+/dev/sda2 part /dev/sda $ROOT
+/dev/sdb disk - -
+/dev/sdb1 part /dev/sdb $OTHER"
+    CMDLINE="$extended" deploy
+    check "a missing Windows Boot Manager partition is eligible" "$(gone)|$(bootorder)" "0000|0002"
+
+    fresh
+    table after sdb sdb1=$OTHER
+    CMDLINE='cleanorphanedbootentries=1' deploy
+    check "the additional flag alone does not run cleanup" "$(touched)" "0|"
+}
+
 # ---- run --------------------------------------------------------------------
 
 out="$(mktemp -d)" || exit 1
 trap 'rm -rf "${out:?}"' EXIT
-sections="main callers file forms proof order writes"
+sections="main callers file forms proof order writes orphans"
 for t in $sections; do
     (
         sandbox

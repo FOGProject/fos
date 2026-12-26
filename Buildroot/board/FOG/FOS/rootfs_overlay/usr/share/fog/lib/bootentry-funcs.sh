@@ -12,6 +12,9 @@
 #     now, or
 #   - its partition is on a target disk now, and its boot file is not on it.
 #
+# With cleanorphanedbootentries=1, also remove a known OS loader whose GPT
+# partition is absent from every connected disk that FOS can account for.
+#
 # Everything else stays, each with its reason. Nothing here calls handleError or
 # handleWarning: a failed cleanup is a line in the task log, never a failed
 # deploy.
@@ -42,12 +45,13 @@ declare -gA beOldIds=()
 # The wait for the lock ends after 30 seconds. A process that a post-download
 # script left behind can hold it, and the deploy still has to complete.
 #
-# $1 is the disk
+# $1 is the disk; $2 is "strict" for an absence check across all disks.
 beReadTable() {
-    local disk="$1" errfile="/tmp/.be-sfdisk" json="" out="" line="" label=""
+    local disk="$1" strict="${2-}" errfile="/tmp/.be-sfdisk" json="" out="" line="" label=""
     beTableState="failed"
     beTableIds=()
     if json=$(LC_ALL=C flock -w 30 "$disk" sfdisk -J "$disk" 2>"$errfile"); then
+        [[ $strict != strict || ! -s $errfile ]] || return 0
         # No output at all is no JSON, but jq exits 0 on it.
         [[ -n $json ]] || return 0
         out=$(jq -r '.partitiontable
@@ -62,12 +66,16 @@ beReadTable() {
             elif [[ $line == protective ]]; then
                 beTableIds=()
                 return 0
-            else
-                beIsId "${line%% *}" && beTableIds+=("$beId ${line#* }")
+            elif beIsId "${line%% *}"; then
+                beTableIds+=("$beId ${line#* }")
+            elif [[ $strict == strict ]]; then
+                return 0
             fi
         done <<< "$out"
+        [[ $strict != strict || $label == gpt || $label == dos ]] || return 0
         [[ -n $label ]] && beTableState="read"
     elif grep -q 'does not contain a recognized partition table' "$errfile" 2>/dev/null; then
+        [[ $strict != strict ]] || return 0
         # The same message can hide a disk that gives read errors.
         dd if="$disk" of=/dev/null bs=1M count=1 >/dev/null 2>&1 && beTableState="none"
     fi
@@ -215,11 +223,12 @@ beReadPointer() {
 #   beOdd      1 when the path has a form that FOS does not check
 #   beGpt      1 when the hard disk node holds a GPT partition ID (beEntryId)
 #   beFileHex  the data of the file node, empty when there is none
+#   beShortHd  1 when the device path starts directly with the hard disk node
 # The partition number, start and size are not read: a resized deploy can
 # change them and keep the ID.
 beParseEntry() {
     local hex="$1" pos=20 end=0 type="" len=0 body=""
-    beAttrs=0 beLabel="" beDiskNodes=0 beForeign=0 beOdd=0 beGpt=0 beEntryId="" beFileHex=""
+    beAttrs=0 beLabel="" beDiskNodes=0 beForeign=0 beOdd=0 beGpt=0 beEntryId="" beFileHex="" beShortHd=0
     # 8192 bytes at most; attributes, option attributes, path length, label end.
     ((${#hex} <= 16384 && ${#hex} >= 24)) || return 1
     [[ ${hex:0:8} == 07000000 ]] || return 1
@@ -238,6 +247,7 @@ beParseEntry() {
     ((pos += 4))
     end=$((pos + len * 2))
     ((end <= ${#hex})) || return 1
+    [[ ${hex:pos:4} == 0401 ]] && beShortHd=1
     while :; do
         ((pos + 8 <= end)) || return 1
         type="${hex:pos:4}"
@@ -388,6 +398,57 @@ beReadOtherDisks() {
         fi
     done <<< "$out"
 }
+# A current disk scan can prove absence only if all the detected disks can
+# be read. Use both the kernel's partition IDs and the on-disk tables: either
+# one showing a partition is enough to keep the corresponding entry.
+beReadOrphanDisks() {
+    local json="" rows="" disk="" id="" entry="" kind=""
+    beOrphanDisks=""
+    beOrphanIds=()
+    json=$(lsblk -Jlpo KNAME,TYPE,PKNAME,PARTUUID 2>/dev/null) || return 1
+    rows=$(jq -er '
+        .blockdevices | arrays |
+        if any(.[]; .type == "disk")
+           and all(.[]; .type as $t | ["disk","part","rom","loop"] | index($t) != null)
+        then .[] | [.type, .kname, (.partuuid // "-")] | join(" ")
+        else error("incomplete disk inventory") end
+    ' <<< "$json") || return 1
+    rows=$(LC_ALL=C sort -u <<< "$rows")
+    while read -r kind disk id; do
+        [[ $disk == /dev/* ]] || return 1
+        if [[ $kind == part ]] && beIsId "$id"; then
+            beOrphanIds[$beId]=1
+        elif [[ $kind == disk ]]; then
+            beReadTable "$disk" strict
+            [[ $beTableState == read ]] || return 1
+            for entry in "${beTableIds[@]}"; do
+                beOrphanIds[${entry%% *}]=1
+            done
+            rows+=$'\n'"$disk: ${beTableIds[*]}"
+        fi
+    done <<< "$rows"
+    beOrphanDisks="$rows"
+}
+# The exact, case-insensitive system-loader paths eligible for the extension.
+# Generic fallback paths and arbitrary files under EFI are not system loaders.
+beKnownSystemLoader() {
+    local loader="" path="${bePath//\\//}"
+    local -a loaders=(
+        '/efi/microsoft/boot/bootmgfw.efi'
+        '/efi/ubuntu/shimx64.efi' '/efi/ubuntu/grubx64.efi'
+        '/efi/debian/shimx64.efi' '/efi/debian/grubx64.efi'
+        '/efi/fedora/shimx64.efi' '/efi/fedora/grubx64.efi'
+        '/efi/redhat/shimx64.efi' '/efi/redhat/grubx64.efi'
+        '/efi/rocky/shimx64.efi' '/efi/rocky/grubx64.efi'
+        '/efi/almalinux/shimx64.efi' '/efi/almalinux/grubx64.efi'
+        '/efi/opensuse/shim.efi' '/efi/opensuse/grubx64.efi'
+        '/efi/sles/shim.efi' '/efi/sles/grubx64.efi'
+    )
+    for loader in "${loaders[@]}"; do
+        [[ ${path,,} == "$loader" ]] && return 0
+    done
+    return 1
+}
 # Decides about one entry. The first rule that matches wins. Sets beReason, and
 # returns 0 when the entry goes and 1 when it stays.
 #
@@ -442,7 +503,21 @@ beJudge() {
     beReason="FOS could not read the disk before the deploy"
     ((${#beUnreadDisks[@]} == 0)) || return 1
     beReason="its partition was not on this disk before the deploy"
-    return 1
+    [[ ${cleanorphanedbootentries-} == 1 ]] || return 1
+    beReason="it is not a known system loader with a short GPT device path"
+    ((beShortHd == 1)) && beKnownSystemLoader || return 1
+    case "${beLabel,,}" in
+        *recover*|*diagnostic*|*oem*|*pxe*|*usb*)
+            beReason="it has a protected boot label"
+            return 1 ;;
+    esac
+    beReason="FOS cannot account for all connected disks"
+    [[ -n $beOrphanDisks ]] && beIsId "$beEntryId" || return 1
+    beReason="its partition is on a connected disk"
+    [[ -z ${beOrphanIds[$beId]} ]] || return 1
+    beOrphans[$1]=1
+    beReason="its known system loader references a partition on no connected disk"
+    return 0
 }
 # Returns 0 when the entry $1 still holds the bytes that the decision used.
 beUnchanged() {
@@ -463,6 +538,8 @@ beCheckAndReport() {
     local -a beLines=() beNums=() candidates=() beOrder=() bePathParts=() beTableIds=()
     local -A beNewIds=() beOtherIds=() beHexOf=() beLabels=() beBootable=()
     local -A beKept=() beGone=() beLeft=() beMountFailed=() beFullRead=() beStale=()
+    local -A beOrphanIds=() beOrphans=()
+    local beOrphanDisks=""
     local beMounted="" beNext="" beCurrent="" beOthersKnown=0
     sbEnsureEfiVars
     efiVars=$?
@@ -492,6 +569,7 @@ beCheckAndReport() {
 # Decides, removes and prints. It uses the variables of beCheckAndReport.
 beCheckEntries() {
     local disk="" entry="" file="" num="" order="" new="" notRemoved="" i=0 left=0 stale=""
+    local orphanDisks=""
     for disk in "${beDisks[@]}"; do
         stale=""
         if [[ $imgType == dd ]]; then
@@ -512,6 +590,9 @@ beCheckEntries() {
         done
     done
     beReadOtherDisks
+    if [[ ${cleanorphanedbootentries-} == 1 ]]; then
+        beReadOrphanDisks || :
+    fi
     beReadVar BootOrder
     order="$beHex"
     if ! { beParseOrder "$order" &&
@@ -536,6 +617,17 @@ beCheckEntries() {
         fi
     done
     beUnmount
+    if ((${#beOrphans[@]} > 0)); then
+        orphanDisks="$beOrphanDisks"
+        if ! { beReadOrphanDisks && [[ $beOrphanDisks == "$orphanDisks" ]] &&
+            beReadPointer BootNext && [[ $beNamed == "$beNext" ]] &&
+            beReadPointer BootCurrent && [[ $beNamed == "$beCurrent" ]]; }; then
+            for num in "${!beOrphans[@]}"; do
+                unset "beGone[$num]"
+                beKept[$num]="the connected disks or boot pointers changed during the check"
+            done
+        fi
+    fi
 
     # Read each candidate again before anything is written.
     for num in "${beNums[@]}"; do
@@ -632,7 +724,8 @@ beCleanBootEntries() {
         # A name that is not set prints an error, and stays unset there too.
         beState=$(
             declare -p beSnapshotRan beDisks beUnreadDisks beOldIds \
-                imgType imgPartitionType nombr web mac sysuuid fogtoken 2>/dev/null
+                imgType imgPartitionType nombr web mac sysuuid fogtoken \
+                cleanorphanedbootentries 2>/dev/null
             declare -f mdMembers reportToServer
         ) || :
         LC_ALL=C bash -p -c ". /usr/share/fog/lib/bootentry-funcs.sh
