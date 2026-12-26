@@ -2694,6 +2694,118 @@ changeHostname() {
     rm -rf /usr/share/fog/lib/EOFREG
     umount /ntfs >/dev/null 2>&1
 }
+# Runs reged commands on a registry hive.
+#
+# Sets regOut to the text that reged printed. Returns the exit status of reged:
+# 2 when it wrote the hive, 0 when it wrote nothing, 1 when it could not open
+# the hive. Another status is a run that did not end by itself.
+#
+# The commands must hold a q. At the end of its input reged runs the last
+# command again, without end. The limits on the time and on the output are for
+# a hive that makes it loop all the same.
+#
+# $1 is the hive, the rest are the commands
+regedRun() {
+    local hive="$1"
+    shift
+    regOut=$(
+        printf '%s\n' "$@" 2>/dev/null | timeout -k 2 30 reged -e "$hive" 2>/dev/null | head -c 65536
+        exit "${PIPESTATUS[1]}"
+    )
+}
+# Reads a DWORD from regOut, where the reged command "hex <name>" printed it.
+# Not "cat <name>": it prints only the low 16 bits.
+#
+# Sets regValue to the number, or to nothing when there is no such DWORD.
+#
+# $1 is the name of the value
+regedDword() {
+    local re="Value <$1> of type REG_DWORD \(4\), data length 4 \[0x4\]"$'\n'":00000  ([0-9A-F]{2}) ([0-9A-F]{2}) ([0-9A-F]{2}) ([0-9A-F]{2}) "
+    regValue=""
+    [[ $regOut =~ $re ]] && regValue=$((16#${BASH_REMATCH[4]}${BASH_REMATCH[3]}${BASH_REMATCH[2]}${BASH_REMATCH[1]}))
+    return 0
+}
+# Sets HiberbootEnabled to 0 in a SYSTEM hive.
+#
+# Returns 0 only when the value reads back as 0. A value that is 0 already
+# needs no write.
+#
+# $1 is the hive
+setHiberbootOff() {
+    local hive="$1"
+    local key="" regOut="" regValue=""
+    regedRun "$hive" 'cd \Select' 'hex Current' q || return 1
+    regedDword Current
+    printf -v key '\\ControlSet%03d\\Control\\Session Manager\\Power' "${regValue:-1}"
+    # Prove that the key is there before a write. After a cd that fails, reged
+    # stays in the root key, and nv makes the value there. The prompt names the
+    # current key. cd also takes the start of a name, so the whole name counts.
+    regedRun "$hive" "cd $key" 'hex HiberbootEnabled' q || return 1
+    [[ $regOut == *$'\n'"$key> "* ]] || return 1
+    regedDword HiberbootEnabled
+    [[ $regValue == 0 ]] && return 0
+    # A value of another type: ed asks other questions for it.
+    [[ -z $regValue && $regOut != *"No such value <HiberbootEnabled>"* ]] && return 1
+    # nv makes the value. When it is there, nv only says so.
+    regedRun "$hive" "cd $key" 'nv 4 HiberbootEnabled' 'ed HiberbootEnabled' 0 q y
+    [[ $? -eq 2 ]] || return 1
+    regedRun "$hive" "cd $key" 'hex HiberbootEnabled' q || return 1
+    regedDword HiberbootEnabled
+    [[ $regValue == 0 ]]
+}
+# Turns off Fast Startup in the Windows that this deploy wrote, so that its
+# shutdown is a full shutdown. Only with faststartupoff=1. The WinPE script does
+# the same for a WIM image (fogproject#3790).
+#
+# Nothing here calls checkStatus, handleError or handleWarning: a failure is a
+# line on the console and in the task log, never a failed or a held deploy.
+turnOffFastStartup() {
+    [[ $faststartupoff == 1 ]] || return 0
+    [[ $osClass == @(vista|winother|win7|winmodern) ]] || return 0
+    [[ $imgPartitionType == mbr ]] && return 0
+    # Only what this deploy wrote. The mount removes a hibernation file, and
+    # another partition can hold a Windows that this deploy did not write.
+    # A raw image is the whole of $hd. $disks can name more disks than that.
+    local parts="$restoredParts" part="" fstype=""
+    local found=0 failed="" unmounted=""
+    if [[ $imgType == dd ]]; then
+        parts=""
+        [[ -n $hd ]] && getPartitions "$hd"
+    fi
+    mkdir -p /ntfs >/dev/null 2>&1
+    for part in $parts; do
+        fsTypeSetting "$part"
+        [[ $fstype == ntfs ]] || continue
+        umount /ntfs >/dev/null 2>&1
+        if ! ntfs-3g -o remove_hiberfile,rw "$part" /ntfs >/dev/null 2>&1; then
+            unmounted="$unmounted $part"
+            continue
+        fi
+        if [[ -f $REG_LOCAL_MACHINE_7 ]]; then
+            found=1
+            dots "Turning off Fast Startup ($part)"
+            if setHiberbootOff "$REG_LOCAL_MACHINE_7"; then
+                echo "Done"
+            else
+                echo "Failed"
+                failed="$failed $part"
+            fi
+            debugPause
+        fi
+        umount /ntfs >/dev/null 2>&1
+    done
+    [[ -n $failed ]] && fastStartupWarn "The registry could not be changed:$failed"
+    [[ $found -eq 0 ]] && fastStartupWarn "No Windows found on the deployed partitions${unmounted:+. Could not mount:$unmounted}"
+    return 0
+}
+# Says that Fast Startup was not turned off, on the console and in the task log.
+#
+# $1 is the reason
+fastStartupWarn() {
+    local str="Fast Startup was not turned off. $1"
+    echo " * $str"
+    reportToServer warning "$str"
+}
 # Fixes windows 7/8 boot, though may need
 #    to be updated to only impact windows 7
 #    in which case we need a more dynamic method
@@ -4159,6 +4271,9 @@ completeTasking() {
             # it still has to complete there. Without a token there is nothing
             # to complete against.
             if [[ $hostless -eq 1 ]]; then
+                # After the post-download scripts, and before the completion
+                # post: the server drops a report with no active task.
+                turnOffFastStartup || :
                 # Dead UEFI boot entries (fogproject#3567). fog.download loads
                 # the function only with cleanbootentries=1. It comes before the
                 # completion post: the server drops a report with no active task.
@@ -4181,6 +4296,7 @@ completeTasking() {
                 done
             fi
             # As in the hostless arm above.
+            turnOffFastStartup || :
             declare -F beCleanBootEntries >/dev/null && { beCleanBootEntries || :; }
             . /bin/fog.imgcomplete
             ;;
@@ -6563,6 +6679,9 @@ performRestore() {
     local restoreparts=""
     local sfdiskoriginalpartitionfilename=""
     [[ $imgType =~ [Nn] ]] && local tmpebrfilename=""
+    # The partitions that this deploy wrote, for turnOffFastStartup(). Set here,
+    # so a kernel argument of that name does not count.
+    restoredParts=""
     for disk in $disks; do
         sfdiskoriginalpartitionfilename=""
         sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
@@ -6572,6 +6691,7 @@ performRestore() {
             getPartitionNumber "$restorepart"
             [[ $imgType =~ [Nn] ]] && tmpEBRFileName "$disk_number" "$part_number"
             restorePartition "$restorepart" "$disk_number" "$imagePath" "$mc"
+            restoredParts="$restoredParts $restorepart"
             [[ $imgType =~ [Nn] ]] && restoreEBR "$restorepart" "$tmpebrfilename"
             [[ $imgType =~ [Nn] ]] && expandPartition "$restorepart" "$fixed_size_partitions"
             [[ $osClass == win7 && $imgType =~ [Nn] ]] && fixWin7boot "$restorepart"

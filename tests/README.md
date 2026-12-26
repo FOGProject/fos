@@ -907,6 +907,22 @@ tests/checks/report-token.sh
                               # is gone before the post-download scripts and in
                               # handleError, and kept by contentCleanup. See
                               # ADR-0023
+tests/checks/fast-startup-off.sh
+                              # faststartupoff=1: Fast Startup goes off in a
+                              # deployed Windows. Each case runs the end of the
+                              # real fog.download, performRestore() and
+                              # completeTasking() over doubles for the disk.
+                              # Off by default, for a deploy of Windows Vista
+                              # and later only, before the completion post, and
+                              # in the hostless arm; only the partitions that
+                              # this deploy wrote are mounted; nothing is
+                              # written without the Power key; done means a
+                              # read back of 0; each failure is one warning and
+                              # the deploy goes on. The reged double takes only
+                              # commands proven on a real hive and prints the
+                              # captured output (fixtures/fast-startup-off/).
+                              # With a real reged on PATH it also runs on real
+                              # hives
 tests/checks/os-class.sh
                               # osClass (ADR-0022): a truth table of the osid
                               # lists each site had before the change, run
