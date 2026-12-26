@@ -219,7 +219,8 @@ beginUpload() {
             runPartprobe "$hd"
             echo "Done"
             debugPause
-            [[ $osClass == vista ]] && correctVistaMBR "$hd"
+            # It rewrites sector 0, and a disk with a clear key partition is only read (ADR-0029)
+            [[ $osClass == vista && -z $clearKeyParts ]] && correctVistaMBR "$hd"
             getPartitions "$hd"
             for part in $parts; do
                 expandPartition "$part" "$fixed_size_partitions"

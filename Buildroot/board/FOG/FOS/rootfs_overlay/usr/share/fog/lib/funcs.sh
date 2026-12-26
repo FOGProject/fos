@@ -701,9 +701,14 @@ layerStatus() {
 }
 # Closes the layer, if there is one, also one that is only half made. handleError
 # runs it, so it must not call handleError. Without a layer it runs no command.
+# When a part does not close, it fails and the folder stays, so that the next
+# capture finds the rest.
+#
+# $1 is optional: anything, to look for the devices without the folder too
 closeLayer() {
     layerDevice=""
-    [[ -d $layerDir ]] || return 0
+    [[ -d $layerDir || -n $1 ]] || return 0
+    local failed=0
     local name=""
     local dev=""
     local try=0
@@ -711,8 +716,9 @@ closeLayer() {
     udevadm settle
     for name in foglayer-cut foglayer-snap foglayer-origin; do
         dmsetup ls 2>/dev/null | awk -v n="$name" '$1 == n {found = 1} END {exit !found}' || continue
-        dmsetup remove --retry "$name" >>/tmp/foglayer.txt 2>&1
+        dmsetup remove --retry "$name" >>/tmp/foglayer.txt 2>&1 || failed=1
     done
+    [[ $failed -eq 0 ]] || return 1
     # "/dev/loop0: 0 /foglayer/cow"
     for dev in $(losetup -a 2>/dev/null | awk -v f="$layerDir/cow" '$3 == f {sub(/:$/, "", $1); print $1}'); do
         losetup -d "$dev" >>/tmp/foglayer.txt 2>&1
@@ -723,13 +729,18 @@ closeLayer() {
         [[ $((++try)) -lt 20 ]] || return 1
         usleep 250000
     done
-    rmdir "$layerDir" >>/tmp/foglayer.txt 2>&1
+    [[ ! -d $layerDir ]] || rmdir "$layerDir" >>/tmp/foglayer.txt 2>&1
 }
 # Capture only, at the start. A layer that an earlier capture left open keeps
 # the disk busy, and its sizes belong to that capture.
 closeStaleLayer() {
+    local node=""
+    local stale=""
     rm -f "$layerSizes"
-    closeLayer || handleError "Could not close the temporary layer that an earlier capture left open. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+    for node in /dev/mapper/foglayer-*; do
+        [[ -e $node ]] && stale=1
+    done
+    closeLayer "$stale" || handleError "Could not close the temporary layer that an earlier capture left open. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
 }
 # Shrinks the NTFS of a clear key partition on a layer, and makes the device that
 # partclone reads. The partition is not changed. Sets layerBytes to the new size,
@@ -753,6 +764,8 @@ shrinkOnLayer() {
     # holds would be lost, so a volume that needs it keeps its size.
     layerReason="Windows did not shut it down cleanly"
     ntfs-3g.probe --readwrite "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    # Not removePageFile: it stops the capture when the mount fails, and here the
+    # partition can still be stored with its whole size.
     if [[ $ignorepg -eq 1 ]]; then
         layerReason="it could not be mounted"
         mkdir -p /ntfs >/dev/null 2>&1
@@ -1364,7 +1377,8 @@ shrinkPartition() {
                 case $osClass in
                     xp|vista|winother)
                         resizePartition "$part" "$(calculate "$sizentfsresize*1024")" "$imagePath"
-                        [[ $osClass == vista ]] && correctVistaMBR "$disk"
+                        # Not on a disk with a clear key partition, as in fog.upload
+                        [[ $osClass == vista && -z $clearKeyParts ]] && correctVistaMBR "$disk"
                         ;;
                     win7|winmodern)
                         [[ $part_number -eq $win7partcnt ]] && part_start=$(blkid -po udev $part 2>/dev/null | awk -F= '/PART_ENTRY_OFFSET=/{printf("%.0f\n",$2*'$part_block_size'/1000)}') || part_start=1048576
@@ -7567,7 +7581,8 @@ saveLayeredTables() {
     saveLocalTableCopy "$disk" "$want"
     hasGPT "$disk"
     dots "Recording the new partition sizes"
-    while read -r part bytes; do
+    # Not on stdin: the pause of handleError in a debug task reads the keyboard
+    while read -r -u 3 part bytes; do
         if [[ $hasgpt -eq 1 ]]; then
             processSfdisk "$want" resize "$part" "$bytes" > "$next"
         else
@@ -7580,7 +7595,7 @@ saveLayeredTables() {
             handleError "Could not give $part its new size of $bytes bytes in the partition table (${FUNCNAME[0]})\n   Info: $(cat "$next")\n   Args Passed: $*"
         fi
         mv "$next" "$want"
-    done < "$layerSizes"
+    done 3< "$layerSizes"
     echo "Done"
     debugPause
     if [[ $hasgpt -eq 1 ]]; then

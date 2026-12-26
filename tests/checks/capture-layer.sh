@@ -215,7 +215,7 @@ case $1 in
         ;;
     remove)
         name=${*: -1}
-        [[ $name == foglayer-snap && -e $M/foglayer-cut || $name == foglayer-origin && -e $M/foglayer-snap || -n $FAKE_BUSY ]] && { echo "device-mapper: remove ioctl on $name failed: Device or resource busy" >&2; exit 1; }
+        [[ $name == foglayer-snap && -e $M/foglayer-cut || $name == foglayer-origin && -e $M/foglayer-snap || $FAKE_BUSY == @(1|"$name") ]] && { echo "device-mapper: remove ioctl on $name failed: Device or resource busy" >&2; exit 1; }
         rm -f "$M/$name"
         ;;
 esac
@@ -369,7 +369,7 @@ export SS RECOVERY
 defaults() {
     local f
     for f in $FAKES; do export "FAKE_$f="; done
-    SS=512 LABEL=gpt DATA="" RECOVERY=4 SIG3="xx-FVE-FS-xx" MEM=8000000 LOOPCTL=1 PRE=":" STALE="" HYBRID=""
+    SS=512 LABEL=gpt DATA="" RECOVERY=4 SIG3="xx-FVE-FS-xx" MEM=8000000 LOOPCTL=1 PRE=":" STALE="" HYBRID="" SECOND="" KEYBOARD=""
 }
 # The disk: EFI, MSR, C: (partition 3), with DATA=1 an ordinary NTFS, recovery.
 make_disk() {
@@ -410,16 +410,19 @@ make_disk() {
 ends() { { head -c 1048576 "$SANDBOX/disk.img"; tail -c 1048576 "$SANDBOX/disk.img"; } | sha256sum; }
 # run_case [function] -- beginUpload() on a new disk. Leaves the output in $OUT,
 # the status in $RC and the call log in $CALLS.
+# With SECOND=1 it is the next capture on the same disk, without a restart.
 run_case() {
-    rm -rf "$M" "$SANDBOX"/{images,tmp,ntfs,bcdstore,foglayer,loop,mounted} "$SANDBOX"/{status,nodeless}.*
+    [[ -n $SECOND ]] || rm -rf "$M" "$SANDBOX"/{images,tmp,ntfs,bcdstore,foglayer,loop,mounted} "$SANDBOX"/{status,nodeless}.*
     mkdir -p "$M" "$SANDBOX"/{images,tmp,ntfs,bcdstore}
     : > "$SANDBOX/calls"
     rm -f "$SANDBOX/loop-control"
     [[ -n $LOOPCTL ]] && : > "$SANDBOX/loop-control"
     printf 'MemTotal:       %s kB\nMemFree:        1000 kB\nMemAvailable:   %s kB\n' $((MEM + 500000)) "$MEM" > "$SANDBOX/meminfo"
-    make_disk
-    "$REAL_SFDISK" --sector-size "$SS" -d "$SANDBOX/disk.img" 2>/dev/null | sed "s#$SANDBOX/disk.img#/dev/sda#g" > "$SANDBOX/table.orig"
-    BEFORE="$(ends)"
+    if [[ -z $SECOND ]]; then
+        make_disk
+        "$REAL_SFDISK" --sector-size "$SS" -d "$SANDBOX/disk.img" 2>/dev/null | sed "s#$SANDBOX/disk.img#/dev/sda#g" > "$SANDBOX/table.orig"
+        BEFORE="$(ends)"
+    fi
     eval "$STALE"
     OUT="$(
         set +u
@@ -440,7 +443,7 @@ run_case() {
         imgPartitionType=all imgType=n layermax=""
         imagePath="$SANDBOX/images"
         eval "$PRE"
-        "${1:-beginUpload}" < /dev/null
+        "${1:-beginUpload}" < "${KEYBOARD:-/dev/null}"
     )"
     RC=$?
     CALLS="$(cat "$SANDBOX/calls")"
@@ -642,6 +645,31 @@ why=""
 [[ $(grep -c 'An error has been detected' <<< "$OUT") -eq 1 ]] || add "more than one error"
 grep -q '^--rereadpt' <<< "$(sed -n '/foglayer/,$p' <<< "$CALLS")" && add "went on"
 note "stops: a layer that does not close" "$why"
+# Only one device stays: it is not forgotten, and the next capture closes it.
+start_upload() { . "$SANDBOX/start.sh"; }
+for busy in foglayer-origin foglayer-cut 1; do
+    defaults; FAKE_BUSY=$busy
+    run_case start_upload
+    why=""
+    want="Could not close the temporary layer of /dev/sda3"
+    [[ $busy == foglayer-origin ]] && want="Could not close the temporary copy of the partition table"
+    [[ $RC -eq 1 && $OUT == *"$want"*"Device or resource busy"* ]] || add "exit $RC: $(grep -A1 'Init Version' <<< "$OUT" | tail -1)"
+    [[ -d $SANDBOX/foglayer && -n $(ls "$M") ]] || add "the folder is gone, or no device is open: $(ls "$M" | tr '\n' ' ')"
+    [[ $busy == foglayer-origin && $(ls "$M") != foglayer-origin ]] && add "open: $(ls "$M" | tr '\n' ' ')"
+    FAKE_BUSY="" SECOND=1
+    run_case start_upload
+    [[ $RC -eq 0 && $OUT == *"/dev/sda3 is shrunk on a temporary layer"* ]] || add "second capture: exit $RC: $(grep -A1 'Init Version' <<< "$OUT" | tail -1)"
+    clean_end
+    note "a device that does not close stops the capture, and the next one closes it: $busy" "$why"
+done
+# The error text of a debug task waits for a key. The size file is not the keyboard.
+printf 'enter\n%.0s' {1..1000} > "$SANDBOX/keys"
+defaults; KEYBOARD="$SANDBOX/keys" PRE='isdebug=yes; debugPause() { read -r key; log-call "key $key"; }
+    eval "$(declare -f processSfdisk | sed "1s/processSfdisk/realProcess/")"; processSfdisk() { [[ $2 == resize ]] && echo "ERROR: new extent overlaps"; realProcess "$@"; }'
+stops "Could not give /dev/sda3 its new size" "the new size is refused in a debug task"
+why=""
+[[ $(tail -1 <<< "$CALLS") == "key enter" ]] || add "the last key: $(tail -1 <<< "$CALLS")"
+note "... and the pause after the error reads the keyboard" "$why"
 expand_error() { mkdir -p "$SANDBOX/foglayer"; handleError "case 4"; }
 defaults; stops "case 4" "handleError with a layer that is only a folder" expand_error
 
@@ -688,11 +716,11 @@ grep -qE '^(dmsetup|losetup|mount |cryptsetup|table|ntfs-3g.probe)' <<< "$CALLS"
 note "no clear key partition: no command and no text of the layer, same size for partition 4" "$why"
 
 # 7. What an earlier capture left.
-start_upload() { . "$SANDBOX/start.sh"; }
 whole='mkdir "$SANDBOX/foglayer"; : > "$SANDBOX/foglayer/.mounted"; : > "$SANDBOX/foglayer/cow"; echo "$SANDBOX/foglayer/cow" > "$SANDBOX/loop"; : > "$M/foglayer-cut"; : > "$M/foglayer-snap"; : > "$M/fogbitlk-sda3"; echo "/dev/sda3 4096" > "$SANDBOX/tmp/foglayer.sizes"'
 table='mkdir "$SANDBOX/foglayer"; : > "$SANDBOX/foglayer/.mounted"; echo "$SANDBOX/foglayer/cow" > "$SANDBOX/loop"; : > "$SANDBOX/foglayer/cow"; : > "$M/foglayer-snap"; : > "$M/foglayer-origin"'
 folder='mkdir "$SANDBOX/foglayer"'
-for kind in whole table folder; do
+devices=': > "$M/foglayer-snap"; : > "$M/foglayer-origin"'
+for kind in whole table folder devices; do
     defaults; STALE="${!kind}"
     run_case start_upload
     why=""
@@ -748,6 +776,30 @@ why=""
 small_tables
 note "4096 byte sectors with an ordinary NTFS: the same sizes, rounded up to a sector" "$why"
 
+# OS id 2: correctVistaMBR rewrites sector 0 of the disk, after the shrink of an
+# ordinary NTFS (here the recovery partition, which is not fixed for this OS) and
+# after the original table is back.
+VISTA='osid=2; determineOS 2 >/dev/null; correctVistaMBR() { log-call "correctVistaMBR $1"; }'
+for kind in layer full none; do
+    defaults; PRE="$VISTA"
+    case $kind in
+        full) FAKE_PROBE=15 ;;
+        none) SIG3=NTFS ;;
+    esac
+    run_case
+    why=""
+    [[ $RC -eq 0 ]] || add "exit $RC: $(grep -A1 'Init Version' <<< "$OUT" | tail -1)"
+    if [[ $kind == none ]]; then
+        [[ $(grep -c '^correctVistaMBR /dev/sda' <<< "$CALLS") -eq 3 ]] || add "corrected $(grep -c '^correctVistaMBR' <<< "$CALLS") times, not after two shrinks and at the end"
+    else
+        grep -q '^correctVistaMBR' <<< "$CALLS" && add "sector 0 was rewritten"
+        grep -q '^partclone.ntfs mapper/' <<< "$CALLS" || add "C: was not stored"
+        grep -q '^ntfsresize -fs .*/dev/sda4' <<< "$CALLS" || add "no ordinary NTFS was shrunk, so the case proves less"
+        clean_end
+    fi
+    note "Vista, clear key partition: $kind" "$why"
+done
+
 defaults; HYBRID=1
 run_case
 why=""
@@ -801,11 +853,15 @@ STUB
     PATH="$HOSTPATH" ntfscat "$SANDBOX/restored.img" data.bin 2>/dev/null | cmp -s - "$SANDBOX/data" || add "a file differs"
     clean_end
     note "real NTFS tools: the image restores into a partition of the new size" "$why"
-    defaults; STALE="$volume"'; PATH="$HOSTPATH" ntfsresize -f -x -m "$SANDBOX/volume.img" >/dev/null 2>&1; printf "\\0" | dd of="$SANDBOX/volume.img" bs=1 seek=$((512 * 3)) conv=notrunc status=none; dd if=/dev/zero of="$SANDBOX/volume.img" bs=1M count=64 conv=notrunc status=none' PRE='ignorepg=0'
+    # The start of the volume is lost, with its boot sector and $MFT.
+    defaults; STALE="$volume"'; dd if=/dev/zero of="$SANDBOX/volume.img" bs=1M count=64 conv=notrunc status=none' PRE='ignorepg=0'
     run_case
     why=""
-    [[ $RC -eq 1 || $OUT == *"keeps its size in this capture"* ]] || add "exit $RC"
-    [[ $(size_of "$MIN" 3) -eq 62914560 || $RC -eq 1 ]] || add "a broken volume got a new size"
+    # The probe refuses it, so FOS does not go on to the size. The real partclone
+    # then refuses the whole volume too.
+    [[ $OUT == *" * /dev/sda3 keeps its size in this capture: Windows did not shut it down cleanly."* ]] || add "text: $(grep 'keeps its size' <<< "$OUT")"
+    [[ $RC -eq 1 && $OUT == *"Failed to complete capture"* ]] || add "exit $RC: $(grep -A1 'Init Version' <<< "$OUT" | tail -1)"
+    grep -q '^partclone.ntfs .*mapper/fogbitlk-sda3' <<< "$CALLS" || add "partclone did not get the mapping"
     clean_end
     note "real NTFS tools: a broken volume gets no new size" "$why"
 fi

@@ -55,12 +55,24 @@ size in `d1.minimum.partitions` changes, because a capture moves nothing there.
 
 **One layer at a time, with fixed names.** So `closeLayer()` needs no variable of
 the capture that opened it. `handleError()` runs it, and a new capture runs it
-before anything else.
+before anything else. When a device does not close, `/foglayer` stays, so the next
+capture finds the rest. It also looks for the devices themselves.
 
-**A disk that no step changed is not written.** `restoreOriginalPartitions` wrote
+**A table that no step changed is not written.** `restoreOriginalPartitions` wrote
 the original table back in every case, and `sfdisk` then changes the protective
 MBR. It now writes only after a step of the capture wrote the table. The same
 holds for the move back.
+
+**What FOS writes on such a disk, and what not.** This decision protects one
+partition, not the whole disk.
+
+| Part of the disk | Written? |
+|---|---|
+| The clear key partition | Never |
+| Its entry in the partition table | Its start and size never change |
+| The partition table and its MBR | No, when no partition of the disk was shrunk or moved on the disk. Otherwise FOS writes it and puts the original back. A hybrid MBR is made protective and put back |
+| The boot code in sector 0, for OS id 2 (Vista) | No. `correctVistaMBR` does not run for such a disk |
+| An ordinary NTFS, the recovery partition included | Yes, as in every resizable capture: FOS mounts it with write access and may remove the page file. One that is not fixed in size is also shrunk, gets `ntfsfix`, and is grown back |
 
 `layermax=<MiB>` on the kernel line makes the layer smaller. It is for tests.
 Under 256 MiB there is no layer.
@@ -83,12 +95,14 @@ Under 256 MiB there is no layer.
   ordinary NTFS on the source and puts it back.
 - The types `mps`, `mpa` and `dd` do not change.
 - Guarded by `tests/checks/capture-layer.sh`, `tests/checks/bitlocker-clear-key.sh`
-  and `tests/checks/restore-moved-table.sh`.
+  and `tests/checks/restore-moved-table.sh`, and the kernel symbols by
+  `tests/checks/capture-layer-config.sh`.
 
 ## Checks on a real machine
 
 - `dmsetup targets` lists `snapshot`, and `/dev/loop-control` exists.
-- The whole source disk has the same hash before and after.
+- The clear key partition has the same hash before and after. So has the whole
+  disk when no other partition is an NTFS that FOS writes to.
 - A deploy to a smaller disk starts Windows, with the recovery partition behind
   C:. The same tables on a disk with 4096 byte sectors.
 - A layer that runs full while the shrink writes: `dmsetup status` says
