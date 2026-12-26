@@ -860,6 +860,31 @@ movePartition() {
     local tmp_file2="/tmp/move2.$$"
     rm -f /tmp/move{1,2}.*
     saveSfdiskPartitions "$disk" "$tmp_file1"
+    movePartitionInTable "$part" "$prevPart" "$tmp_file1" "$tmp_file2" || return 0
+    if [[ $ismajordebug -gt 0 ]]; then
+        majorDebugEcho "Partition table *before* moving $part:"
+        cat $tmp_file1
+        majorDebugPause
+        majorDebugEcho "Partition table *after* moving $part - will be applied when you hit ENTER:"
+        cat $tmp_file2
+        majorDebugPause
+    fi
+    applySfdiskPartitions "$disk" "$tmp_file2"
+}
+# Computes the table in which a partition starts right behind the previous one.
+# It reads and writes files only, never a disk. Returns 1 when the partition
+# stays where it is.
+#
+# $1 is the partition
+# $2 is the previous partition
+# $3 is the file with the table (sfdisk -d)
+# $4 is the file for the new table
+# $disk is the disk of the table. processSfdisk reads its size.
+movePartitionInTable() {
+    local part="$1"
+    local prevPart="$2"
+    local tmp_file1="$3"
+    local tmp_file2="$4"
     # Match the device name exactly in the first field. A substring grep for
     # /dev/sda1 also matches /dev/sda14 and /dev/sda15 (Debian/Ubuntu cloud
     # images), which turns each value below into several lines (fos#189).
@@ -867,28 +892,117 @@ movePartition() {
     prevPartSize=$(awk -v p="$prevPart" '$1 == p' $tmp_file1 | cut -d',' -f2 | awk -F'=' '{print $2}' | tr -d ' ')
     newStart=$(calculate "${prevPartStart}+${prevPartSize}")
     currPartStart=$(awk -v p="$part" '$1 == p' $tmp_file1 | cut -d',' -f1 | awk -F'=' '{print $2}' | tr -d ' ')
-    if [[ $currPartStart -gt $newStart ]]; then
-        echo " * Moving $part forward to close gap between end of $prevPart and start of $part."
-        debugPause
-        processSfdisk "$tmp_file1" move "$part" "$newStart" > "$tmp_file2"
-        # procsfdisk.awk refuses a move that would overlap another partition. It
-        # prints an ERROR line into the table and leaves the partition where it
-        # was, so a table with that line must not reach sfdisk. Keep the
-        # partition in place and carry on with the capture.
-        if grep -q '^ERROR' "$tmp_file2"; then
-            echo " * Not moving $part: it would overlap another partition. Leaving it in place."
-            return
-        fi
-        if [[ $ismajordebug -gt 0 ]]; then
-            majorDebugEcho "Partition table *before* moving $part:"
-            cat $tmp_file1
-            majorDebugPause
-            majorDebugEcho "Partition table *after* moving $part - will be applied when you hit ENTER:"
-            cat $tmp_file2
-            majorDebugPause
-        fi
-        applySfdiskPartitions "$disk" "$tmp_file2"
+    [[ $currPartStart -gt $newStart ]] || return 1
+    echo " * Moving $part forward to close gap between end of $prevPart and start of $part."
+    debugPause
+    processSfdisk "$tmp_file1" move "$part" "$newStart" > "$tmp_file2"
+    # procsfdisk.awk refuses a move that would overlap another partition. It
+    # prints an ERROR line into the table and leaves the partition where it
+    # was, so a table with that line must not reach sfdisk. Keep the
+    # partition in place and carry on with the capture.
+    if grep -q '^ERROR' "$tmp_file2"; then
+        echo " * Not moving $part: it would overlap another partition. Leaving it in place."
+        return 1
     fi
+    return 0
+}
+# Finds the size that an NTFS volume can shrink to and tests it with a dry run.
+# It writes nothing to the volume and never calls handleError: shrinkPartition
+# stops the capture on a failure, and a layer falls back to the full size.
+# It sets:
+#   ntfsShrinkKiB     the target size
+#   ntfsShrinkResult  endedsuccessfully, volumesizeisalreadyOK,
+#                     biggerthanthedevicesize, outofroom or badclust
+#   ntfsShrinkOutput  the text of the last ntfsresize
+# Returns 1 when the volume check failed, 2 when ntfsresize named no size, 3 when
+# there is no target size, and 4 when the dry run failed.
+#
+# $1 is the device that holds the volume
+# $2 is the name for the screen (default: the device)
+ntfsShrinkTarget() {
+    local part="$1"
+    local name="${2:-$1}"
+    ntfsShrinkKiB=0
+    ntfsShrinkResult=""
+    ntfsresize -fivP $part >/tmp/tmpoutput.txt 2>&1 || return 1
+    ntfsShrinkOutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
+    local size=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/.*you might resize at\s\+\([0-9]\+\).*$/\1/pi')
+    # The volume's present size, in bytes. It is the ceiling for the
+    # retry loop below: a target at or past it is no shrink at all.
+    local ntfs_volume_bytes=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/^Current volume size:\s\+\([0-9]\+\) bytes.*$/\1/pi')
+    [[ -z $size ]] && return 2
+    local min_slack_bytes=$((500 * 1024 * 1024))
+
+    # percent-based slack, in bytes (integer math)
+    # NOTE: relies on your calculate() handling basic math; if calculate uses bc, this is fine too.
+    local sizeadd_bytes
+    sizeadd_bytes=$(calculate "${percent}/100*${size}")
+    [[ -z $sizeadd_bytes ]] && sizeadd_bytes=0
+
+    # ensure at least 500MB slack
+    local slack_bytes="$sizeadd_bytes"
+    if [[ $slack_bytes -lt $min_slack_bytes ]]; then
+        slack_bytes=$min_slack_bytes
+    fi
+
+    # target size in KiB for ntfsresize
+    # (bytes -> KiB), and add slack (also bytes -> KiB)
+    rm /tmp/tmpoutput.txt >/dev/null 2>&1
+    ntfsShrinkKiB=$(calculate "(${size}+${slack_bytes})/1024")
+    [[ -z $ntfsShrinkKiB || $ntfsShrinkKiB -lt 1 ]] && return 3
+
+    echo " * Possible resize partition size (includes >=500MB slack): ${ntfsShrinkKiB}k"
+    echo " * Possible resize partition size: ${ntfsShrinkKiB}k"
+    dots "Running resize test $name"
+    local ntfsstatus=1
+    local grown_from=0
+    while true; do
+        # "ki" is 1024 bytes, "k" is 1000. The partition is cut at 1024 too, so
+        # the filesystem fills it.
+        yes | ntfsresize -fns ${ntfsShrinkKiB}ki ${part} >/tmp/tmpoutput.txt 2>&1
+        ntfsstatus="$?"
+        ntfsShrinkOutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
+        ntfsShrinkResult=$(cat /tmp/tmpoutput.txt | egrep -io "(ended successfully|bigger than the device size|volume size is already OK)" | tr -d '[[:space:]]' | tr -d \\0)
+        [[ $ntfsstatus -eq 0 || -n $ntfsShrinkResult ]] && break
+        # ntfsresize shrinks $BadClus:$Bad, the sparse file that spans
+        # the whole volume, as part of every resize, and on some
+        # Windows 11 volumes (fogproject issue #762) that truncate
+        # fails while chkdsk finds nothing wrong. The real resize
+        # would fail the same way, so treat the partition as one that
+        # cannot shrink and capture it at its present size, which is
+        # the "not resizable" image type applied to one partition
+        # instead of the whole image.
+        if grep -q "Could not adjust the bad sector list" /tmp/tmpoutput.txt; then
+            ntfsShrinkResult="badclust"
+            break
+        fi
+        # ntfsresize relocates every cluster that lies past the new end
+        # into the space before it, and on a Windows 11 volume the file
+        # holding those relocations can run out of runlist room before
+        # the data runs out of clusters (ntfs-3g issue #142, fogproject
+        # issue #789). It reports that as ENOSPC even though the target
+        # has hundreds of MB free. More room means fewer relocations and
+        # less fragmentation, so double the slack and ask again, up to
+        # the volume's present size. Any other failure is a failure.
+        grep -qi "no space left on device" /tmp/tmpoutput.txt || break
+        grown_from=$ntfsShrinkKiB
+        slack_bytes=$(calculate "${slack_bytes}*2")
+        ntfsShrinkKiB=$(calculate "(${size}+${slack_bytes})/1024")
+        if [[ -z $ntfs_volume_bytes || $(calculate "${ntfsShrinkKiB}*1024") -ge $ntfs_volume_bytes ]]; then
+            # No target below the current size fits, so the partition
+            # keeps its size: same outcome as "bigger than the device
+            # size", chosen here instead of asking ntfsresize.
+            ntfsShrinkResult="outofroom"
+            break
+        fi
+        echo
+        echo " * ntfsresize ran out of room relocating data at ${grown_from}k, retrying at ${ntfsShrinkKiB}k"
+        debugPause
+    done
+    echo "Done"
+    debugPause
+    rm /tmp/tmpoutput.txt >/dev/null 2>&1
+    [[ $ntfsstatus -eq 0 || -n $ntfsShrinkResult ]] || return 4
 }
 # Shrinks partitions for upload (resizable images only)
 #
@@ -940,91 +1054,29 @@ shrinkPartition() {
     local part_block_size=0
     case $fstype in
         ntfs)
-            ntfsresize -fivP $part >/tmp/tmpoutput.txt 2>&1
-            if [[ ! $? -eq 0 ]]; then
-                echo " * Not shrinking ($part) trying fixed size"
-                debugPause
-                echo "$(cat "$imagePath/d1.fixed_size_partitions" | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
-                return
-                #handleError " * (${FUNCNAME[0]})\n    Args Passed: $*\n\nFatal Error, unable to find size data out on $part. Cmd: ntfsresize -f -i -v -P $part"
-            fi
-            tmpoutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
-            size=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/.*you might resize at\s\+\([0-9]\+\).*$/\1/pi')
-            # The volume's present size, in bytes. It is the ceiling for the
-            # retry loop below: a target at or past it is no shrink at all.
-            local ntfs_volume_bytes=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/^Current volume size:\s\+\([0-9]\+\) bytes.*$/\1/pi')
-            [[ -z $size ]] && handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine possible ntfs size\n * To better help you debug we will run the ntfs resize\n\t but this time with full output, please wait!\n\t $(cat /tmp/tmpoutput.txt | tr -d \\0)"
-            local min_slack_bytes=$((500 * 1024 * 1024))
-
-            # percent-based slack, in bytes (integer math)
-            # NOTE: relies on your calculate() handling basic math; if calculate uses bc, this is fine too.
-            local sizeadd_bytes
-            sizeadd_bytes=$(calculate "${percent}/100*${size}")
-            [[ -z $sizeadd_bytes ]] && sizeadd_bytes=0
-
-            # ensure at least 500MB slack
-            local slack_bytes="$sizeadd_bytes"
-            if [[ $slack_bytes -lt $min_slack_bytes ]]; then
-                slack_bytes=$min_slack_bytes
-            fi
-
-            # target size in KiB for ntfsresize
-            # (bytes -> KiB), and add slack (also bytes -> KiB)
-            rm /tmp/tmpoutput.txt >/dev/null 2>&1
-            sizentfsresize=$(calculate "(${size}+${slack_bytes})/1024")
-            [[ -z $sizentfsresize || $sizentfsresize -lt 1 ]] && handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine NTFS target size with 500MB minimum slack"
-
-            echo " * Possible resize partition size (includes >=500MB slack): ${sizentfsresize}k"
-            echo " * Possible resize partition size: ${sizentfsresize}k"
-            dots "Running resize test $part"
-            local ntfsstatus=1
-            local grown_from=0
-            while true; do
-                # "ki" is 1024 bytes, "k" is 1000. The partition is cut at
-                # 1024 too, so the filesystem fills it.
-                yes | ntfsresize -fns ${sizentfsresize}ki ${part} >/tmp/tmpoutput.txt 2>&1
-                ntfsstatus="$?"
-                tmpoutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
-                test_string=$(cat /tmp/tmpoutput.txt | egrep -io "(ended successfully|bigger than the device size|volume size is already OK)" | tr -d '[[:space:]]' | tr -d \\0)
-                [[ $ntfsstatus -eq 0 || -n $test_string ]] && break
-                # ntfsresize shrinks $BadClus:$Bad, the sparse file that spans
-                # the whole volume, as part of every resize, and on some
-                # Windows 11 volumes (fogproject issue #762) that truncate
-                # fails while chkdsk finds nothing wrong. The real resize
-                # would fail the same way, so treat the partition as one that
-                # cannot shrink and capture it at its present size, which is
-                # the "not resizable" image type applied to one partition
-                # instead of the whole image.
-                if grep -q "Could not adjust the bad sector list" /tmp/tmpoutput.txt; then
-                    test_string="badclust"
-                    break
-                fi
-                # ntfsresize relocates every cluster that lies past the new end
-                # into the space before it, and on a Windows 11 volume the file
-                # holding those relocations can run out of runlist room before
-                # the data runs out of clusters (ntfs-3g issue #142, fogproject
-                # issue #789). It reports that as ENOSPC even though the target
-                # has hundreds of MB free. More room means fewer relocations and
-                # less fragmentation, so double the slack and ask again, up to
-                # the volume's present size. Any other failure is still fatal.
-                grep -qi "no space left on device" /tmp/tmpoutput.txt || break
-                grown_from=$sizentfsresize
-                slack_bytes=$(calculate "${slack_bytes}*2")
-                sizentfsresize=$(calculate "(${size}+${slack_bytes})/1024")
-                if [[ -z $ntfs_volume_bytes || $(calculate "${sizentfsresize}*1024") -ge $ntfs_volume_bytes ]]; then
-                    # No target below the current size fits, so the partition
-                    # keeps its size: same outcome as "bigger than the device
-                    # size", chosen here instead of asking ntfsresize.
-                    test_string="outofroom"
-                    break
-                fi
-                echo
-                echo " * ntfsresize ran out of room relocating data at ${grown_from}k, retrying at ${sizentfsresize}k"
-                debugPause
-            done
-            echo "Done"
-            debugPause
-            rm /tmp/tmpoutput.txt >/dev/null 2>&1
+            local ntfsstatus=0
+            ntfsShrinkTarget "$part"
+            case $? in
+                1)
+                    echo " * Not shrinking ($part) trying fixed size"
+                    debugPause
+                    echo "$(cat "$imagePath/d1.fixed_size_partitions" | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
+                    return
+                    #handleError " * (${FUNCNAME[0]})\n    Args Passed: $*\n\nFatal Error, unable to find size data out on $part. Cmd: ntfsresize -f -i -v -P $part"
+                    ;;
+                2)
+                    handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine possible ntfs size\n * To better help you debug we will run the ntfs resize\n\t but this time with full output, please wait!\n\t $ntfsShrinkOutput"
+                    ;;
+                3)
+                    handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine NTFS target size with 500MB minimum slack"
+                    ;;
+                4)
+                    ntfsstatus=1
+                    ;;
+            esac
+            sizentfsresize="$ntfsShrinkKiB"
+            tmpoutput="$ntfsShrinkOutput"
+            test_string="$ntfsShrinkResult"
             case $test_string in
                 endedsuccessfully)
                     echo " * Resize test was successful"
