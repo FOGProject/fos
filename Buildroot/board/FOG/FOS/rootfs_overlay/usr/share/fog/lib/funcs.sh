@@ -4601,6 +4601,175 @@ diskHealthCheck() {
     handleWarning "Disk health check: SMART reports a failing disk:$failing\n   Deploying anyway because FOG_DISK_HEALTH_CHECK is warn (${FUNCNAME[0]})"
 }
 
+# Prints a disk with its size and model, for a person: /dev/sda (465.8G, Model)
+#
+# $1 is the disk
+diskLabel() {
+    local kv=$(lsblk -dPno SIZE,MODEL "$1" 2>/dev/null)
+    local model=$(lsblkValue MODEL "$kv")
+    echo "$1 ($(lsblkValue SIZE "$kv")${model:+, $model})"
+}
+# Decides which disk of the computer gets which disk of an all disks image, before
+# anything is written (ADR-0030). Sets disks, in the order of the image, and hd.
+# It stops when that is not certain, or when a file that a disk needs is missing.
+#
+# A disk that no rule left out is a possible target. In this order:
+#   1. Host Primary Disk names disks: they are the first disks of the image.
+#   2. As many possible targets as disks in the image: the order decides.
+#   3. One disk of the image and one of the computer have the same size to the
+#      byte: they belong together. Then 2 again for the rest, without the disks
+#      that are too small for all that is left.
+checkImageDisks() {
+    local count=$(ls "$imagePath" 2>/dev/null | sed -n 's/^d\([0-9]\+\)[.p].*/\1/p' | sort -n | tail -n 1)
+    local pool="" open="" possible="" internal="" named=0
+    local target=() size=() why=() i="" d="" n="" match="" need="" least="" bytes=""
+    if [[ -z $count ]]; then
+        # A deploy of only the MBR can use the default MBR of FOS
+        [[ $imgPartitionType == mbr ]] && return 0
+        handleError "The image $img has no files of a disk in $imagePath. No change was made to any disk. (${FUNCNAME[0]})"
+    fi
+    for ((i = 1; i <= count; i++)); do
+        checkImageDiskFiles "$i"
+        size[i]=$(awk -F: '{gsub(/[[:space:]]/, "", $2); print $2}' "$imagePath/d$i.size" 2>/dev/null)
+        open="$open $i"
+    done
+    # The boot areas of an eMMC are not disks. A capture skips them too.
+    for d in $disks; do
+        [[ $d =~ mmcblk[0-9]+boot[0-9]+ ]] || pool="$pool $d"
+    done
+    # A USB or removable disk is a target only by size or by name, or when there is
+    # no other disk. getHardDisk has the same rule for one disk.
+    for d in $pool; do
+        if [[ $(lsblk -dPno TRAN,RM "$d" 2>/dev/null) == @(*'TRAN="usb"'*|*'RM="1"'*) ]]; then
+            why[${#why[@]}]="$d USB or removable, so FOS does not choose it"
+        else
+            internal="$internal $d"
+        fi
+    done
+    possible="${internal:-$pool}"
+    if [[ -n $fdrive ]]; then
+        for d in $matchedDisks; do
+            named=$((named + 1))
+            [[ $named -gt $count ]] && break
+            giveDisk "$named" "$d"
+        done
+    fi
+    if [[ $(wc -w <<< "$possible") -ne $(wc -w <<< "$open") ]]; then
+        for i in $open; do
+            match=""
+            n=0
+            for d in $pool; do
+                [[ -n ${size[i]} && $(blockdev --getsize64 "$d" 2>/dev/null) == "${size[i]}" ]] && match="$d" && n=$((n + 1))
+            done
+            for d in $open; do
+                [[ ${size[d]} == "${size[i]}" ]] && n=$((n + 1))
+            done
+            [[ -n $match && $n -eq 2 ]] && giveDisk "$i" "$match"
+        done
+        for i in $open; do
+            need=$(imageDiskNeed "$i")
+            [[ -z $least || $need -lt $least ]] && least="$need"
+        done
+        for d in $possible; do
+            bytes=$(blockdev --getsize64 "$d" 2>/dev/null)
+            [[ -n $least && -n $bytes && $bytes -lt $least ]] || continue
+            possible=$(dropWord "$d" "$possible")
+            why[${#why[@]}]="$d too small for the image"
+        done
+    fi
+    if [[ $(wc -w <<< "$possible") -eq $(wc -w <<< "$open") ]]; then
+        for i in $open; do
+            read -r d n <<< "$possible"
+            giveDisk "$i" "$d"
+        done
+    fi
+    [[ -n ${open// } ]] && imageDisksError
+    [[ $disks == "${target[*]}" ]] && return 0
+    disks="${target[*]}"
+    hd="${target[1]}"
+    echo " * Using Hard Disks: $disks"
+}
+# The next functions share the variables of checkImageDisks
+#
+# giveDisk <disk number of the image> <disk of the computer>
+giveDisk() {
+    target[$1]="$2"
+    open=$(dropWord "$1" "$open")
+    pool=$(dropWord "$2" "$pool")
+    possible=$(dropWord "$2" "$possible")
+}
+dropWord() {
+    local word=""
+    for word in $2; do
+        [[ $word == "$1" ]] || echo -n "$word "
+    done
+}
+# Prints how many bytes a disk must have for the partition table of a disk of the
+# image. 0 when that is not known.
+#
+# $1 is the disk number
+imageDiskNeed() {
+    local sfdiskoriginalpartitionfilename=""
+    sfdiskPartitionFileName "$imagePath" "$1"
+    [[ -r $sfdiskoriginalpartitionfilename ]] || { echo 0; return; }
+    awk -F'[=, ]+' '
+        /^sector-size:/ { sector = $2 }
+        /start=/ {
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size" && start + $(i + 1) > end) end = start + $(i + 1)
+            }
+        }
+        END { printf "%d\n", end * (sector ? sector : 512) }
+    ' "$sfdiskoriginalpartitionfilename"
+}
+# Stops when the image has no file for a disk that the deploy would erase
+#
+# $1 is the disk number
+checkImageDiskFiles() {
+    local number="$1"
+    local mbr=""
+    local parts="*"
+    # It stops when there is no file and FOS has no default MBR
+    [[ $nombr -eq 1 ]] || MBRFileName "$imagePath" "$number" mbr
+    [[ $imgPartitionType == mbr ]] && return 0
+    [[ $imgPartitionType != all ]] && parts="$imgPartitionType"
+    ls "$imagePath"/d${number}p$parts.img* "$imagePath"/d${number}p$parts.lvm 2>/dev/null | grep -q . && return 0
+    [[ $parts == "*" ]] && parts="any partition" || parts="partition $parts"
+    handleError "The image $img has no file with $parts of disk $number. No change was made to any disk. Capture the image again. (${FUNCNAME[0]})"
+}
+# Stops the deploy, with a list of all disks and what to do
+imageDisksError() {
+    local text="FOS cannot tell which disk of this computer is for which disk of the image $img. No change was made to any disk."
+    local help=""
+    local state=""
+    local bytes=""
+    text="$text\n   Disks of the image:"
+    for ((i = 1; i <= count; i++)); do
+        state="no match"
+        [[ -n ${target[i]} ]] && state="${target[i]}"
+        bytes=$(numfmt --to=iec --round=nearest --format=%.1f "${size[i]}" 2>/dev/null)
+        text="$text\n     Disk $i (${bytes:-size not known}): $state"
+    done
+    text="$text\n   Disks of this computer:"
+    for d in $disks; do
+        [[ $d =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+        state="no match"
+        for n in "${why[@]}"; do
+            [[ $n == "$d "* ]] && state="${n#* }"
+        done
+        for ((i = 1; i <= count; i++)); do
+            [[ ${target[i]} == "$d" ]] && state="for disk $i of the image"
+        done
+        text="$text\n     $(diskLabel "$d"): $state"
+    done
+    if [[ $(wc -w <<< "$possible") -gt $(wc -w <<< "$open") ]]; then
+        help="Disconnect the disks that are not in the image and deploy again. Or name the right disks in the Host Primary Disk field of the host, in the order of the image and with commas between them. To image only one disk, use a Single Disk image."
+    else
+        help="This computer has too few disks for the image. Connect the missing disks and deploy again, or use a Single Disk image. A USB disk is used only when the Host Primary Disk field of the host names it."
+    fi
+    handleError "$text\n   $help"
+}
 # Finds the hard drive info and set's up the type
 findHDDInfo() {
     dots "Looking for Hard Disk(s)"

@@ -225,6 +225,7 @@ EOF
     cat > "$S/doubles.sh" <<'EOF'
 say() { echo "$*" >> "$S/calls"; }
 findHDDInfo() { :; }
+checkImageDisks() { :; }
 diskHealthCheck() { :; }
 verifySelectedDisk() { say VERIFY; }
 mcConnectFirst() { say MCJOIN; }

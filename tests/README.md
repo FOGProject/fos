@@ -203,6 +203,15 @@ tests/checks/linux-journal.sh
                               # systems in files. mount is a double, so a VM
                               # must prove the replay of XFS and btrfs. Needs
                               # xfsprogs and btrfs-progs
+tests/checks/all-disks-image.sh
+                              # the All Disks type (mpa), through the real
+                              # getHardDisk() and the end of fog.download: one
+                              # case for each layout that deploys (same sizes,
+                              # same number, USB stick, eMMC, RAID, Host Primary
+                              # Disk) and for each that stops before the first
+                              # erase (extra disk, too few disks, missing
+                              # file). A capture names the disk that has no
+                              # partitions, on the screen and in the task log
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
@@ -1072,8 +1081,8 @@ Sourced by the scripts in `checks/`, never run on their own.
 
 - `capture-source.sh` — runs the real `beginUpload()` of `bin/fog.upload` on
   image files that stand for the partitions and the LVM volumes of a Linux
-  computer, with no root and no disk. `hibernated-linux.sh` and
-  `linux-journal.sh` use it.
+  computer, with no root and no disk. `hibernated-linux.sh`,
+  `linux-journal.sh` and `all-disks-image.sh` use it.
 - `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
   the tail of a curl reply from the `-w` string the caller really passed.
   `FAKE_NEXT` sets the `X-FOG-Next` value. The

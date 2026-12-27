@@ -269,7 +269,14 @@ beginUpload() {
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
                 parts=""
                 getPartitions "$disk"
-                [[ ${#parts} -lt 1 ]] && continue
+                if [[ ${#parts} -lt 1 ]]; then
+                    # A disk with only a file system or an LVM volume has none either
+                    skipped="$(diskLabel "$disk") has no partitions, so it is not in the image."
+                    echo " * $skipped"
+                    reportToServer warning "$skipped"
+                    debugPause
+                    continue
+                fi
                 debugPause
                 echo " * Processing Hard Disk: $disk"
                 debugPause
