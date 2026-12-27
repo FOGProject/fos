@@ -5592,7 +5592,7 @@ saveGRUB() {
     local hasgrubfilename=""
     if [[ -n $has_grub ]]; then
         hasGrubFileName "$imagePath" "$disk_number" "$sgdisk"
-        touch $hasgrubfilename
+        touch $hasgrubfilename || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
     fi
     # Ensure that no more than 1MiB of data is copied (already have this size used elsewhere)
     [[ $count -gt 2048 ]] && count=2048
@@ -5600,6 +5600,18 @@ saveGRUB() {
     local mbrfilename=""
     MBRFileName "$imagePath" "$disk_number" "mbrfilename" "$sgdisk"
     dd if=$disk of=$mbrfilename count=$count bs=512 >/dev/null 2>&1
+    # Without a count the disk has no partitions, and there is nothing to save
+    [[ $? -eq 0 || -z $count ]] || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
+}
+# Stops a capture that could not write one of the small files of the image
+#
+# $1 is what the file holds
+# $2 is the disk
+# $3 is the file
+captureFileFailed() {
+    echo "Failed"
+    debugPause
+    handleError "Could not save $1 of $2 to $3. Check the free space and the permissions of the image folder. (${FUNCNAME[1]})"
 }
 # Checks for the existence of the grub embedding area in the image directory.
 # Echos 1 for true, and 0 for false.
@@ -5833,6 +5845,15 @@ lvmLVImageFileName() {
     [[ -z $lv_name ]] && handleError "No logical volume name passed (${FUNCNAME[0]})\n   Args Passed: $*"
     lvmlvimagefilename="$imagePath/d${disk_number}p${part_number}.${lv_name}.img"
 }
+# Saves the partition table of the disk to a file of the image, and reads the
+# file back: on a full share it is empty or cut, and that is no image.
+#
+# $1 is the disk
+# $2 is the file
+saveImageTable() {
+    flock $1 sfdisk -d $1 2>/dev/null > $2
+    [[ $(flock $1 sfdisk -d $1 2>/dev/null) == "$(cat $2 2>/dev/null)" ]] || captureFileFailed "the partition table" "$1" "$2"
+}
 #
 # Works for MBR/DOS or GPT style partition tables
 # Only saves PT information if the type is "all" or "mbr"
@@ -5877,7 +5898,7 @@ savePartitionTablesAndBootLoaders() {
             esac
             dots "$strdots"
             saveGRUB "$disk" "$disk_number" "$imagePath"
-            flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
+            saveImageTable "$disk" "$sfdiskfilename"
             echo "Done"
             debugPause
             [[ $have_extended_partition -ge 1 ]] && saveAllEBRs "$disk" "$disk_number" "$imagePath"
@@ -5886,12 +5907,16 @@ savePartitionTablesAndBootLoaders() {
         1)
             dots "Saving Partition Tables (GPT)"
             saveGRUB "$disk" "$disk_number" "$imagePath" "true"
+            # saveGRUB can have made this file, and it must not pass for the backup
+            rm -f "$imagePath/d${disk_number}.mbr" >/dev/null 2>&1
             sgdisk -b "$imagePath/d${disk_number}.mbr" $disk >/dev/null 2>&1
             if [[ ! $? -eq 0 ]]; then
                 echo "Failed"
                 debugPause
                 handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
             fi
+            # sgdisk also exits 0 when it cannot write the file
+            [[ -s $imagePath/d${disk_number}.mbr ]] || captureFileFailed "the GPT" "$disk" "$imagePath/d${disk_number}.mbr"
             # fos#283: a hybrid MBR is recorded in d<N>.hybrid, and d<N>.mbr
             # keeps a protective one so a deploy never writes the source's
             # hybrid LBAs. A resizable capture recorded it already.
@@ -5900,8 +5925,10 @@ savePartitionTablesAndBootLoaders() {
             getPartitionTableType "$disk"
             hybridMBRFileName "$imagePath" "$disk_number"
             [[ ! -f $hybridmbrfilename && $table_type == GPT-HYBRID ]] && saveHybridMBR "$disk" "$imagePath" "$disk_number"
-            [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
-            flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
+            if [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]]; then
+                writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")" || captureFileFailed "the protective MBR" "$disk" "$imagePath/d${disk_number}.mbr"
+            fi
+            saveImageTable "$disk" "$sfdiskfilename"
             echo "Done"
             ;;
     esac
