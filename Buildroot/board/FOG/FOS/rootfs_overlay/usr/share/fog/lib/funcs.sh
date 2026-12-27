@@ -1016,12 +1016,17 @@ forgetLuksPass() {
     luksShell=""
 }
 # Drops what is typed already, so no key of a passphrase reaches the next reader. Returns
-# 1 when keys still come after 2 seconds: a key is stuck, or something lies on it. It also
-# runs without startLuksPass, so it does not use luksKey.
+# 1 when keys still come after 20 seconds: a key is stuck, or something lies on it. It
+# also runs without startLuksPass, so it does not use luksKey.
+#
+# After a key it waits for 1 second without one, so it drops the whole word. The Enter at
+# the end of a word would otherwise be Enter alone at the prompt: a raw copy.
 drainLuksKeys() {
     local key=""
-    local end=$((${EPOCHREALTIME/[.,]/} + 2000000))
-    while IFS= read -rsN1 -t 0.05 key; do
+    local gap=0.05
+    local end=$((${EPOCHREALTIME/[.,]/} + 20000000))
+    while IFS= read -rsN1 -t "$gap" key; do
+        gap=1
         [[ ${EPOCHREALTIME/[.,]/} -lt $end ]] || return 1
     done
     return 0

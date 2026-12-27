@@ -36,7 +36,8 @@ export REALCRYPT
 mkdir -p "$S/mapper" "$S/dev" "$S/image" "$S/secret"
 cp "$OVERLAY/usr/share/fog/lib/procsfdisk.awk" "$S/lib/"
 for lib in funcs.sh partition-funcs.sh; do
-    sed "s#/dev/mapper/#$S/mapper/#g" "$S/lib/$lib" > "$S/lib/new" && mv "$S/lib/new" "$S/lib/$lib"
+    # A stuck key ends after 2 seconds here, not 20
+    sed "s#/dev/mapper/#$S/mapper/#g; s/ + 20000000))/ + 2000000))/" "$S/lib/$lib" > "$S/lib/new" && mv "$S/lib/new" "$S/lib/$lib"
 done
 # From the first step of the deploy, and with the real error screen
 awk '/^imageDisks=""$/ { on = 1 } on' "$S/download.sh" > "$S/end.sh"
