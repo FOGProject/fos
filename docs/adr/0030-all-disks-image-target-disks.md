@@ -72,7 +72,8 @@ The rules, in this order:
    not, and what to do.
 
 **A name for no disk** stops a deploy when the computer has more possible targets than the
-image has disks: the name after it can be the one of a data disk. If not, FOS goes on
+image has disks: the name after it can be the one of a data disk. A named USB disk counts
+as a target here, because FOS would write to it. If there are not more, FOS goes on
 without that name, and says so on the screen and in the task log. A capture erases nothing,
 so it only gives the warning. A second name for a disk that is named already never stops.
 
@@ -140,7 +141,8 @@ Two results change without a stop:
   Disk.
 - When Host Primary Disk names some of the disks, the others went by order. Now the sizes
   decide for them when each one has its match. The same disks are written, but two of them
-  can change places when the order worked too.
+  can change places when the order worked too. This can also happen without a name, when
+  the image has two disks of the same size: FOS went by order for all disks then.
 
 These cases failed before and work now: a USB stick or a USB disk next to the disks of
 other sizes, an eMMC with boot areas, a disk with only swap, and Host Primary Disk that

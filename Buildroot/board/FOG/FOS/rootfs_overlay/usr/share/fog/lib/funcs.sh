@@ -3819,7 +3819,7 @@ matchDiskSpecs() {
 # sees the warning of matchDiskSpecs. So say it on the screen and in the task log.
 warnDiskNames() {
     [[ -z $fdrive || -z $unmatchedSpecs ]] && return 0
-    local text="The Host Primary Disk field of the host names ${unmatchedSpecs# }, but this computer has no such disk, or another name in the field is for the same disk. FOS goes on without that name."
+    local text="The Host Primary Disk field of the host names ${unmatchedSpecs# }, but this computer has no such disk, or another name in the field is for the same disk. FOS does not use that name."
     echo " * Warning: $text"
     reportToServer warning "$text"
 }
@@ -4658,7 +4658,8 @@ checkImageDisks() {
     done
     possible="${internal:-$pool}"
     if [[ -n $fdrive ]]; then
-        [[ -n $missingSpecs && $(wc -w <<< "$possible") -gt $count ]] && handleError "The Host Primary Disk field of the host names ${missingSpecs# }, but this computer has no such disk. It has more disks than the image $img, so FOS could erase a disk that is not in the image. No change was made to any disk. Correct the field, or empty it. (${FUNCNAME[0]})"
+        # A named disk is a target too, also a USB disk. Each disk counts once
+        [[ -n $missingSpecs && $(printf '%s\n' $possible $matchedDisks | sort -u | wc -l) -gt $count ]] && handleError "The Host Primary Disk field of the host names ${missingSpecs# }, but this computer has no such disk. It has more disks than the image $img, so FOS could erase a disk that is not in the image. No change was made to any disk. Correct the field, or empty it. (${FUNCNAME[0]})"
         # With no more disks than the image, each of them is written in any case
         warnDiskNames
         for d in $matchedDisks; do

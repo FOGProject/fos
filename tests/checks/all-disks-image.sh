@@ -558,7 +558,7 @@ for first in 34 2048; do
 done
 
 # 5. A name for no disk
-NAMES="but this computer has no such disk, or another name in the field is for the same disk. FOS goes on without that name."
+NAMES="but this computer has no such disk, or another name in the field is for the same disk. FOS does not use that name."
 # without <name>: the screen and the task log say that it is for no disk
 without() {
     local text="The Host Primary Disk field of the host names $1, $NAMES"
@@ -588,6 +588,16 @@ computer "$NVME512" "$SATA2T"
 deploy fdrive=/dev/nvme0n1,/dev/sda
 stops "The Host Primary Disk field of the host names /dev/sda, $EXTRA"
 note "a name is for no disk, and the computer has more disks than the image: stops" "$why"
+USBBACKUP="sdb|$T2|usb|0|Elements 25A3"
+computer "$NVME512" "$USBBACKUP"
+deploy fdrive=SN-oldssd,SN-sdb
+stops "The Host Primary Disk field of the host names SN-oldssd, $EXTRA"
+note "the system disk was replaced, and the next name is a USB disk: stops" "$why"
+image $D256 $D512
+computer "$NVME512" "$SATA1T" "$USBBACKUP"
+deploy fdrive=SN-oldssd,SN-sdb
+stops "The Host Primary Disk field of the host names SN-oldssd, $EXTRA"
+note "the same with an image of two and two internal disks: stops" "$why"
 image $D256 $D500
 computer "$SATA1T" "$SATA2T" "$NVME512B"
 deploy fdrive=/dev/sdb,SN-sdb

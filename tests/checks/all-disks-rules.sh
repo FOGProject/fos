@@ -93,7 +93,7 @@ def model(sizes, needs, disks, names):
     disks = [d for d in disks if 'boot' not in d.name]
     possible = [d for d in disks if not d.usb] or disks
     target, missing = resolve(names, disks)
-    if names and not target or missing and len(possible) > len(sizes):
+    if names and not target or missing and len(set(possible + target)) > len(sizes):
         return None
     target = target[:len(sizes)]
     left = sizes[len(target):]
