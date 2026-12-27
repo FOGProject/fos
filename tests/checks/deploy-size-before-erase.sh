@@ -225,7 +225,7 @@ stopped() {
 }
 # goes <name>: the check did not stop it. The rest of the deploy can fail, as before
 goes() { check "$1" "$(grep -c 'No disk was erased' <<< "$OUT") $(grep -c HEALTH "$S/calls")" "0 1"; }
-needed() { sed -n 's/.*the image needs \([0-9]*\) MiB.*/\1/p' <<< "$OUT"; }
+needed() { sed -n 's/.*the image needs at least \([0-9]*\) MiB.*/\1/p' <<< "$OUT"; }
 # warned <name> <partitions> [partitions]: it deployed, and named the partitions that the disk
 # does not have, and those that it perhaps does not have
 warned() {
