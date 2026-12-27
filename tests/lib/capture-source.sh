@@ -28,6 +28,7 @@
 #   UMOUNT <folder>           the double of umount
 #   SCAN                      btrfs looks for the other devices of a file system
 #   LV+ <vg/lv>, LV- <vg>     a volume is activated, a group is deactivated
+#   VG+ <vg>                  all volumes of a group are activated
 #   TABLE <disk>              its table is saved, the first thing that is stored
 #   CLONE <type> <device>     partclone reads it. The double keeps a copy of what
 #                             it could read then, $SANDBOX/read.<name>
@@ -90,6 +91,7 @@ STUB
 . "$SANDBOX/lvmgroup"
 case $* in
     *lv_name,lv_layout*) awk '{print "  " $1, $2, ($3 ? $3 : "public")}' <<< "$LVS" ;;
+    *lv_layout,lv_role*) awk '{print "  " $2, ($3 ? $3 : "public")}' <<< "$LVS" ;;
     *lv_layout*) awk '{print "  " $2 "    "}' <<< "$LVS" ;;
     *lv_name,lv_uuid*) awk '{print "  " $1 " LVUUID 204800"}' <<< "$LVS" ;;
 esac
@@ -106,6 +108,7 @@ STUB
 #!/bin/bash
 . "$SANDBOX/lvmgroup"
 if [[ $1 == -ay ]]; then
+    echo "VG+ $lv" >> "$SANDBOX/calls"
     mv "$SANDBOX"/lv/* "$SANDBOX/dev/$lv/"
 else
     echo "LV- $lv" >> "$SANDBOX/calls"

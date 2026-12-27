@@ -7720,7 +7720,8 @@ probeLVMPartition() {
         lvm_unsupported="no volume group found on the physical volume"
     elif [[ $pvcount -ne 1 ]]; then
         lvm_unsupported="volume group $lvm_vggroup spans $pvcount physical volumes"
-    elif lvs --noheadings -o lv_layout "$lvm_vggroup" 2>/dev/null | grep -qv '^[[:space:]]*linear[[:space:]]*$'; then
+    # The layout of a snapshot and of its origin is linear too, only the role differs
+    elif lvs --noheadings -o lv_layout,lv_role "$lvm_vggroup" 2>/dev/null | awk '$1 != "linear" || $2 ~ /snapshot|origin/' | grep -q .; then
         lvm_unsupported="volume group $lvm_vggroup contains non-linear volumes (thin/RAID/cache/snapshot)"
     fi
 }

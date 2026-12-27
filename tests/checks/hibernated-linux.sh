@@ -132,6 +132,18 @@ before=$(sums)
 run_upload
 stops vg0/swap
 note "a volume that cannot be activated does not hide the next one" "$why"
+for t in mps mpa; do
+    fresh; IMGTYPE=$t LVM_PART="$SANDBOX/dev/sda1"
+    pv "$SANDBOX/dev/sda1"
+    LVS=$'  swap linear\n  root linear public,origin,thickorigin\n  snap linear public,snapshot,thicksnapshot'
+    cp "$SANDBOX/ext4" "$SANDBOX/lv/root"
+    cp "$SANDBOX/swap" "$SANDBOX/lv/swap"
+    run_upload
+    [[ $RC -eq 0 && $OUT == *"Falling back to raw capture of the whole physical volume"* ]] || add "exit $RC: $(tail -3 <<< "$OUT" | tr '\n' '|')"
+    grep -qx 'CLONE imager sda1' <<< "$CALLS" || add "sda1 is not captured raw"
+    grep -qE '^(VG\+|LV\+ vg0/(root|snap))' <<< "$CALLS" && add "a snapshot or its origin was activated"
+    note "$t: a group with a snapshot is captured raw, and only plain volumes are activated" "$why"
+done
 
 # 5. Raw
 fresh; IMGTYPE=dd

@@ -50,7 +50,8 @@ is chosen by its UUID, because two disks can have groups with one name.
 
 ## Consequences
 
-- A resume image in a swap file or in an encrypted swap area is not found.
+- A resume image in a swap file or in an encrypted swap area is not found. Neither is one
+  in a swap volume that has an LVM snapshot, or that is not linear.
 - A resizable capture mounts btrfs once more to shrink it, without `skip_balance`. btrfs
   refuses to change its size while a balance runs or is paused, so the option would only
   make sure that the shrink fails.
