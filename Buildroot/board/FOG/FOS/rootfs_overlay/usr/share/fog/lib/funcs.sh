@@ -4678,6 +4678,11 @@ checkImageDisks() {
         diskFits "$i" "${target[i]}" || imageDisksError
     done
     checkImageDiskFiles
+    # Each disk gets this check again at its own erase. For the second disk that is
+    # too late: the first one is erased by then. Without a new table it does not count.
+    for ((i = 1; i <= ${#target[@]}; i++)); do
+        [[ $nombr -eq 1 ]] || validateImageSectorSize "${target[i]}" "$i" "$imagePath" check
+    done
     [[ -n ${open// } ]] && fewerDisksWarning
     # For verifyImageDisks
     imageDiskIds=()
@@ -7071,10 +7076,12 @@ imageSectorSize() {
 # $1 is the disk (e.g. /dev/sda)
 # $2 is the disk number
 # $3 is the image path
+# $4 is "check" to write nothing: an NVMe drive that can be reformatted passes
 validateImageSectorSize() {
     local disk="$1"
     local disk_number="$2"
     local imagePath="$3"
+    local check="$4"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -7087,10 +7094,14 @@ validateImageSectorSize() {
     local imagesectorsize=$(imageSectorSize "$imagePath" "$disk_number")
     [[ -z $imagesectorsize ]] && return 0
     if [[ $imagesectorsize -ne $targetsectorsize ]]; then
-        nvmeReformatToSectorSize "$disk" "$imagesectorsize" && return 0
+        if [[ $check == check ]]; then
+            [[ -n $(nvmeMatchingLbaf "$disk" "$imagesectorsize") ]] && return 0
+        else
+            nvmeReformatToSectorSize "$disk" "$imagesectorsize" && return 0
+        fi
         local hint=$(sectorSizeMismatchHint "$disk" "$imagesectorsize" "$targetsectorsize")
         [[ -n $hint ]] && hint="\n   ${hint}"
-        handleError "Sector size mismatch (${FUNCNAME[0]})\n   Image was captured on a disk with ${imagesectorsize}-byte logical sectors, but $disk uses ${targetsectorsize}-byte logical sectors.\n   Partition-table and filesystem geometry cannot be translated between logical sector sizes, so this image cannot be deployed to this disk.${hint}\n   Deploy this image only to a disk with ${imagesectorsize}-byte logical sectors, or capture a new image on a disk with ${targetsectorsize}-byte logical sectors."
+        handleError "Sector size mismatch (${FUNCNAME[0]})\n   Image was captured on a disk with ${imagesectorsize}-byte logical sectors, but $disk uses ${targetsectorsize}-byte logical sectors.\n   Partition-table and filesystem geometry cannot be translated between logical sector sizes, so this image cannot be deployed to this disk.${hint}\n   Deploy this image only to a disk with ${imagesectorsize}-byte logical sectors, or capture a new image on a disk with ${targetsectorsize}-byte logical sectors.${check:+ No change was made to any disk.}"
     fi
 }
 # Restores the partition tables and boot loaders

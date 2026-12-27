@@ -85,6 +85,12 @@ no such file, and that is no error. One partition file that is missing is none e
 because an admin can delete one on purpose. When one partition is chosen, a disk without
 it is left alone, and the deploy stops when no disk has it.
 
+**Another sector size stops the deploy before the first erase**
+([ADR-0001](0001-sector-size-geometry-match-or-refuse.md)). Each disk has the check again
+at its own erase. For disk 2 alone that was too late. An NVMe drive that can be reformatted
+([ADR-0002](0002-nvme-reformat-target-to-match-image.md)) passes, and its reformat stays at
+its own erase. A deploy of one partition writes no table, so the sector size does not count.
+
 **A capture names the disk that it leaves out**, on the screen and in the task log. It
 goes on. It does not wait for a minute, because this is normal for a data disk. When no
 disk has partitions, the capture stops: the image would be empty, and it would replace
@@ -99,6 +105,7 @@ the image that is there.
 | A disk is too small for its disk of the image, GPT | It erased the table and stopped with an error | It stops first |
 | A name in Host Primary Disk is for no disk, or two are for one | It deployed or captured in another order | It stops first |
 | A file is missing for a disk that is deployed | It stopped with an error after it erased disks | It stops first |
+| Disk 2 or a later one has another sector size than in the image, and cannot be reformatted | It stopped with an error after it erased disk 1 | It stops first |
 | The image folder is empty, Windows XP to 8.1, only the partition tables | It wrote the default MBR to each disk | It stops first |
 
 One result changes without a stop. When a USB disk is needed to reach the number of
@@ -137,6 +144,7 @@ the disk next to a data disk.
   disk can have the size of a disk of the image while the disk that was meant has
   another. FOS then writes to the data disk, as before. Host Primary Disk with a serial
   number is the certain way.
+- An NVMe drive can refuse its reformat. When it is disk 2, disk 1 is erased by then.
 - An image of a computer with a USB stick in it, captured by accident, has one disk too
   many. It still deploys, with a warning each time.
 - A new layout that must work needs a rule that is certain, and a case in

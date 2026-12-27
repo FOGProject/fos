@@ -212,8 +212,9 @@ tests/checks/all-disks-image.sh
                               # same number, USB stick, eMMC, RAID, Host Primary
                               # Disk, fewer disks with a warning) and for each
                               # that stops before the first erase (extra disk,
-                              # disk too small, a Host Primary Disk name for no
-                              # disk, missing file, a disk that changed). The
+                              # disk too small, another sector size, a Host
+                              # Primary Disk name for no disk, missing file, a
+                              # disk that changed). The
                               # limit for GPT is compared with the real sgdisk. A
                               # capture names the disk that has no partitions, on
                               # the screen and in the task log

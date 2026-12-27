@@ -23,8 +23,10 @@
 #   6. A file that is missing for a disk that is deployed stops before the first
 #      disk is erased. A disk with only swap needs none, and a disk without the
 #      chosen partition is left alone.
-#   7. A disk that is not the same any more just before the first write stops.
-#   8. A capture says on the screen and in the task log which disk is not in it, and
+#   7. A disk with another sector size than its disk of the image stops before the
+#      first disk is erased. An NVMe drive that can be reformatted does not.
+#   8. A disk that is not the same any more just before the first write stops.
+#   9. A capture says on the screen and in the task log which disk is not in it, and
 #      stops when that is every disk.
 #
 # Mechanism: the layouts are doubles of lsblk and blockdev. The lines have the
@@ -40,7 +42,7 @@ capture_source sfdisk sgdisk mke2fs numfmt
 DEPLOYBIN="$SANDBOX/deploybin"
 mkdir "$DEPLOYBIN"
 # $SANDBOX/disks has a line for each disk: name, bytes, TRAN, RM, model, and the serial
-# when it is not SN-<name>
+# when it is not SN-<name>, and the logical sector size when it is not 512
 cat > "$DEPLOYBIN/lsblk" <<'STUB'
 #!/bin/bash
 dev="${*: -1}"
@@ -51,7 +53,7 @@ if [[ $* == *KNAME,SIZE* ]]; then
     done < "$SANDBOX/disks"
     exit 0
 fi
-IFS='|' read -r name bytes tran rm model serial < <(grep "^${dev#/dev/}|" "$SANDBOX/disks")
+IFS='|' read -r name bytes tran rm model serial _ < <(grep "^${dev#/dev/}|" "$SANDBOX/disks")
 [[ -n $name ]] || exit 32
 case $* in
     *TRAN,RM*) echo "TRAN=\"$tran\" RM=\"$rm\"" ;;
@@ -65,8 +67,19 @@ STUB
 cat > "$DEPLOYBIN/blockdev" <<'STUB'
 #!/bin/bash
 [[ $1 == --getsize64 ]] && awk -F'|' -v n="${2#/dev/}" '$1 == n {print $2}' "$SANDBOX/disks"
+[[ $1 == --getss ]] && awk -F'|' -v n="${2#/dev/}" '$1 == n {print ($7 ? $7 : 512)}' "$SANDBOX/disks"
 exit 0
 STUB
+# An NVMe drive with the format in $LBAF. A format changes its sector size to 4096
+cat > "$DEPLOYBIN/nvme" <<'STUB'
+#!/bin/bash
+[[ $1 == id-ns ]] && printf 'lbaf  0 : ms:0   lbads:9  rp:0x2 (in use)\n%s\n' "$LBAF"
+[[ $1 == format ]] || exit 0
+echo "format ${2#/dev/}" >> "$SANDBOX/calls"
+awk -F'|' -v OFS='|' -v n="${2#/dev/}" '$1 == n {$7 = 4096} {print}' "$SANDBOX/disks" > "$SANDBOX/disks.new"
+mv "$SANDBOX/disks.new" "$SANDBOX/disks"
+STUB
+export LBAF=""
 for t in udevadm umount usleep sgdisk blkid flock dd; do
     printf '#!/bin/bash\nexit 0\n' > "$DEPLOYBIN/$t"
 done
@@ -135,7 +148,6 @@ deploy() {
         set +u
         . "$SANDBOX/deployfuncs.sh"
         reportToServer() { echo "<$1 reported: $2>"; }
-        validateImageSectorSize() { :; }
         clearPartitionTables() { echo "erase ${1#/dev/}" >> "$SANDBOX/calls"; }
         # The first step after the decision
         diskHealthCheck() { [[ -z $BETWEEN ]] || printf '%s\n' "$BETWEEN" > "$SANDBOX/disks"; }
@@ -444,6 +456,7 @@ deploy
 did "erase sda write sda1 complete"
 note "the same, and the image has no file for that partition" "$why"
 image $T1
+computer "$SATA500||4096"
 table 1 gpt 4096 256,100000000
 deploy
 to sda
@@ -536,7 +549,41 @@ deploy imgFormat=2
 to nvme0n1 sda
 note "split files count" "$why"
 
-# 7. Another disk just before the first write
+# 7. The sector size of each disk
+image $D256 $T1
+table 2 gpt 4096 256,1000
+SATA4K="$SATA1T||4096"
+computer "$NVME256" "$SATA1T"
+for only in all mbr; do
+    deploy imgPartitionType=$only
+    stops "Image was captured on a disk with 4096-byte logical sectors, but /dev/sda uses 512-byte logical sectors."
+    note "Image Partition $only: disk 2 has another sector size: disk 1 is not erased" "$why"
+    why=""
+done
+deploy imgPartitionType=1 nombr=1
+did "write nvme0n1p1 write sda1 complete"
+note "one partition: no new table, so the sector size does not count, as before" "$why"
+computer "$NVME256" "$SATA4K"
+deploy
+to nvme0n1 sda
+note "disk 2 has the sector size of the image" "$why"
+computer "$NVME256"
+deploy
+fewer "disk 2 (931.5G)." nvme0n1
+note "fewer disks: the sector size of a disk that is not deployed does not count" "$why"
+table 1 gpt 4096 256,1000
+computer "$NVME256" "$SATA1T"
+LBAF='lbaf  1 : ms:0   lbads:12 rp:0x1'
+deploy
+stops "but /dev/sda uses 512-byte logical sectors."
+note "disk 1 can be reformatted, and disk 2 cannot: disk 1 is not reformatted" "$why"
+computer "$NVME256" "$SATA4K"
+deploy
+did "format nvme0n1 erase nvme0n1 erase sda write nvme0n1p1 write nvme0n1p2 write sda1 write sda2 complete"
+note "an NVMe drive is reformatted at its own erase, once, as before" "$why"
+LBAF=""
+
+# 8. Another disk just before the first write
 image $D256 $T1
 for case in "another serial" "another size" "gone"; do
     computer "$SATA1T" "$NVME256"
@@ -555,7 +602,7 @@ for case in "another serial" "another size" "gone"; do
 done
 BETWEEN=""
 
-# 8. The capture
+# 9. The capture
 truncate -s 8M "$SANDBOX/ext4"
 mke2fs -q -t ext4 "$SANDBOX/ext4"
 fresh; IMGTYPE=mpa DISKS="sda sdb sdc"
