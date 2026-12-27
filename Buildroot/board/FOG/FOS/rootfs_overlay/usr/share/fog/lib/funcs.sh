@@ -649,6 +649,265 @@ closeStaleClearKeyParts() {
         cryptsetup close "${map##*/}" >/tmp/cryptsetup.txt 2>&1 || handleError "Could not close ${map##*/}, which an earlier capture left open (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
     done
 }
+# A temporary layer in memory (ADR-0029). FOS changes the data of a disk through
+# a dm-snapshot: every write goes to a file in memory, and the disk is only read.
+#
+#   the disk or partition -> foglayer-origin (read-only) \
+#   $layerDir/cow -> a loop device                       -> foglayer-snap -> foglayer-cut
+#
+# One layer is open at a time and its names never change, so closeLayer finds
+# what an earlier capture left, also after Ctrl-C in a debug task.
+# The kernel variable layermax=<MiB> makes the layer smaller, for a test.
+#
+# layerDir:    exists while a layer is open
+# layerSnap:   the device with the changes
+# layerDevice: the device that partclone reads, empty until it is ready
+# layerReason: why there is no layer, for the screen
+# layerSizes:  the partitions that are stored from a layer, "<partition> <bytes>"
+layerDir="/foglayer"
+layerSnap="/dev/mapper/foglayer-snap"
+layerDevice=""
+layerReason=""
+layerSizes="/tmp/foglayer.sizes"
+# Succeeds when the partition is stored already, from a layer
+#
+# $1 is the partition
+isLayeredPart() {
+    [[ -s $layerSizes ]] && awk -v p="$1" '$1 == p {found = 1} END {exit !found}' "$layerSizes"
+}
+# Sets layerRoom to the size in MiB that a layer can have. 1 GiB stays free for
+# partclone and the compression.
+getLayerRoom() {
+    layerRoom=$(awk '/^MemAvailable:/ {printf "%d", $2 / 1024 - 1024}' /proc/meminfo)
+    [[ $layerRoom =~ ^[0-9]+$ ]] || layerRoom=0
+    [[ $layermax =~ ^[0-9]+$ && $layermax -lt $layerRoom ]] && layerRoom=$layermax
+}
+# Makes one device of the layer. dmsetup works without udev here, so the node may
+# be missing (as measured in FOS).
+#
+# $1 is the name
+# $2 is the table
+# $3 is optional: --readonly
+makeLayerDevice() {
+    dmsetup create "$1" --noudevsync $3 <<< "$2" >>/tmp/foglayer.txt 2>&1 || return 1
+    udevadm settle
+    [[ -e /dev/mapper/$1 ]] || dmsetup mknodes "$1" >>/tmp/foglayer.txt 2>&1
+    [[ -e /dev/mapper/$1 ]]
+}
+# Opens a layer over a device and sets layerReason when that does not work.
+#
+# $1 is the device. The mapping of a clear key partition is read-only already.
+# $2 is the size of the layer in MiB
+openLayer() {
+    local origin="$1"
+    local mib="$2"
+    local sectors=0
+    local cow=""
+    : > /tmp/foglayer.txt
+    layerDevice=""
+    layerReason="this FOS kernel has no layer support"
+    dmsetup targets 2>/dev/null | awk '$1 == "snapshot" {found = 1} END {exit !found}' || return 1
+    [[ -e /dev/loop-control ]] || return 1
+    layerReason="the temporary layer could not be made"
+    mkdir -p "$layerDir" >>/tmp/foglayer.txt 2>&1 || return 1
+    # Larger than the file, so the snapshot is full first. It reports that.
+    mount -t tmpfs -o size=$((mib + 16))m,mode=700 tmpfs "$layerDir" >>/tmp/foglayer.txt 2>&1 || return 1
+    truncate -s ${mib}M "$layerDir/cow" >>/tmp/foglayer.txt 2>&1 || return 1
+    cow=$(losetup -f 2>>/tmp/foglayer.txt)
+    [[ -n $cow ]] || return 1
+    losetup "$cow" "$layerDir/cow" >>/tmp/foglayer.txt 2>&1 || return 1
+    sectors=$(blockdev --getsz "$origin" 2>>/tmp/foglayer.txt)
+    [[ $sectors -gt 0 ]] || return 1
+    if [[ $origin != "$clearKeyMap" ]]; then
+        makeLayerDevice foglayer-origin "0 $sectors linear $origin 0" --readonly || return 1
+        origin="/dev/mapper/foglayer-origin"
+    fi
+    # N: nothing of the layer survives. 8: it copies pieces of 4096 bytes.
+    makeLayerDevice foglayer-snap "0 $sectors snapshot $origin $cow N 8" || return 1
+    layerReason=""
+}
+# Writes everything to the layer and fails when a write was lost. A full layer
+# reports "Invalid" and not its numbers. Sets layerUsed and layerTotal, in
+# sectors of 512 bytes.
+layerStatus() {
+    local status=""
+    blockdev --flushbufs "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    status=$(dmsetup status foglayer-snap 2>&1)
+    echo "$status" >> /tmp/foglayer.txt
+    [[ $status =~ ^[0-9]+\ [0-9]+\ snapshot\ ([0-9]+)/([0-9]+)(\ |$) ]] || return 1
+    layerUsed=${BASH_REMATCH[1]}
+    layerTotal=${BASH_REMATCH[2]}
+}
+# Closes the layer, if there is one, also one that is only half made. handleError
+# runs it, so it must not call handleError. Without a layer it runs no command.
+# When a part does not close, it fails and the folder stays, so that the next
+# capture finds the rest.
+#
+# $1 is optional: anything, to look for the devices without the folder too
+closeLayer() {
+    layerDevice=""
+    [[ -d $layerDir || -n $1 ]] || return 0
+    local failed=0
+    local name=""
+    local dev=""
+    local try=0
+    umount /ntfs >/dev/null 2>&1
+    udevadm settle
+    for name in foglayer-cut foglayer-snap foglayer-origin; do
+        dmsetup ls 2>/dev/null | awk -v n="$name" '$1 == n {found = 1} END {exit !found}' || continue
+        dmsetup remove --retry "$name" >>/tmp/foglayer.txt 2>&1 || failed=1
+    done
+    [[ $failed -eq 0 ]] || return 1
+    # "/dev/loop0: 0 /foglayer/cow"
+    for dev in $(losetup -a 2>/dev/null | awk -v f="$layerDir/cow" '$3 == f {sub(/:$/, "", $1); print $1}'); do
+        losetup -d "$dev" >>/tmp/foglayer.txt 2>&1
+    done
+    # The kernel can hold the file for a moment longer
+    while mountpoint -q "$layerDir"; do
+        umount "$layerDir" >>/tmp/foglayer.txt 2>&1 && continue
+        [[ $((++try)) -lt 20 ]] || return 1
+        usleep 250000
+    done
+    [[ ! -d $layerDir ]] || rmdir "$layerDir" >>/tmp/foglayer.txt 2>&1
+}
+# Capture only, at the start. A layer that an earlier capture left open keeps
+# the disk busy, and its sizes belong to that capture.
+closeStaleLayer() {
+    local node=""
+    local stale=""
+    rm -f "$layerSizes"
+    for node in /dev/mapper/foglayer-*; do
+        [[ -e $node ]] && stale=1
+    done
+    closeLayer "$stale" || handleError "Could not close the temporary layer that an earlier capture left open. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+}
+# Shrinks the NTFS of a clear key partition on a layer, and makes the device that
+# partclone reads. The partition is not changed. Sets layerBytes to the new size,
+# or layerReason when the partition has to keep its size. Then nothing is stored
+# yet, so the caller can still store the whole partition.
+#
+# $1 is the partition
+# $2 is the device to read it from
+shrinkOnLayer() {
+    local part="$1"
+    local origin="$2"
+    local file=""
+    local needed=0
+    getLayerRoom
+    if [[ $layerRoom -lt 256 ]]; then
+        layerReason="not enough memory for a temporary layer (256 MiB needed, $layerRoom MiB free)"
+        return 1
+    fi
+    openLayer "$origin" "$layerRoom" || return 1
+    # ntfsresize does not look at the journal. Changes that only the journal
+    # holds would be lost, so a volume that needs it keeps its size.
+    layerReason="Windows did not shut it down cleanly, or it has errors"
+    ntfs-3g.probe --readwrite "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    # Not removePageFile: it stops the capture when the mount fails, and here the
+    # partition can still be stored with its whole size.
+    if [[ $ignorepg -eq 1 ]]; then
+        layerReason="it could not be mounted"
+        mkdir -p /ntfs >/dev/null 2>&1
+        umount /ntfs >/dev/null 2>&1
+        ntfs-3g -o remove_hiberfile,rw "$layerSnap" /ntfs >>/tmp/foglayer.txt 2>&1 || return 1
+        for file in pagefile.sys hiberfil.sys; do
+            [[ -f /ntfs/$file ]] || continue
+            rm -f "/ntfs/$file" >/dev/null 2>&1 || echo " * Could not delete $file"
+        done
+        layerReason="the shrink failed"
+        umount /ntfs >>/tmp/foglayer.txt 2>&1 || return 1
+        udevadm settle
+    fi
+    layerReason="the shrink failed"
+    layerStatus || return 1
+    ntfsShrinkTarget "$layerSnap" "$part"
+    case $? in
+        0) ;;
+        1) layerReason="the volume check failed"; return 1 ;;
+        *) return 1 ;;
+    esac
+    case $ntfsShrinkResult in
+        endedsuccessfully|volumesizeisalreadyOK) ;;
+        badclust|biggerthanthedevicesize|outofroom) layerReason="it cannot get smaller"; return 1 ;;
+        *) return 1 ;;
+    esac
+    # One size for the file system, for the device that partclone reads and for
+    # the table entry. 4096 bytes fit every sector size.
+    ntfsShrinkKiB=$(( (ntfsShrinkKiB + 3) / 4 * 4 ))
+    layerBytes=$((ntfsShrinkKiB * 1024))
+    if [[ $((layerBytes / 512)) -ge $(blockdev --getsz "$layerSnap") ]]; then
+        layerReason="it cannot get smaller"
+        return 1
+    fi
+    if [[ $ntfsShrinkResult == endedsuccessfully ]]; then
+        # The shrink writes the data that it moves, and 64 MiB for the journal
+        # (as measured). "Needed relocations : 8129 (34 MB)", MB is 1000000.
+        needed=$(sed -n 's/^Needed relocations : [0-9]* (\([0-9]*\) MB).*/\1/p' <<< "$ntfsShrinkOutput" | tail -1)
+        [[ -n $needed ]] || return 1
+        needed=$(( (needed * 1000000 + 64 * 1048576) / 10 * 11 ))
+        if [[ $needed -gt $(( (layerTotal - layerUsed) * 512 )) ]]; then
+            layerReason="not enough memory for a temporary layer ($(( (needed + layerUsed * 512 + 1048575) / 1048576 )) MiB needed, $layerRoom MiB free)"
+            return 1
+        fi
+        dots "Resizing filesystem on the temporary layer"
+        yes | ntfsresize -fs ${ntfsShrinkKiB}ki "$layerSnap" >>/tmp/foglayer.txt 2>&1 || { echo "Failed"; return 1; }
+        echo "Done"
+        debugPause
+    fi
+    # As resetFlag does. partclone refuses a volume that is marked for a check.
+    ntfsfix -b -d "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    layerStatus || return 1
+    # partclone must see the end of the volume at the end of its device: an image
+    # of the whole device does not fit into the smaller partition.
+    layerReason="the temporary layer could not be made"
+    makeLayerDevice foglayer-cut "0 $((layerBytes / 512)) linear $layerSnap 0" --readonly || return 1
+    layerReason=""
+    layerDevice="/dev/mapper/foglayer-cut"
+}
+# Resizable capture only. Shrinks a clear key partition on a layer, stores it and
+# notes its new size. When it cannot shrink, it says why and stores nothing: the
+# partition is stored later, with its whole size.
+#
+# $1 is the partition
+# $2 is the disk number of the image
+# $3 is the path to the image
+# $4 is the list of fixed size partitions
+storeOnLayer() {
+    local part="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    local fixed="$4"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    isClearKeyPart "$part" || return 0
+    local part_number=0
+    getPartitionNumber "$part"
+    layerReason=""
+    if [[ ":$fixed:" == *":$part_number:"* ]]; then
+        layerReason="it is a fixed size partition"
+    elif [[ $imgPartitionType != all && $imgPartitionType != $part_number ]]; then
+        layerReason="it is not part of this capture"
+    else
+        openClearKeyPart "$part" || handleError "Could not open the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+        if shrinkOnLayer "$part" "$clearKeyMap"; then
+            echo " * $part is shrunk on a temporary layer in memory. The disk is not changed."
+            debugPause
+            savePartition "$part" "$disk_number" "$imagePath" "$imgPartitionType"
+            # After a lost write partclone may have read old data
+            layerStatus || handleError "The temporary layer of $part failed while the partition was stored, so the image is not valid (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        fi
+        closeLayer || handleError "Could not close the temporary layer of $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    fi
+    if [[ -n $layerReason ]]; then
+        echo " * $part keeps its size in this capture: $layerReason."
+        debugPause
+        return 0
+    fi
+    echo "$part $layerBytes" >> "$layerSizes"
+    isLayeredPart "$part" || handleError "Could not note the new size of $part (${FUNCNAME[0]})\n   Args Passed: $*"
+}
 # Capture only. Lets a partition with no BitLocker pass, accepts one that opens
 # with its clear key, and stops the capture for any other.
 #
@@ -693,7 +952,6 @@ checkCaptureBitlocker() {
     closeClearKeyPart || handleError "$found FOS could not close it again (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
     clearKeyParts="$clearKeyParts $part"
     echo " * BitLocker is not active on $part. FOS captures it without a key. The image is not encrypted."
-    [[ $imgType == [Nn] ]] && echo " * $part keeps its size in this capture."
     debugPause
 }
 # Sets sourceVolumes to the devices of a partition that can hold a file system or
@@ -1112,6 +1370,31 @@ movePartition() {
     local tmp_file2="/tmp/move2.$$"
     rm -f /tmp/move{1,2}.*
     saveSfdiskPartitions "$disk" "$tmp_file1"
+    movePartitionInTable "$part" "$prevPart" "$tmp_file1" "$tmp_file2" || return 0
+    if [[ $ismajordebug -gt 0 ]]; then
+        majorDebugEcho "Partition table *before* moving $part:"
+        cat $tmp_file1
+        majorDebugPause
+        majorDebugEcho "Partition table *after* moving $part - will be applied when you hit ENTER:"
+        cat $tmp_file2
+        majorDebugPause
+    fi
+    applySfdiskPartitions "$disk" "$tmp_file2"
+}
+# Computes the table in which a partition starts right behind the previous one.
+# It reads and writes files only, never a disk. Returns 1 when the partition
+# stays where it is.
+#
+# $1 is the partition
+# $2 is the previous partition
+# $3 is the file with the table (sfdisk -d)
+# $4 is the file for the new table
+# $disk is the disk of the table. processSfdisk reads its size.
+movePartitionInTable() {
+    local part="$1"
+    local prevPart="$2"
+    local tmp_file1="$3"
+    local tmp_file2="$4"
     # Match the device name exactly in the first field. A substring grep for
     # /dev/sda1 also matches /dev/sda14 and /dev/sda15 (Debian/Ubuntu cloud
     # images), which turns each value below into several lines (fos#189).
@@ -1119,28 +1402,117 @@ movePartition() {
     prevPartSize=$(awk -v p="$prevPart" '$1 == p' $tmp_file1 | cut -d',' -f2 | awk -F'=' '{print $2}' | tr -d ' ')
     newStart=$(calculate "${prevPartStart}+${prevPartSize}")
     currPartStart=$(awk -v p="$part" '$1 == p' $tmp_file1 | cut -d',' -f1 | awk -F'=' '{print $2}' | tr -d ' ')
-    if [[ $currPartStart -gt $newStart ]]; then
-        echo " * Moving $part forward to close gap between end of $prevPart and start of $part."
-        debugPause
-        processSfdisk "$tmp_file1" move "$part" "$newStart" > "$tmp_file2"
-        # procsfdisk.awk refuses a move that would overlap another partition. It
-        # prints an ERROR line into the table and leaves the partition where it
-        # was, so a table with that line must not reach sfdisk. Keep the
-        # partition in place and carry on with the capture.
-        if grep -q '^ERROR' "$tmp_file2"; then
-            echo " * Not moving $part: it would overlap another partition. Leaving it in place."
-            return
-        fi
-        if [[ $ismajordebug -gt 0 ]]; then
-            majorDebugEcho "Partition table *before* moving $part:"
-            cat $tmp_file1
-            majorDebugPause
-            majorDebugEcho "Partition table *after* moving $part - will be applied when you hit ENTER:"
-            cat $tmp_file2
-            majorDebugPause
-        fi
-        applySfdiskPartitions "$disk" "$tmp_file2"
+    [[ $currPartStart -gt $newStart ]] || return 1
+    echo " * Moving $part forward to close gap between end of $prevPart and start of $part."
+    debugPause
+    processSfdisk "$tmp_file1" move "$part" "$newStart" > "$tmp_file2"
+    # procsfdisk.awk refuses a move that would overlap another partition. It
+    # prints an ERROR line into the table and leaves the partition where it
+    # was, so a table with that line must not reach sfdisk. Keep the
+    # partition in place and carry on with the capture.
+    if grep -q '^ERROR' "$tmp_file2"; then
+        echo " * Not moving $part: it would overlap another partition. Leaving it in place."
+        return 1
     fi
+    return 0
+}
+# Finds the size that an NTFS volume can shrink to and tests it with a dry run.
+# It writes nothing to the volume and never calls handleError: shrinkPartition
+# stops the capture on a failure, and a layer falls back to the full size.
+# It sets:
+#   ntfsShrinkKiB     the target size
+#   ntfsShrinkResult  endedsuccessfully, volumesizeisalreadyOK,
+#                     biggerthanthedevicesize, outofroom or badclust
+#   ntfsShrinkOutput  the text of the last ntfsresize
+# Returns 1 when the volume check failed, 2 when ntfsresize named no size, 3 when
+# there is no target size, and 4 when the dry run failed.
+#
+# $1 is the device that holds the volume
+# $2 is the name for the screen (default: the device)
+ntfsShrinkTarget() {
+    local part="$1"
+    local name="${2:-$1}"
+    ntfsShrinkKiB=0
+    ntfsShrinkResult=""
+    ntfsresize -fivP $part >/tmp/tmpoutput.txt 2>&1 || return 1
+    ntfsShrinkOutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
+    local size=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/.*you might resize at\s\+\([0-9]\+\).*$/\1/pi')
+    # The volume's present size, in bytes. It is the ceiling for the
+    # retry loop below: a target at or past it is no shrink at all.
+    local ntfs_volume_bytes=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/^Current volume size:\s\+\([0-9]\+\) bytes.*$/\1/pi')
+    [[ -z $size ]] && return 2
+    local min_slack_bytes=$((500 * 1024 * 1024))
+
+    # percent-based slack, in bytes (integer math)
+    # NOTE: relies on your calculate() handling basic math; if calculate uses bc, this is fine too.
+    local sizeadd_bytes
+    sizeadd_bytes=$(calculate "${percent}/100*${size}")
+    [[ -z $sizeadd_bytes ]] && sizeadd_bytes=0
+
+    # ensure at least 500MB slack
+    local slack_bytes="$sizeadd_bytes"
+    if [[ $slack_bytes -lt $min_slack_bytes ]]; then
+        slack_bytes=$min_slack_bytes
+    fi
+
+    # target size in KiB for ntfsresize
+    # (bytes -> KiB), and add slack (also bytes -> KiB)
+    rm /tmp/tmpoutput.txt >/dev/null 2>&1
+    ntfsShrinkKiB=$(calculate "(${size}+${slack_bytes})/1024")
+    [[ -z $ntfsShrinkKiB || $ntfsShrinkKiB -lt 1 ]] && return 3
+
+    echo " * Possible resize partition size (includes >=500MB slack): ${ntfsShrinkKiB}k"
+    echo " * Possible resize partition size: ${ntfsShrinkKiB}k"
+    dots "Running resize test $name"
+    local ntfsstatus=1
+    local grown_from=0
+    while true; do
+        # "ki" is 1024 bytes, "k" is 1000. The partition is cut at 1024 too, so
+        # the filesystem fills it.
+        yes | ntfsresize -fns ${ntfsShrinkKiB}ki ${part} >/tmp/tmpoutput.txt 2>&1
+        ntfsstatus="$?"
+        ntfsShrinkOutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
+        ntfsShrinkResult=$(cat /tmp/tmpoutput.txt | egrep -io "(ended successfully|bigger than the device size|volume size is already OK)" | tr -d '[[:space:]]' | tr -d \\0)
+        [[ $ntfsstatus -eq 0 || -n $ntfsShrinkResult ]] && break
+        # ntfsresize shrinks $BadClus:$Bad, the sparse file that spans
+        # the whole volume, as part of every resize, and on some
+        # Windows 11 volumes (fogproject issue #762) that truncate
+        # fails while chkdsk finds nothing wrong. The real resize
+        # would fail the same way, so treat the partition as one that
+        # cannot shrink and capture it at its present size, which is
+        # the "not resizable" image type applied to one partition
+        # instead of the whole image.
+        if grep -q "Could not adjust the bad sector list" /tmp/tmpoutput.txt; then
+            ntfsShrinkResult="badclust"
+            break
+        fi
+        # ntfsresize relocates every cluster that lies past the new end
+        # into the space before it, and on a Windows 11 volume the file
+        # holding those relocations can run out of runlist room before
+        # the data runs out of clusters (ntfs-3g issue #142, fogproject
+        # issue #789). It reports that as ENOSPC even though the target
+        # has hundreds of MB free. More room means fewer relocations and
+        # less fragmentation, so double the slack and ask again, up to
+        # the volume's present size. Any other failure is a failure.
+        grep -qi "no space left on device" /tmp/tmpoutput.txt || break
+        grown_from=$ntfsShrinkKiB
+        slack_bytes=$(calculate "${slack_bytes}*2")
+        ntfsShrinkKiB=$(calculate "(${size}+${slack_bytes})/1024")
+        if [[ -z $ntfs_volume_bytes || $(calculate "${ntfsShrinkKiB}*1024") -ge $ntfs_volume_bytes ]]; then
+            # No target below the current size fits, so the partition
+            # keeps its size: same outcome as "bigger than the device
+            # size", chosen here instead of asking ntfsresize.
+            ntfsShrinkResult="outofroom"
+            break
+        fi
+        echo
+        echo " * ntfsresize ran out of room relocating data at ${grown_from}k, retrying at ${ntfsShrinkKiB}k"
+        debugPause
+    done
+    echo "Done"
+    debugPause
+    rm /tmp/tmpoutput.txt >/dev/null 2>&1
+    [[ $ntfsstatus -eq 0 || -n $ntfsShrinkResult ]] || return 4
 }
 # Shrinks partitions for upload (resizable images only)
 #
@@ -1172,6 +1544,11 @@ shrinkPartition() {
     local fstype=""
     fsTypeSetting "$part"
     echo "$part $fstype" >> $fstypefile
+    if isLayeredPart "$part"; then
+        echo " * Not shrinking ($part) again: it is stored already"
+        debugPause
+        return
+    fi
     if isClearKeyPart "$part"; then
         echo " * Not shrinking ($part) BitLocker partition, read only"
         debugPause
@@ -1192,89 +1569,29 @@ shrinkPartition() {
     local part_block_size=0
     case $fstype in
         ntfs)
-            ntfsresize -fivP $part >/tmp/tmpoutput.txt 2>&1
-            if [[ ! $? -eq 0 ]]; then
-                echo " * Not shrinking ($part) trying fixed size"
-                debugPause
-                echo "$(cat "$imagePath/d1.fixed_size_partitions" | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
-                return
-                #handleError " * (${FUNCNAME[0]})\n    Args Passed: $*\n\nFatal Error, unable to find size data out on $part. Cmd: ntfsresize -f -i -v -P $part"
-            fi
-            tmpoutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
-            size=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/.*you might resize at\s\+\([0-9]\+\).*$/\1/pi')
-            # The volume's present size, in bytes. It is the ceiling for the
-            # retry loop below: a target at or past it is no shrink at all.
-            local ntfs_volume_bytes=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/^Current volume size:\s\+\([0-9]\+\) bytes.*$/\1/pi')
-            [[ -z $size ]] && handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine possible ntfs size\n * To better help you debug we will run the ntfs resize\n\t but this time with full output, please wait!\n\t $(cat /tmp/tmpoutput.txt | tr -d \\0)"
-            local min_slack_bytes=$((500 * 1024 * 1024))
-
-            # percent-based slack, in bytes (integer math)
-            # NOTE: relies on your calculate() handling basic math; if calculate uses bc, this is fine too.
-            local sizeadd_bytes
-            sizeadd_bytes=$(calculate "${percent}/100*${size}")
-            [[ -z $sizeadd_bytes ]] && sizeadd_bytes=0
-
-            # ensure at least 500MB slack
-            local slack_bytes="$sizeadd_bytes"
-            if [[ $slack_bytes -lt $min_slack_bytes ]]; then
-                slack_bytes=$min_slack_bytes
-            fi
-
-            # target size in KiB for ntfsresize
-            # (bytes -> KiB), and add slack (also bytes -> KiB)
-            rm /tmp/tmpoutput.txt >/dev/null 2>&1
-            sizentfsresize=$(calculate "(${size}+${slack_bytes})/1024")
-            [[ -z $sizentfsresize || $sizentfsresize -lt 1 ]] && handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine NTFS target size with 500MB minimum slack"
-
-            echo " * Possible resize partition size (includes >=500MB slack): ${sizentfsresize}k"
-            echo " * Possible resize partition size: ${sizentfsresize}k"
-            dots "Running resize test $part"
-            local ntfsstatus=1
-            local grown_from=0
-            while true; do
-                yes | ntfsresize -fns ${sizentfsresize}k ${part} >/tmp/tmpoutput.txt 2>&1
-                ntfsstatus="$?"
-                tmpoutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
-                test_string=$(cat /tmp/tmpoutput.txt | egrep -io "(ended successfully|bigger than the device size|volume size is already OK)" | tr -d '[[:space:]]' | tr -d \\0)
-                [[ $ntfsstatus -eq 0 || -n $test_string ]] && break
-                # ntfsresize shrinks $BadClus:$Bad, the sparse file that spans
-                # the whole volume, as part of every resize, and on some
-                # Windows 11 volumes (fogproject issue #762) that truncate
-                # fails while chkdsk finds nothing wrong. The real resize
-                # would fail the same way, so treat the partition as one that
-                # cannot shrink and capture it at its present size, which is
-                # the "not resizable" image type applied to one partition
-                # instead of the whole image.
-                if grep -q "Could not adjust the bad sector list" /tmp/tmpoutput.txt; then
-                    test_string="badclust"
-                    break
-                fi
-                # ntfsresize relocates every cluster that lies past the new end
-                # into the space before it, and on a Windows 11 volume the file
-                # holding those relocations can run out of runlist room before
-                # the data runs out of clusters (ntfs-3g issue #142, fogproject
-                # issue #789). It reports that as ENOSPC even though the target
-                # has hundreds of MB free. More room means fewer relocations and
-                # less fragmentation, so double the slack and ask again, up to
-                # the volume's present size. Any other failure is still fatal.
-                grep -qi "no space left on device" /tmp/tmpoutput.txt || break
-                grown_from=$sizentfsresize
-                slack_bytes=$(calculate "${slack_bytes}*2")
-                sizentfsresize=$(calculate "(${size}+${slack_bytes})/1024")
-                if [[ -z $ntfs_volume_bytes || $(calculate "${sizentfsresize}*1024") -ge $ntfs_volume_bytes ]]; then
-                    # No target below the current size fits, so the partition
-                    # keeps its size: same outcome as "bigger than the device
-                    # size", chosen here instead of asking ntfsresize.
-                    test_string="outofroom"
-                    break
-                fi
-                echo
-                echo " * ntfsresize ran out of room relocating data at ${grown_from}k, retrying at ${sizentfsresize}k"
-                debugPause
-            done
-            echo "Done"
-            debugPause
-            rm /tmp/tmpoutput.txt >/dev/null 2>&1
+            local ntfsstatus=0
+            ntfsShrinkTarget "$part"
+            case $? in
+                1)
+                    echo " * Not shrinking ($part) trying fixed size"
+                    debugPause
+                    echo "$(cat "$imagePath/d1.fixed_size_partitions" | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
+                    return
+                    #handleError " * (${FUNCNAME[0]})\n    Args Passed: $*\n\nFatal Error, unable to find size data out on $part. Cmd: ntfsresize -f -i -v -P $part"
+                    ;;
+                2)
+                    handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine possible ntfs size\n * To better help you debug we will run the ntfs resize\n\t but this time with full output, please wait!\n\t $ntfsShrinkOutput"
+                    ;;
+                3)
+                    handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine NTFS target size with 500MB minimum slack"
+                    ;;
+                4)
+                    ntfsstatus=1
+                    ;;
+            esac
+            sizentfsresize="$ntfsShrinkKiB"
+            tmpoutput="$ntfsShrinkOutput"
+            test_string="$ntfsShrinkResult"
             case $test_string in
                 endedsuccessfully)
                     echo " * Resize test was successful"
@@ -1305,7 +1622,7 @@ shrinkPartition() {
             if [[ $do_resizefs -eq 1 ]]; then
                 debugPause
                 dots "Resizing filesystem"
-                yes | ntfsresize -fs ${sizentfsresize}k ${part} >/tmp/output.txt 2>&1
+                yes | ntfsresize -fs ${sizentfsresize}ki ${part} >/tmp/output.txt 2>&1
                 checkStatus $? "done" "Could not resize disk (${FUNCNAME[0]})\n   Info: $(cat /tmp/output.txt)\n   Args Passed: $*"
             fi
             if [[ $do_resizepart -eq 1 ]]; then
@@ -1315,7 +1632,8 @@ shrinkPartition() {
                 case $osClass in
                     xp|vista|winother)
                         resizePartition "$part" "$(calculate "$sizentfsresize*1024")" "$imagePath"
-                        [[ $osClass == vista ]] && correctVistaMBR "$disk"
+                        # Not on a disk with a clear key partition, as in fog.upload
+                        [[ $osClass == vista && -z $clearKeyParts ]] && correctVistaMBR "$disk"
                         ;;
                     win7|winmodern)
                         [[ $part_number -eq $win7partcnt ]] && part_start=$(blkid -po udev $part 2>/dev/null | awk -F= '/PART_ENTRY_OFFSET=/{printf("%.0f\n",$2*'$part_block_size'/1000)}') || part_start=1048576
@@ -6009,7 +6327,8 @@ handleError() {
     resetTerminal
     # A dots() line is still open: close it so the banner starts on its own line.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
-    # An open clear key mapping keeps the disk busy
+    # An open layer or clear key mapping keeps the disk busy
+    closeLayer
     closeClearKeyPart
     # Before the hybrid MBR: sfdisk writes the MBR of a GPT disk too.
     restoreSourceTableOnError
@@ -7234,6 +7553,11 @@ savePartition() {
         debugPause
         return
     fi
+    if isLayeredPart "$part"; then
+        echo " * Partition $part ($part_number) is stored already"
+        debugPause
+        return
+    fi
     echo " * Processing Partition: $part ($part_number)"
     debugPause
     fsTypeSetting "$part"
@@ -7266,7 +7590,10 @@ savePartition() {
         return
     fi
     local src="$part"
-    if isClearKeyPart "$part"; then
+    if [[ -n $layerDevice ]]; then
+        # storeOnLayer opened it, and closes it
+        src="$layerDevice"
+    elif isClearKeyPart "$part"; then
         openClearKeyPart "$part" || handleError "Could not open the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
         src="$clearKeyMap"
     fi
@@ -7329,6 +7656,7 @@ savePartition() {
             ;;
     esac
     rm -rf $fifoname >/dev/null 2>&1
+    [[ -n $layerDevice ]] && return 0
     closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
 }
 restorePartition() {
@@ -7856,6 +8184,100 @@ expandLVMPartition() {
         debugPause
     done < <(lvs --noheadings -o lv_name "$vggroup" 2>/dev/null | awk '{print $1}')
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"
+}
+# Prints the partition lines of an sfdisk dump by number, without the device
+# names. The name of a partition is left out too: sfdisk drops one that is not
+# valid UTF-16 (see sameSfdiskPartitions).
+#
+# $1 is the file with the dump
+sfdiskEntries() {
+    sed -nE 's/, name="[^"]*"//; s/^[^ ]*[^0-9]([0-9]+) : (start=.*)/\1 \2/p' "$1" | tr -d ' ' | sort
+}
+# Saves the tables of a disk from which storeOnLayer stored a partition. It
+# replaces the move, the save and the move back of an ordinary capture.
+# The image gets the table in which the stored partitions have their new size and
+# no gap is left. FOS writes that table to a copy of the disk in memory, so on
+# the disk itself no entry moves.
+#
+# $1 is the disk
+# $2 is the disk number of the image
+# $3 is the path to the image
+# $4 is the osid
+# $5 is imgPartitionType
+saveLayeredTables() {
+    local disk="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local want="/tmp/layer-table.want"
+    local next="/tmp/layer-table.next"
+    local got="/tmp/layer-table.got"
+    local sfdiskminimumpartitionfilename=""
+    local hybridmbrfilename=""
+    local hasgpt=0
+    local part=""
+    local prevPart=""
+    local bytes=0
+    local parts=""
+    getPartitions "$disk"
+    sfdiskMinimumPartitionFileName "$imagePath" "$disk_number"
+    # Everything that comes from the disk itself: GRUB, and a hybrid MBR
+    savePartitionTablesAndBootLoaders "$disk" "$disk_number" "$imagePath" "$4" "$5" "$sfdiskminimumpartitionfilename"
+    saveLocalTableCopy "$disk" "$want"
+    hasGPT "$disk"
+    dots "Recording the new partition sizes"
+    # Not on stdin: the pause of handleError in a debug task reads the keyboard
+    while read -r -u 3 part bytes; do
+        if [[ $hasgpt -eq 1 ]]; then
+            processSfdisk "$want" resize "$part" "$bytes" > "$next"
+        else
+            # An ordinary capture moves nothing on an MBR disk. Only the size
+            # changes, in the unit of the table.
+            awk -v p="$part" -v b="$bytes" '$1 == "sector-size:" {s = $2} $1 == p {sub(/size=[ ]*[0-9]+/, "size=" b / (s ? s : 512))} {print}' "$want" > "$next"
+        fi
+        # processSfdisk prints an ERROR line and leaves the size as it was
+        if grep -q '^ERROR' "$next" || ! awk -v p="$part" -v b="$bytes" '$1 == "sector-size:" {s = $2} $1 == p && match($0, /size=[ ]*[0-9]+/) {ok = substr($0, RSTART + 5, RLENGTH - 5) + 0 == b / (s ? s : 512)} END {exit !ok}' "$next"; then
+            handleError "Could not give $part its new size of $bytes bytes in the partition table (${FUNCNAME[0]})\n   Info: $(cat "$next")\n   Args Passed: $*"
+        fi
+        mv "$next" "$want"
+    done 3< "$layerSizes"
+    echo "Done"
+    debugPause
+    if [[ $hasgpt -eq 1 ]]; then
+        for part in $parts; do
+            if [[ -n $prevPart ]] && movePartitionInTable "$part" "$prevPart" "$want" "$next"; then
+                mv "$next" "$want"
+            fi
+            prevPart="$part"
+        done
+        dots "Saving the smaller partition table"
+        # 16 MiB: the two tables of a GPT disk need less than 1 MiB
+        openLayer "$disk" 16 || handleError "Could not make a temporary copy of the partition table: $layerReason (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        sfdisk --no-reread --no-tell-kernel "$layerSnap" < "$want" >>/tmp/foglayer.txt 2>&1 || handleError "sfdisk could not write the smaller partition table to the temporary copy (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        layerStatus || handleError "The temporary copy of the partition table failed (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        # The table as sfdisk reads it back, with the device names of the disk
+        sfdisk -d "$layerSnap" 2>>/tmp/foglayer.txt | awk '
+            function number(name) { return match(name, /[0-9]+$/) ? substr(name, RSTART) + 0 : 0 }
+            NR == FNR { if ($1 == "device:") disk = $2; if ($2 == ":") names[number($1)] = $1; next }
+            $1 == "device:" { print "device: " disk; next }
+            $2 == ":" { n = number($1); sub(/^[^ ]+/, ""); print names[n] $0; next }
+            { print }' "$want" - > "$got"
+        [[ -n $(sfdiskEntries "$got") && $(sfdiskEntries "$got") == "$(sfdiskEntries "$want")" ]] || handleError "The temporary copy does not have the smaller partition table (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        saveGPTBackup "$layerSnap" "$imagePath/d${disk_number}.mbr"
+        layerStatus || handleError "The temporary copy of the partition table failed (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        closeLayer || handleError "Could not close the temporary copy of the partition table (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        # fos#283: savePartitionTablesAndBootLoaders recorded a hybrid MBR, and
+        # d<N>.mbr keeps a protective one
+        hybridMBRFileName "$imagePath" "$disk_number"
+        [[ -f $hybridmbrfilename ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
+        mv "$got" "$want"
+        echo "Done"
+        debugPause
+    fi
+    cat "$want" > "$sfdiskminimumpartitionfilename" && cmp -s "$want" "$sfdiskminimumpartitionfilename" || captureFileFailed "the smaller partition table" "$disk" "$sfdiskminimumpartitionfilename"
+    rm -f "$want"
 }
 # Rewrites each shrunken PV partition's size in the minimum-size sfdisk dump
 # to the PARTMIN shrinkLVMPartition recorded, so the deploy fill engine may

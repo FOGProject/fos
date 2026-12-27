@@ -187,6 +187,17 @@ tests/checks/bitlocker-clear-key.sh
                               # mapping before each table change and after an
                               # error; every other BitLocker partition and a
                               # hibernated Windows stop first (fogproject#3764)
+tests/checks/capture-layer.sh
+                              # a resizable capture shrinks such a partition on
+                              # a layer in memory (ADR-0029): partclone reads a
+                              # device of the new size, d1.minimum.partitions
+                              # and d1.mbr have it too, each reason to keep the
+                              # full size has its text, an error or a leftover
+                              # layer is closed, and the disk is the same before
+                              # and after. The table tools are the real ones on
+                              # an image file; the NTFS tools and partclone too
+                              # where the host has them. dmsetup, losetup and
+                              # mount are doubles
 tests/checks/hibernated-linux.sh
                               # a Linux that is hibernated (a swap area with a
                               # resume image, in LVM too) stops the n, mps and
@@ -799,6 +810,10 @@ tests/checks/bios-settings-config.sh
                               # and write their "default m" neighbors as not set
                               # (FOS has no modules, so m becomes y)
                               # (fogproject#3137)
+tests/checks/capture-layer-config.sh
+                              # configs/kernel*.config build in the loop devices
+                              # and the dm-snapshot target that the temporary
+                              # layer of a capture needs (ADR-0029)
 tests/checks/bios-settings.sh
                               # bin/fog.biossettings on a fake /sys tree
                               # (fogproject#3137)

@@ -61,11 +61,12 @@ MIN_BYTES=10777000000
 
 # ntfsresize double.
 #   -fivP <part>       the size probe: current size and the minimum.
-#   -fns <N>k <part>   dry run: passes iff N KiB >= $FAKE_FITS_BYTES, else fails
+#   -fns <N>ki <part>  dry run: passes iff N KiB >= $FAKE_FITS_BYTES, else fails
 #                      with the reporter's exact ENOSPC lines -- or, when
 #                      $FAKE_OTHER_ERROR is set, with an unrelated error.
-#   -fs <N>k <part>    the real resize: always passes.
-# Every call is appended to $SANDBOX/calls as "<mode> <bytes>".
+#   -fs <N>ki <part>   the real resize: always passes.
+# Every call is appended to $SANDBOX/calls as "<mode> <bytes>". The size is read
+# as the real tool reads it: "k" counts 1000 and "ki" counts 1024.
 cat > "$STUBBIN/ntfsresize" <<'STUB'
 #!/bin/bash
 mode="$1"
@@ -77,8 +78,11 @@ case "$mode" in
         exit 0
         ;;
     -fns|-fs)
-        kib="${2%k}"
-        bytes=$(( kib * 1024 ))
+        case $2 in
+            *ki) bytes=$(( ${2%ki} * 1024 )) ;;
+            *k) bytes=$(( ${2%k} * 1000 )) ;;
+            *) exit 1 ;;
+        esac
         echo "$mode $bytes" >> "$SANDBOX/calls"
         [[ $mode == -fs ]] && exit 0
         if [[ -n $FAKE_BADCLUST ]]; then

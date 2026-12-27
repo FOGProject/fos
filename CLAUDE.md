@@ -200,6 +200,7 @@ tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
 tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
 tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition, and a hibernated Windows, stops the capture (fogproject#3764)
+tests/checks/capture-layer.sh # a resizable capture shrinks a clear key partition on a dm-snapshot in memory: sizes in d1.minimum.partitions and d1.mbr, each reason to keep the full size, errors, leftovers; the disk is the same before and after (ADR-0029)
 tests/checks/hibernated-linux.sh # a hibernated Linux (a resume image in a swap partition or volume) stops n, mps and mpa before the first write, on all disks; for n and mps the other disks count only next to a Linux; a raw capture goes on; needs mkswap (util-linux), mke2fs, mkntfs, python3 (ADR-0031)
 tests/checks/linux-journal.sh # changes that are only in the journal of a source file system are written before partclone reads it, a clean one is not touched, a failed replay stops the capture (ext3/4, XFS, btrfs); needs e2fsprogs, xfsprogs, btrfs-progs, mkswap, python3 (ADR-0031)
 tests/checks/all-disks-image.sh # mpa: which disk gets which disk of the image, decided before the first erase; stops when that is not certain, a disk is too small or has another sector size, a Host Primary Disk name is for no disk and there are more disks than in the image, a USB disk was meant, or a file is missing; a capture names a disk that it leaves out; needs sfdisk (fdisk), sgdisk (gdisk), mke2fs (ADR-0030)
@@ -222,6 +223,7 @@ tests/checks/secureboot-config.sh   # kernel configs carry the Secure Boot harde
 tests/checks/pcie-aspm-config.sh    # kernel configs can control PCIe ASPM (ADR-0013)
 tests/checks/acpi-battery-config.sh # kernel configs build in ACPI AC/battery; x64/x86 keep PM, suspend, hibernation, intel_idle off (fogproject#2802)
 tests/checks/bios-settings-config.sh # x64 builds in think-lmi, dell-wmi-sysman and hp-bioscfg, x86 all but the Dell one, and none of the laptop drivers their menus default to; linux.patch starts the class before the drivers and silences the non-Dell/non-HP lines (fogproject#3137)
+tests/checks/capture-layer-config.sh # all three kernel configs build in loop devices and the dm-snapshot target, for the temporary layer of a capture (ADR-0029)
 tests/checks/bios-settings.sh       # fog.biossettings on a fake /sys: values, choices, password state, no serial number or password in the output (fogproject#3137)
 tests/checks/initrd-format.sh       # each arch's kernel can unpack the init build.sh ships
 tests/checks/arm64-platform-config.sh  # arm64 kernel describes a real ARM platform (ADR-0015)
@@ -661,6 +663,14 @@ and add a new ADR for any similarly hard-to-reverse decision:
   on the capture path must skip `isClearKeyPart`. Close the mapping before a
   table change. Every other BitLocker partition stops the capture. Guarded by
   `tests/checks/bitlocker-clear-key.sh`.
+- **0029 — Shrink on a temporary layer.** A resizable capture shrinks a clear key
+  partition on a `dm-snapshot` whose changes go to memory (`storeOnLayer()`), and
+  makes the smaller table on a copy of the disk (`saveLayeredTables()`). Check
+  `layerStatus` after each step that writes to a layer: a full layer loses writes
+  without an error. Before partclone starts, a failure falls back to the full
+  size; after that it stops the capture. A capture writes the original table back
+  only when a step wrote the table (`sourceTableWritten`). Guarded by
+  `tests/checks/capture-layer.sh`.
 - **0030 — All disks deploy: the target of each disk is decided first.**
   `checkImageDisks()` runs right after `findHDDInfo` for `mpa`, before every
   step that uses `$disks`. It uses Host Primary Disk, then the sizes to the
