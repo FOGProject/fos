@@ -19,7 +19,8 @@
 # layouts), PVCOUNT (1), LV_FAIL (a volume that cannot be activated).
 #
 # The call log has one line for each of these:
-#   LV+ <vg/lv>, LV- <vg>     a volume is activated, a group is deactivated
+#   MOUNT <options> <device>  the double of mount, see there
+#   LV+ <vg/lv>, LV- <vg>    a volume is activated, a group is deactivated
 #   TABLE <disk>              its table is saved, the first thing that is stored
 #   CLONE <type> <device>     partclone reads it. The double keeps a copy of what
 #                             it could read then, $SANDBOX/read.<name>
@@ -103,12 +104,25 @@ STUB
 [[ $1 == --getsize64 ]] && echo 107374182400
 exit 0
 STUB
+    # The kernel replays a journal at a mount. The double does it: it copies the file
+    # $SANDBOX/replayed over the device. MOUNT_FAIL is a device that does not mount,
+    # NO_REPLAY=1 is a mount that leaves the journal as it is.
+    cat > "$STUBBIN/mount" <<'STUB'
+#!/bin/bash
+dev="${*: -2:1}"
+echo "MOUNT ${*:1:$#-2} ${dev#"$SANDBOX/dev/"}" >> "$SANDBOX/calls"
+if [[ $dev == "$MOUNT_FAIL" ]]; then
+    echo "mount: mounting $dev on ${*: -1} failed: Structure needs cleaning" >&2
+    exit 255
+fi
+[[ -n $NO_REPLAY ]] || cp --sparse=always "$SANDBOX/replayed" "$dev"
+STUB
     for t in udevadm umount usleep vgscan vgcfgbackup flock; do
         printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/$t"
     done
     chmod +x "$STUBBIN"/*
     export PATH="$STUBBIN:$PATH"
-    export LVM_PART PVCOUNT LVS LV_FAIL
+    export LVM_PART PVCOUNT LVS LV_FAIL MOUNT_FAIL NO_REPLAY
     PASS=0
     FAIL=0
 }
@@ -121,7 +135,7 @@ fresh() {
     rm -rf "$SANDBOX/dev" "$SANDBOX/lv" "$SANDBOX"/read.*
     mkdir -p "$SANDBOX/dev/vg0" "$SANDBOX/lv"
     IMGTYPE=mps DISKS=sda PARTNR=all
-    LVM_PART="" LVS="" PVCOUNT="" LV_FAIL=""
+    LVM_PART="" LVS="" PVCOUNT="" LV_FAIL="" MOUNT_FAIL="" NO_REPLAY=""
     why=""
 }
 run_upload() {

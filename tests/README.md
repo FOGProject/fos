@@ -199,7 +199,10 @@ tests/checks/linux-journal.sh
                               # partclone reads it, in LVM too; a clean one is
                               # not written to; a replay that fails stops the
                               # capture; nothing is replayed next to a
-                              # hibernated Linux. Real file systems in files
+                              # hibernated Linux. Real ext4, XFS and btrfs file
+                              # systems in files. mount is a double, so a VM
+                              # must prove the replay of XFS and btrfs. Needs
+                              # xfsprogs and btrfs-progs
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and

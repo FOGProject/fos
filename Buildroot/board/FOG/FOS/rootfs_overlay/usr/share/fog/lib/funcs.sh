@@ -766,10 +766,25 @@ hasOpenJournal() {
         extfs)
             dumpe2fs -h "$dev" 2>/dev/null | grep -qw needs_recovery
             ;;
+        xfs)
+            # Not clean, or a log that xfs_logprint cannot read. partclone.xfs
+            # refuses a log on another device and says so.
+            [[ $(xfsLogState "$dev") != @(*'<CLEAN>'*|*'external log'*) ]]
+            ;;
+        btrfs)
+            # The tree of changes that fsync wrote and no commit has yet
+            [[ $(btrfs inspect-internal dump-super "$dev" 2>/dev/null | awk '$1 == "log_root" {print $2}') == *[1-9]* ]]
+            ;;
         *)
             return 1
             ;;
     esac
+}
+# Prints the line of xfs_logprint that has the state of the log. Reads only.
+#
+# $1 is the device
+xfsLogState() {
+    xfs_logprint -t "$1" 2>&1 | awk '/state: <|external log/ {print; exit}'
 }
 # Capture only. partclone reads a file system without its journal, and warns
 # nobody. After a power cut the image then has old or damaged files. So write the
@@ -823,8 +838,30 @@ replayJournal() {
             e2fsck -p -E journal_only "$dev"
             [[ $? -lt 4 ]] || return 1
             ;;
+        xfs)
+            # Only the kernel can replay it. nouuid: a clone can be in this computer too
+            mountAndUnmount "$dev" xfs -o nouuid || return 1
+            # The kernel took a log that xfs_logprint cannot read
+            [[ $(xfsLogState "$dev") != *'<DIRTY>'* ]]
+            return
+            ;;
+        btrfs)
+            # For a file system on more than one device
+            btrfs device scan
+            mountAndUnmount "$dev" btrfs || return 1
+            ;;
     esac
     ! hasOpenJournal "$dev" "$fstype"
+}
+# $1 is the device
+# $2 is its type for mount
+# $3 and more are other arguments of mount
+mountAndUnmount() {
+    local dev="$1"
+    local fstype="$2"
+    shift 2
+    mkdir -p /tmp/replay
+    mount -t "$fstype" "$@" "$dev" /tmp/replay && umount /tmp/replay
 }
 # Gets the filesystem type of the partition passed
 #

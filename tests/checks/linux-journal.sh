@@ -22,12 +22,16 @@
 #   5. What the capture skips or copies raw is not replayed: a partition that is
 #      not in the image, a volume group that is copied raw, a ChromeOS partition,
 #      a raw capture. A resizable capture leaves ext to its full e2fsck.
+#   6. XFS and btrfs with an open journal are mounted and unmounted in n, mps and
+#      mpa, and a clean one is not mounted. A mount that fails, or that leaves the
+#      journal open, stops the capture.
 #
 # Mechanism: see tests/lib/capture-source.sh. debugfs writes a real transaction
-# into the journal, and the real e2fsck replays it.
+# into the journal, and the real e2fsck replays it. The real xfs_logprint and
+# btrfs read the state. mount is a double, so a kernel replay is NOT tested here.
 
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/capture-source.sh"
-capture_source mke2fs debugfs dumpe2fs e2fsck mkswap python3
+capture_source mke2fs debugfs dumpe2fs e2fsck mkswap python3 mkfs.xfs xfs_logprint mkfs.btrfs btrfs
 
 # clean.ext4 has a file with old content. open.ext4 is the same file system with
 # the new content only in the journal.
@@ -155,5 +159,123 @@ run_upload
 went
 grep -q '^SHRINK$' <<< "$CALLS" || add "did not go on"
 note "n: ext is left to the full e2fsck, which can repair more" "$why"
+
+# 6. XFS and btrfs. Only the kernel can replay them, so mount is a double. An open
+# journal is a clean file system with the mark that a crash leaves:
+#   XFS    the log does not end with the record of an unmount
+#   btrfs  the superblock has a log tree
+truncate -s 400M "$SANDBOX/clean.xfs"
+mkfs.xfs -q "$SANDBOX/clean.xfs"
+truncate -s 120M "$SANDBOX/clean.btrfs"
+mkfs.btrfs -q "$SANDBOX/clean.btrfs"
+for t in xfs btrfs; do
+    cp --sparse=always "$SANDBOX/clean.$t" "$SANDBOX/open.$t"
+done
+# xfslog open|damaged <file>
+xfslog() {
+    python3 - "$@" <<'PY'
+import struct, sys
+with open(sys.argv[2], 'r+b') as f:
+    sb = f.read(512)
+    blocksize, = struct.unpack('>I', sb[4:8])
+    logstart, = struct.unpack('>Q', sb[48:56])
+    agblocks, logblocks = struct.unpack('>I8xI', sb[84:100])
+    aglog = sb[124]
+    log = ((logstart >> aglog) * agblocks + (logstart & (1 << aglog) - 1)) * blocksize
+    if sys.argv[1] == 'open':
+        f.seek(log + 512 + 9)   # the flags of the first operation, 0x20 is an unmount
+        f.write(b'\0')
+    else:
+        f.seek(log)
+        f.write(b'\xa5' * logblocks * blocksize)
+PY
+}
+xfslog open "$SANDBOX/open.xfs"
+python3 - "$SANDBOX/open.btrfs" <<'PY'
+import struct, sys
+with open(sys.argv[1], 'r+b') as f:
+    f.seek(0x10000)
+    sb = bytearray(f.read(4096))
+    sb[96:104] = struct.pack('<Q', 30490624)    # log_root
+    crc = 0xffffffff                            # crc32c, blkid checks it
+    for byte in sb[32:]:
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x82f63b78 if crc & 1 else 0)
+    sb[:4] = struct.pack('<I', crc ^ 0xffffffff)
+    f.seek(0x10000)
+    f.write(sb)
+PY
+mounts() { grep -c '^MOUNT' <<< "$CALLS"; }
+for fs in xfs btrfs; do
+    cp --sparse=always "$SANDBOX/clean.$fs" "$SANDBOX/replayed"
+    want="MOUNT -t btrfs"
+    [[ $fs == xfs ]] && want="MOUNT -t xfs -o nouuid"
+    for t in n mps mpa; do
+        fresh; IMGTYPE=$t
+        cp --sparse=always "$SANDBOX/open.$fs" "$SANDBOX/dev/sda1"
+        run_upload
+        went
+        grep -qx "$want sda1" <<< "$CALLS" || add "not mounted"
+        [[ $t == n || $(sum "$SANDBOX/read.sda1") == "$(sum "$SANDBOX/clean.$fs")" ]] || add "partclone read it before the replay"
+        note "$t: an open $fs journal is replayed" "$why"
+
+        fresh; IMGTYPE=$t
+        cp --sparse=always "$SANDBOX/clean.$fs" "$SANDBOX/dev/sda1"
+        run_upload
+        went
+        [[ $(mounts) -eq 0 ]] || add "mounted"
+        untouched sda1 "$SANDBOX/clean.$fs"
+        note "$t: a clean $fs is not mounted" "$why"
+
+        fresh; IMGTYPE=$t MOUNT_FAIL="$SANDBOX/dev/sda1"
+        cp --sparse=always "$SANDBOX/open.$fs" "$SANDBOX/dev/sda1"
+        run_upload
+        stops sda1
+        [[ $OUT == *"Structure needs cleaning"* ]] || add "the error of mount is not shown"
+        note "$t: an open $fs that does not mount stops the capture" "$why"
+    done
+    fresh; NO_REPLAY=1
+    cp --sparse=always "$SANDBOX/open.$fs" "$SANDBOX/dev/sda1"
+    run_upload
+    stops sda1
+    note "$fs: still open after the mount stops the capture" "$why"
+    fresh; LVM_PART="$SANDBOX/dev/sda1" LVS="  root linear    "
+    pv "$SANDBOX/dev/sda1"
+    cp --sparse=always "$SANDBOX/open.$fs" "$SANDBOX/lv/root"
+    run_upload
+    went
+    grep -qx "$want vg0/root" <<< "$CALLS" || add "not mounted"
+    [[ $(sum "$SANDBOX/read.root") == "$(sum "$SANDBOX/clean.$fs")" ]] || add "partclone read it before the replay"
+    note "$fs: also in a logical volume" "$why"
+done
+
+# A log that xfs_logprint cannot read: the kernel decides
+cp --sparse=always "$SANDBOX/clean.xfs" "$SANDBOX/damaged.xfs"
+xfslog damaged "$SANDBOX/damaged.xfs"
+[[ $(xfs_logprint -t "$SANDBOX/damaged.xfs" 2>&1) != *"state: <"* ]] || { echo "ERROR: xfs_logprint reads the damaged log" >&2; exit 2; }
+for fail in "" "$SANDBOX/dev/sda1"; do
+    fresh; MOUNT_FAIL="$fail" NO_REPLAY=1
+    cp --sparse=always "$SANDBOX/damaged.xfs" "$SANDBOX/dev/sda1"
+    run_upload
+    if [[ -z $fail ]]; then
+        went
+        note "xfs: a log that only the kernel can read goes on" "$why"
+    else
+        stops sda1
+        note "xfs: a log that nothing can read stops the capture" "$why"
+    fi
+done
+
+# partclone.xfs refuses a log on another device itself, with its own message
+truncate -s 400M "$SANDBOX/extlog.xfs"
+truncate -s 80M "$SANDBOX/xfslog"
+mkfs.xfs -q -l "logdev=$SANDBOX/xfslog,size=70m" "$SANDBOX/extlog.xfs"
+fresh
+cp --sparse=always "$SANDBOX/extlog.xfs" "$SANDBOX/dev/sda1"
+run_upload
+went
+[[ $(mounts) -eq 0 ]] || add "mounted"
+note "xfs: a log on another device is left to partclone" "$why"
 
 finish
