@@ -256,6 +256,19 @@ tests/checks/all-disks-rules.sh
                               # with the choice before ADR-0030: a deploy that
                               # worked writes no other disk now, and stops only
                               # for a USB disk. SEED=<n> and LAYOUTS=<n> try others
+tests/checks/deploy-size-before-erase.sh
+                              # checkImageFits(), for the types n and mps: a disk
+                              # that is too small stops the deploy, and no byte of
+                              # the disk changes, in multicast and debug tasks too.
+                              # For a range of disk sizes the check is compared
+                              # with the deploy without it, with the real sfdisk
+                              # and sgdisk on a sparse file: GPT and MBR, sectors
+                              # of 512 and 4096 bytes, and images with random
+                              # sizes. A partition behind the end of an MBR disk
+                              # gets a warning, but the deploy stops when no
+                              # partition with a file is left. Old images and sizes
+                              # that are not known go on. SIZES=<n> tries more sizes, and
+                              # SEEDS=<n> more random images
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and

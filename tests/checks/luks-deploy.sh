@@ -381,6 +381,11 @@ refused "a partition that is not a multiple of the sector size" "The size of par
 image "$FS"
 DISK_MIB=60 deploy ""
 refused "a disk that is too small (mps)" "The disk /dev/sda is too small for the image."
+# Without the GPT, the kernel cuts partition 3: it starts at 31 MiB
+image "$FS"
+sed -i 's/^label: gpt/label: dos/; /^first-lba/d; /^last-lba/d; s/type=.*/type=83/' "$S/image/d1.partitions"
+DISK_MIB=60 deploy ""
+refused "the end of an MBR disk cuts the partition (mps)" "The encrypted partition 3 needs 39 MiB, but it has only 29 MiB on /dev/sda."
 image "$FS"
 DISK_MIB=50 deploy "imgType=n"
 refused "a disk that is too small (n)" "The encrypted partition 3 needs 39 MiB"

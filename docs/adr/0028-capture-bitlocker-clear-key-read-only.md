@@ -66,8 +66,9 @@ Read-only, FOS cannot remove `hiberfil.sys`.
 ## Consequences
 
 - The target disk must have room for the partition at its original size. A disk
-  that is too small behaves as for any other image: FOS does not check it first.
-  The partition table step or partclone stops the deploy.
+  that is too small behaves as for any other image: `checkImageFits()` stops the
+  deploy before the disk is erased (fos#340). When FOS cannot read a size, the
+  partition table step or partclone stops it later.
 - The partition keeps its size, so its minimum is often not a multiple of the
   256 KiB alignment. When the disk has room for every minimum, `fill_disk()` in
   `procsfdisk.awk` makes no partition smaller than its minimum. A disk of the

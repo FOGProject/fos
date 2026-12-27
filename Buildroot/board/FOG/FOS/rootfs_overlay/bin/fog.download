@@ -370,6 +370,8 @@ closeStaleLuks
 findHDDInfo
 # Which disk gets which disk of the image, before every step that uses $disks
 [[ $imgType == mpa ]] && checkImageDisks
+# The same for an image of one disk: it must fit, or the disk keeps its data (fos#340)
+checkImageFits
 # SMART health before anything is written. Always recorded; warns or stops only when the server sends diskcheck (#2354)
 if [[ $imgType == mpa ]]; then
     diskHealthCheck $disks

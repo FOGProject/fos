@@ -1591,9 +1591,6 @@ prepareLuksDeploy() {
     local disk_number=0
     local number=0
     local sidecars=()
-    # imageDiskNeed reads it. Empty: only All Disks images have the size of the old disk,
-    # and checkImageDisks has compared it already
-    local size=()
     [[ $imgType == mpa ]] && targets="$disks"
     for disk in $targets; do
         disk_number=$((disk_number + 1))
@@ -1607,7 +1604,6 @@ prepareLuksDeploy() {
             [[ $format == "LUKSFORMAT 1" ]] || handleError "A newer FOS captured the encrypted partition $number of this image. Update FOS, then deploy again. $nothing (${FUNCNAME[0]})"
             readLuksSidecar "$file" || handleError "The description of the encrypted partition $number (${file##*/}) is not valid. Capture the image again. $nothing (${FUNCNAME[0]})"
             [[ $nombr -eq 1 ]] || validateImageSectorSize "$disk" "$disk_number" "$imagePath" check
-            [[ $nombr -eq 1 || $imgType == [Nn] || $(blockdev --getsize64 "$disk") -ge $(imageDiskNeed "$disk_number") ]] || handleError "The disk $disk is too small for the image. Use a larger disk. $nothing (${FUNCNAME[0]})"
             room=$(luksPartRoom "$disk" "$disk_number" "$number")
             [[ $room =~ ^[0-9]+$ ]] || handleError "FOS cannot tell how large partition $number is on $disk, or the image does not fit. Use a disk as large as the one of the image. $nothing (${FUNCNAME[0]})"
             [[ $room -ge $((luksOffset + luksInner)) ]] || handleError "The encrypted partition $number needs $(((luksOffset + luksInner + 2047) / 2048)) MiB, but it has only $((room / 2048)) MiB on $disk. Use a larger partition or disk. $nothing (${FUNCNAME[0]})"
@@ -1661,12 +1657,10 @@ prepareLuksDeploy() {
 # $2 is the disk number of the image
 # $3 is the partition number
 luksPartRoom() {
-    local disk="$1" # processSfdisk reads it
+    local disk="$1"
     local part="" parts=""
     local part_number=0
-    local table="" fixed="" fixed_size_file=""
-    local sfdiskminimumpartitionfilename=""
-    local sfdiskoriginalpartitionfilename=""
+    local table="" end=""
     if [[ $nombr -eq 1 ]]; then
         getPartitions "$disk"
         for part in $parts; do
@@ -1675,24 +1669,21 @@ luksPartRoom() {
         done
         return
     fi
-    sfdiskOriginalPartitionFileName "$imagePath" "$2"
-    if [[ $imgType == [Nn] ]]; then
-        # The same choice of files as in fillDiskWithPartitions, which runs after the erase
-        fixedSizePartitionsFileName "$imagePath" "$2"
-        [[ -r $fixed_size_file ]] && fixed=$(tr -d '\0' < "$fixed_size_file")
-        sfdiskMinimumPartitionFileName "$imagePath" "$2"
-        [[ -r $sfdiskminimumpartitionfilename ]] || sfdiskminimumpartitionfilename="$sfdiskoriginalpartitionfilename"
-        table=$(processSfdisk "$sfdiskminimumpartitionfilename" filldisk "$disk" "$(blockdev --getsz "$disk")" "$fixed" "$sfdiskoriginalpartitionfilename") || return
-    else
-        table=$(cat "$sfdiskoriginalpartitionfilename" 2>/dev/null)
-    fi
-    awk -v number="$3" '
+    table=$(deployTable "$disk" "$2") || return
+    # The kernel cuts an MBR partition at the end of the disk
+    [[ $imgType == mps ]] && end=$(blockdev --getsz "$disk")
+    awk -v number="$3" -v end="$end" '
         BEGIN { sector = 512 }
         $1 == "sector-size:" { sector = $2 }
         /start=/ {
             part = $1
             sub(/.*[^0-9]/, "", part)
-            if (part == number && match($0, /size=[ ]*[0-9]+/)) printf "%.0f\n", substr($0, RSTART + 5, RLENGTH - 5) * sector / 512
+            if (part != number || !match($0, /size=[ ]*[0-9]+/)) next
+            room = substr($0, RSTART + 5, RLENGTH - 5) * sector / 512
+            match($0, /start=[ ]*[0-9]+/)
+            start = substr($0, RSTART + 6, RLENGTH - 6) * sector / 512
+            if (end && start + room > end) room = end - start
+            printf "%.0f\n", room
         }' <<< "$table"
 }
 # Makes a LUKS partition again: a new container with luksTyped, then what was inside
@@ -3944,6 +3935,7 @@ writeImage()  {
     esac
     local format=$imgLegacy
     [[ -z $format ]] && format=$imgFormat
+    # imagePartNeeds makes the same choice before the erase. Change both
     set -o pipefail
     case $format in
         5|6)
@@ -5951,10 +5943,12 @@ dropWord() {
 #        still fit. A partition that starts behind the end does not exist.
 #
 # $1 is the disk number
+# $2 is a file with the table, when it is not the original one
 imageDiskNeed() {
     local sfdiskoriginalpartitionfilename=""
     local files=""
     sfdiskPartitionFileName "$imagePath" "$1"
+    [[ -n $2 ]] && sfdiskoriginalpartitionfilename="$2"
     # Without a new table, the partitions on the disk decide. Without its own MBR
     # file, the disk gets the default one of FOS.
     if [[ $nombr -eq 1 || ! -r $sfdiskoriginalpartitionfilename || ! -f $imagePath/d$1.mbr ]]; then
@@ -5980,6 +5974,301 @@ imageDiskNeed() {
             printf "%.0f\n", last * (sector ? sector : 512)
         }
     ' "$sfdiskoriginalpartitionfilename"
+}
+# Stops when an image of one disk does not fit on $hd, before anything is written
+# (fos#340). It runs the steps of the deploy without the disk: see imageFits.
+#
+# It never stops a deploy that can work. When a size is not known, or the image is of an
+# old format, the deploy goes on. A raw image needs no check: partclone compares the
+# sizes before it writes.
+checkImageFits() {
+    [[ $nombr -eq 1 || ! -f $imagePath/d1.mbr ]] && return 0
+    # The old formats have these files, and a layout of their own
+    [[ -f $imagePath/$img || -f $imagePath/sys.img.000 ]] && return 0
+    local sfdiskoriginalpartitionfilename=""
+    local sfdiskminimumpartitionfilename=""
+    local table_type=""
+    local size=() table="" need=0 needs="" last=128
+    local bytes=0 sector="" low=0 high=0 middle=0 lost="" text="" files=""
+    sfdiskPartitionFileName "$imagePath" 1
+    sfdiskMinimumPartitionFileName "$imagePath" 1
+    [[ -r $sfdiskoriginalpartitionfilename ]] || return 0
+    case $imgType in
+        [Nn])
+            # preparePartitions writes no table for another class
+            [[ -r $sfdiskminimumpartitionfilename && $osClass == @(xp|vista|win7|winmodern|winother|linux) ]] || return 0
+            ;;
+        mps)
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+    validateImageSectorSize "$hd" 1 "$imagePath" check
+    bytes=$(blockdev --getsize64 "$hd" 2>/dev/null)
+    [[ $bytes =~ ^[1-9][0-9]*$ ]] || return 0
+    # An NVMe disk gets the sector size of the image before its table
+    sector=$(imageSectorSize "$imagePath" 1)
+    [[ -n $sector ]] || sector=$(blockdev --getss "$hd" 2>/dev/null)
+    [[ -n $sector ]] || sector=512
+    getDesiredPartitionTableType "$imagePath" 1
+    if [[ $table_type == GPT ]]; then
+        # sgdisk restores d1.mbr. In a resizable image it has the smaller partitions, but
+        # an LVM one at its old size: applyLVMMinimumSizes changes only the minimum table
+        table=$(gptBackupTable)
+        size[1]=$(awk '$1 == "old-size:" { print $2 }' <<< "$table")
+        need=$(imageDiskNeed 1 <(echo "$table"))
+    elif [[ $imgType == mps ]]; then
+        # sfdisk writes no table that is larger than the disk. Then the disk has only d1.mbr,
+        # and the EBR of the extended partition, with the first logical partition. An older
+        # install can have left the next EBRs on the disk, so no one knows about the others
+        last=4
+        [[ $imgPartitionType == all ]] && ls "$imagePath"/d1p[1-4].ebr >/dev/null 2>&1 && last=5
+        # The deploy of an encrypted partition fails when the disk does not have it
+        grep -qs '^LUKSFORMAT' "$imagePath"/d1p*.lvm && need=$(imageDiskNeed 1)
+    fi
+    if [[ $imgPartitionType != mbr ]]; then
+        files=$(imagePartNumbers | xargs)
+        needs=$(imagePartNeeds)
+    fi
+    if imageFits "$bytes"; then
+        lost=$(lostParts "$bytes")
+        [[ -z $lost ]] && return 0
+        text="The disk $hd is too small for all partitions of the image $img.$lost"
+        echo " * Warning: $text"
+        reportToServer warning "$text"
+        return 0
+    fi
+    # The smallest disk that fits, with all partitions, in MiB. None: the size is not the
+    # problem
+    low=$((bytes / 1048576))
+    high=$((low + 1))
+    until imageFits $((high * 1048576)) && [[ -z $(lostParts $((high * 1048576))) ]]; do
+        high=$((high * 2))
+        [[ $high -gt 1073741824 ]] && return 0
+    done
+    while [[ $((high - low)) -gt 1 ]]; do
+        middle=$(((low + high) / 2))
+        imageFits $((middle * 1048576)) && [[ -z $(lostParts $((middle * 1048576))) ]] && high=$middle || low=$middle
+    done
+    # Resizable: the files fit on that size with little room. Windows makes its page file and
+    # hiberfil.sys again at its first start, and did not start on a disk of exactly that size
+    [[ $imgType == [Nn] ]] && text=" The operating system needs free space on top of that to start."
+    handleError "The disk $hd is too small for the image. It has $((bytes / 1048576)) MiB, and the image needs at least $high MiB.$text Use a larger disk. No disk was erased. (${FUNCNAME[0]})"
+}
+# The next functions share the variables of checkImageFits
+#
+# Whether the deploy of the image can work on a disk of a size. The steps are:
+#   1. The table of the image goes on the disk. GPT: sgdisk refuses it when the disk is
+#      too small. MBR: see lostParts. A resizable MBR image gets its table in step 2.
+#   2. Resizable: the partitions are fitted to the disk (fillDiskWithPartitions).
+#   3. partclone refuses a partition that is smaller than the one that it captured. The
+#      kernel cuts an MBR partition at the end of the disk. FOS writes nothing to an
+#      extended partition: an old image can have a file for it.
+#   4. A deploy that restores no partition is an error.
+#
+# $1 is the size in bytes
+imageFits() {
+    local made=""
+    [[ $1 -ge $need || $1 == "${size[1]}" ]] || return 1
+    if [[ $imgType == mps && $table_type == GPT ]]; then
+        # Not d1.partitions: it has the old sizes when the image was Resizable at the capture
+        made="$table"
+    else
+        made=$(deployTable "$hd" 1 "$1") || return 1
+    fi
+    awk -F'[=, ]+' -v needs="$needs" -v sector="$sector" -v sectors="$(($1 / sector))" -v type="$imgType" -v last="$last" -v files=" $files " '
+        BEGIN {
+            none = files ~ /[0-9]/
+            count = split(needs, list, /[ :\n]+/)
+            for (i = 1; i < count; i += 2) least[list[i]] = list[i + 1]
+        }
+        /start=/ {
+            # The name of a partition can have any word in it
+            sub(/, name=.*/, "")
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            kind = ""
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size") end = start + $(i + 1)
+                if ($i == "type") kind = $(i + 1)
+            }
+            restored = index(files, " " part " ")
+            # It can be anywhere in the extended partition, see last
+            if (extended && restored && part + 0 > last) none = 0
+            if (start >= sectors) {
+                if (type != "mps") small = 1
+                next
+            }
+            if (end > sectors) end = sectors
+            if (kind == "5" || kind == "f" || kind == "85") {
+                extended = 1
+                next
+            }
+            if (restored) none = 0
+            if (part + 0 > last) next
+            if (part in least && (end - start) * sector < least[part]) small = 1
+        }
+        END { exit small || none }' <<< "$made"
+}
+# Prints a sentence with the partitions that a disk does not get because it is too small,
+# and one with those that it perhaps does not get, see last. The deploy goes on without
+# them. Only an MBR image that is not resizable can lose one: the kernel leaves out a
+# partition that starts behind the end of the disk.
+#
+# $1 is the size in bytes
+lostParts() {
+    [[ $imgType == mps && $table_type == MBR ]] || return 0
+    awk -F'[=, ]+' -v sectors="$(($1 / sector))" -v last="$last" '
+        /start=/ {
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size" && start + $(i + 1) > sectors) cut = 1
+                if ($i == "type" && $(i + 1) ~ /^(5|f|85)$/ && start < sectors) extended = 1
+            }
+            parts[++count] = part
+            behind[count] = start >= sectors
+        }
+        END {
+            for (i = 1; i <= count; i++) {
+                if (cut && extended && parts[i] + 0 > last) perhaps = perhaps ", partition " parts[i]
+                else if (behind[i]) lost = lost ", partition " parts[i]
+            }
+            if (lost) printf " These will not exist on it: %s.", substr(lost, 3)
+            if (perhaps) printf " These may not exist on it: %s.", substr(perhaps, 3)
+        }' "$sfdiskoriginalpartitionfilename"
+}
+# Prints the partition table that a deploy makes on a disk. Returns non-zero when the
+# partitions do not fit. Reads only.
+#
+# $1 is the disk
+# $2 is the disk number of the image
+# $3 is the size of the disk in bytes, when it is not the real one
+deployTable() {
+    local disk="$1" # processSfdisk reads it
+    local bytes="$3"
+    local sector="" fixed="" fixed_size_file=""
+    local sfdiskminimumpartitionfilename=""
+    local sfdiskoriginalpartitionfilename=""
+    sfdiskOriginalPartitionFileName "$imagePath" "$2"
+    if [[ $imgType != [Nn] ]]; then
+        cat "$sfdiskoriginalpartitionfilename" 2>/dev/null
+        return
+    fi
+    [[ -n $bytes ]] || bytes=$(blockdev --getsize64 "$disk")
+    sector=$(imageSectorSize "$imagePath" "$2")
+    # The same choice of files as in fillDiskWithPartitions, which runs after the erase
+    fixedSizePartitionsFileName "$imagePath" "$2"
+    [[ -r $fixed_size_file ]] && fixed=$(tr -d '\0' < "$fixed_size_file")
+    sfdiskMinimumPartitionFileName "$imagePath" "$2"
+    [[ -r $sfdiskminimumpartitionfilename ]] || sfdiskminimumpartitionfilename="$sfdiskoriginalpartitionfilename"
+    (
+        # processSfdisk asks for the disk as it is after the erase. An NVMe disk can get
+        # the sector size of the image then
+        blockdev() {
+            case $1 in
+                --getsz) echo $((bytes / 512)) ;;
+                --getss) echo "${sector:-$(command blockdev "$@")}" ;;
+                *) command blockdev "$@" ;;
+            esac
+        }
+        processSfdisk "$sfdiskminimumpartitionfilename" filldisk "$disk" "$((bytes / 512))" "$fixed" "$sfdiskoriginalpartitionfilename"
+    )
+}
+# Prints the GPT in d1.mbr as sfdisk does, and the size of the captured disk. The file has
+# the MBR, the header and its copy, a sector of 512 bytes each, and then the entries of 128
+# bytes. An entry without a type is not in use, whatever else it has. It prints nothing for
+# another kind of file, so that the need is 0.
+gptBackupTable() {
+    od -An -v -tu8 -w8 -j512 "$imagePath/d1.mbr" | awk -v sector="$sector" '
+        NR == 5 { old = $1 + 1 }
+        NR == 6 { first = $1 }
+        # The number of entries and the size of one, 4 bytes each
+        NR == 11 { count = $1 % 2 ^ 32; if (int($1 / 2 ^ 32) != 128) exit }
+        NR > 11 && NR > 128 + count * 16 { exit }
+        NR > 128 {
+            word = (NR - 129) % 16
+            if (word == 0) used = $1 != 0
+            if (word == 1 && $1 != 0) used = 1
+            if (word == 4) start = $1
+            if (word == 5 && used) parts = parts sprintf("/dev/sda%d : start=%.0f, size=%.0f\n", (NR - 129) / 16 + 1, start, $1 + 1 - start)
+        }
+        END {
+            if (parts) printf "label: gpt\nold-size: %.0f\nsector-size: %d\nfirst-lba: %.0f\n%s", old * sector, sector, first, parts
+        }'
+}
+# Prints the numbers of the partitions that the image has a file for
+imagePartNumbers() {
+    ls "$imagePath" | sed -n 's/^d1p\([0-9]\+\)\.\(img\|lvm\).*/\1/p' | sort -un
+}
+# Prints <partition number>:<bytes> for each partition of the image whose smallest size
+# is known: from the sidecar of LVM, or from the header of partclone. A partition that is
+# not in the list has no known size.
+imagePartNeeds() {
+    local number="" bytes="" split="" begin=$SECONDS left=0
+    local files=() reader=()
+    # As in writeImage. Partimage has no such header
+    case ${imgLegacy:-$imgFormat} in
+        5|6) reader=(zstdmt -dc) ;;
+        3|4) reader=(cat) ;;
+        0|2) reader=(pigz -dc) ;;
+    esac
+    # As in restorePartition, which decides on the files
+    [[ $imgFormat -eq 6 || $imgFormat -eq 4 || $imgFormat -eq 2 ]] && split='*'
+    for number in $(imagePartNumbers); do
+        bytes=""
+        # The nodes have 10 seconds for all partitions together
+        left=$((10 - SECONDS + begin))
+        [[ $left -gt 0 ]] || ! contentOn || reader=()
+        files=("$imagePath/d1p$number.img"$split)
+        if [[ -r $imagePath/d1p$number.lvm ]]; then
+            [[ $(head -n 1 "$imagePath/d1p$number.lvm") == LVMFORMAT* ]] && bytes=$(lvmMinSectors "$imagePath/d1p$number.lvm")
+            [[ -n $bytes ]] && bytes=$((bytes * 512))
+        elif [[ -e ${files[0]} && ${#reader[@]} -gt 0 ]]; then
+            bytes=$(imageStart "${files[@]}" 2>/dev/null | "${reader[@]}" 2>/dev/null | partcloneSize)
+            # A node that did not answer gets no other request
+            [[ -z $bytes ]] && contentOn && reader=()
+        fi
+        [[ -n $bytes ]] && echo "$number:$bytes"
+    done
+}
+# Writes the image of a partition to stdout. The reader needs only the start and closes the
+# pipe. Over HTTPS the files are not here, so the node sends the first one. The token
+# allows any number of requests, and the deploy asks for the file again. It uses $left of
+# imagePartNeeds.
+#
+# $@ are the files
+imageStart() {
+    if contentOn; then
+        fog.curl --node-pin "$ctPin" -sf --max-time "$left" -H @/tmp/fogcontent.hdr "$(contentFileUrl "${1##*/}")"
+    else
+        cat "$@"
+    fi
+}
+# Prints the size in bytes that partclone wants for the image on stdin. Not from
+# partclone.info: it rounds up to a whole block, and the last block of an NTFS partition
+# is often not whole. The header has the size at byte 52. In the old version 1 it is at
+# byte 40. partclone lowers it there to the blocks: their size, at byte 36, times their
+# number, at byte 48.
+partcloneSize() {
+    od -An -v -tu1 -w64 -N64 | awk '
+        function number(at, count,    value) {
+            for (value = 0; count > 0; count--) value = value * 256 + $(at + count)
+            return value
+        }
+        NF == 64 {
+            for (i = 1; i <= 34; i++) text = text ($i ? sprintf("%c", $i) : " ")
+            if (substr(text, 1, 15) != "partclone-image") exit
+            if (substr(text, 31) == "0002") printf "%.0f\n", number(52, 8)
+            if (substr(text, 31) == "0001") {
+                size = number(40, 8)
+                blocks = number(36, 4) * number(48, 8)
+                printf "%.0f\n", (size && size < blocks ? size : blocks)
+            }
+        }'
 }
 # Whether the image has a file with a partition for the deploy to restore
 #
@@ -9372,6 +9661,13 @@ rebuildLVMPartition() {
     udevadm settle >/dev/null 2>&1
     debugPause
 }
+# Prints the smallest partition that an LVM image can go to, in sectors of 512 bytes:
+# the recorded minimum, or in format 1, which has none, the captured size.
+#
+# $1 is the sidecar
+lvmMinSectors() {
+    awk '$1 == "PV" { print ($5 == "" ? $4 : $5); exit }' "$1"
+}
 # Recreates and restores an LVM2 stack captured by saveLVMPartition,
 # dispatching on the target partition's size. Same size or larger runs
 # LVM's own disaster-recovery procedure — pvcreate --restorefile plus
@@ -9431,8 +9727,7 @@ restoreLVMPartition() {
     esac
     local pvuuid=$(awk '$1=="PV"{print $2; exit}' "$lvmfilename")
     local pvsize=$(awk '$1=="PV"{print $4; exit}' "$lvmfilename")
-    local pvminsize=$(awk '$1=="PV"{print $5; exit}' "$lvmfilename")
-    [[ -z $pvminsize ]] && pvminsize=$pvsize
+    local pvminsize=$(lvmMinSectors "$lvmfilename")
     local vggroup=$(awk '$1=="VG"{print $2; exit}' "$lvmfilename")
     local extentsize=$(awk '$1=="VG"{print $4; exit}' "$lvmfilename")
     [[ -z $pvuuid || -z $vggroup || -z $pvsize ]] && handleError "Incomplete LVM sidecar: $lvmfilename (${FUNCNAME[0]})\n   Args Passed: $*"

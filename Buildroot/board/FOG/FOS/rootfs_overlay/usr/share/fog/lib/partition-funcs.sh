@@ -1330,7 +1330,7 @@ fillDiskWithPartitions() {
             sfdiskMinimumPartitionFileName "$imagePath" "$disk_number"
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
             sfdiskLegacyOriginalPartitionFileName "$imagePath" "$disk_number"
-            # luksPartRoom makes the same choice of files before the erase. Change both
+            # deployTable makes the same choice of files before the erase. Change both
             local filename="$sfdiskminimumpartitionfilename"
             local origname="$sfdiskoriginalpartitionfilename"
             local cmdtorun='fillSfdiskWithPartitions'
