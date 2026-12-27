@@ -74,9 +74,10 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refuses on a
 tests/checks/fill-engine.sh   # the whole-disk fill engine (processSfdisk +
                               # fillSfdiskWithPartitions + fill_disk in the awk):
                               # 4Kn sector-size rescaling keeps a small partition
-                              # alive, the GPT backup-header clamp holds, and an
-                              # unusable computed table aborts instead of being
-                              # written
+                              # alive, the GPT backup-header clamp holds, no
+                              # partition comes out below its minimum size when
+                              # the disk has room, and an unusable computed table
+                              # aborts instead of being written
 tests/checks/resize-engine.sh # the capture-time shrink (processSfdisk +
                               # resizeSfdiskPartition + resize_partition in the
                               # awk), the deploy engine's sibling: the disk's own
@@ -176,6 +177,13 @@ tests/checks/chromeos-fixed-raw.sh
                               # or resize2fs, and savePartition() captures it
                               # with partclone.imager so the dm-verity hash
                               # tree is kept; a Linux ext4 is unaffected (fos#288)
+tests/checks/bitlocker-clear-key.sh
+                              # a BitLocker partition with a clear key: the n,
+                              # mps and mpa captures read a read-only mapping,
+                              # write nothing to the partition, and close the
+                              # mapping before each table change and after an
+                              # error; every other BitLocker partition and a
+                              # hibernated Windows stop first (fogproject#3764)
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
