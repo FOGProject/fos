@@ -36,4 +36,4 @@ jobs:
     # alongside this one, and which project's suite is running is the useful
     # thing for this segment to say.
     name: fos
-    uses: FOGProject/fog-workflows/.github/workflows/fos-tests.yml@main
+    uses: FOGProject/fog-workflows/.github/workflows/fos-tests.yml@ci/fos-test-tools
