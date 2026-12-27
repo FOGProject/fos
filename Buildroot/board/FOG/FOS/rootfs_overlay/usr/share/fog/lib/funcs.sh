@@ -7547,7 +7547,7 @@ performRestore() {
             # See checkImageDiskFiles: the disk does not have the chosen partition.
             # Or it has only swap, which is made below.
             if ! hasImageSwap "$disk_number"; then
-                let disk_number+=1
+                disk_number=$((disk_number + 1))
                 continue
             fi
         elif [[ -z $restoreparts ]]; then

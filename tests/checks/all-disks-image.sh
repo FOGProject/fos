@@ -503,6 +503,11 @@ deploy imgPartitionType=1 nombr=1
 did "write nvme0n1p1 complete"
 [[ $OUT == *" * Disk 2 of the image has no partition 1. FOS writes nothing to /dev/sda."* ]] || add "does not say it"
 note "partition 1 is chosen, and disk 2 has none: only disk 1 is written" "$why"
+image $D256 $T1
+rm "$SANDBOX/image/d1p1.img"
+deploy imgPartitionType=1 nombr=1
+did "write sda1 complete"
+note "partition 1 is chosen, and disk 1 has none: only disk 2 is written" "$why"
 deploy imgPartitionType=3 nombr=1
 stops "The image Lab has no file with partition 3 for the disks of this computer."
 note "partition 3 is chosen, and no disk has one" "$why"
