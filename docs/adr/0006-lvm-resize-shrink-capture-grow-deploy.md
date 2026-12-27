@@ -51,6 +51,8 @@ against `/dev/<vg>/<lv>` instead of `/dev/sdXN`:
    (`expandLVMPartition`): activate the VG, `resize2fs` each ext LV back to
    the LV boundary, deactivate. On the source this undoes step 2; on the
    deploy target it grows each filesystem into its (possibly extended) LV.
+   On the deploy target only, it also mounts each XFS and btrfs LV and grows
+   it (fos#346).
 
 With the PV no longer forcibly fixed, fstype `lvm` joins the resizable set
 in `beginUpload`'s classification and partition count — a disk that is only
@@ -98,14 +100,17 @@ All failure modes stay fatal per
 [ADR-0003](0003-fail-loud-on-partition-table-failure.md) — a proportional
 computation that cannot fit the minimums into the actual VG (`vg_free_count`
 is consulted, not assumed) stops the task rather than truncating an LV.
+The one exception is the growth of XFS and btrfs (`growMounted`, fos#346): it
+warns and the deploy goes on. The image is complete then, and the admin can
+grow the filesystem on the running computer.
 
 ## Known gaps (deliberate)
 
 - **Only ext filesystems shrink.** xfs/f2fs cannot shrink by design; btrfs
   and NTFS inside LVs are captured at full size (their minimum = original).
-  They still *grow* on larger targets only in the LV dimension, not the
-  filesystem — growing non-ext filesystems inside LVs can be added to
-  `expandLVMPartition` case-by-case if demand appears.
+  XFS and btrfs grow with their LV on larger targets. The others (f2fs, NTFS)
+  still *grow* only in the LV dimension, not the filesystem; they can be
+  added to `expandLVMPartition` case-by-case if demand appears.
 - **Swap LVs never resize.** Original size on every target. Grow-with-RAM
   policies are the admin's job post-deploy.
 - **Smaller targets regenerate VG/LV UUIDs.** Documented behavior of the

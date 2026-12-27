@@ -197,6 +197,7 @@ tests/checks/hybrid-mbr.sh    # GPT hybrid MBR: capture records d<N>.hybrid, d<N
 tests/checks/capture-fixparts-guard.sh # a capture (type=up) never runs fixparts on the source; GPT-MBR refuses; deploy and mode tasks still repair (fos#283)
 tests/checks/wipe.sh          # wipeDisk() erase-primitive-per-device-class correctness
 tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
+tests/checks/xfs-grow.sh      # a deploy grows XFS partitions, and XFS and btrfs in LVM: mount, grow, unmount; a failure is one warning and the deploy goes on; a capture mounts nothing (fos#346)
 tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
 tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition stops the capture, and so does a hibernated Windows (after Fast Startup, a resizable capture goes on: capture-layer.sh) (fogproject#3764)
@@ -322,8 +323,9 @@ and add a new ADR for any similarly hard-to-reverse decision:
   their own code path and must never be threaded through the `/dev/sdXN`
   partition-name machinery (`getPartitions`, `getPartitionNumber`, the sfdisk
   awk). ext filesystems inside LVs can shrink/grow at capture/deploy to fit
-  different target sizes; other filesystem types and swap LVs keep their
-  original size. LVM images currently refuse multicast deploy unless both
+  different target sizes. XFS and btrfs grow at deploy only; when that fails,
+  the deploy warns and goes on (`growMounted`). Other filesystem types and swap
+  LVs keep their original size. LVM images currently refuse multicast deploy unless both
   client and server understand the `.lvm` sidecar ordering contract.
 - **0008 — secure wipe.** The erase primitive `wipeDisk()` selects is keyed
   off **device class** (`diskClass()`: nvme / ssd / hdd / unknown from

@@ -434,6 +434,39 @@ enableWriteCache()  {
     esac
     debugPause
 }
+# Deploy only. Grows a file system that must be mounted for that to the size of its
+# device. Harmless when it has that size already. A failure is one warning and not
+# an error: the image is complete, and the admin can grow it later.
+#
+# $1 is the device
+# $2 is its type, xfs or btrfs
+growMounted() {
+    local dev="$1"
+    local fstype="$2"
+    # nouuid: a clone can be in this computer too
+    local option="-o nouuid"
+    local grow="xfs_growfs"
+    local failed=0
+    local text=""
+    [[ $fstype == btrfs ]] && option="" && grow="btrfs filesystem resize max"
+    dots "Resizing $fstype volume ($dev)"
+    mkdir -p /tmp/grow
+    if mount -t $fstype $option "$dev" /tmp/grow >/tmp/growlog.txt 2>&1; then
+        $grow /tmp/grow 2>>/tmp/growlog.txt >/dev/null || failed=1
+        umount /tmp/grow >>/tmp/growlog.txt 2>&1 || failed=1
+    else
+        failed=1
+    fi
+    if [[ $failed -eq 0 ]]; then
+        echo "Done"
+        return
+    fi
+    echo "Failed"
+    text="FOS could not finish growing the $fstype file system on $dev. If it is smaller than its partition or volume, start the computer and run: sudo $grow / (for a file system that is not mounted on /, give its folder). Reason: $(cat /tmp/growlog.txt)"
+    echo " * Warning: $text"
+    # Not handleWarning: it holds the deploy for a minute.
+    reportToServer warning "${text//\\/\\\\}"
+}
 # Expands partitions, as needed/capable
 #
 # $1 is the partition
@@ -520,51 +553,7 @@ expandPartition() {
             fi
             ;;
         xfs)
-            if [[ $type == "down" ]]; then
-                dots "Attempting to resize $fstype volume ($part)"
-
-                # XFS partitions can only be expanded when there is free space after that partition.
-                # Retrieving the partition number of a XFS partition that has free space after it.
-                local xfsPartitionNumberThatCanBeExpanded=$(parted -s -a opt $disk "print free" | grep -i "free space" -B 1 | grep -i "xfs" | cut -d ' ' -f2)
-                local currentPartitionNumber=$(echo $part | grep -o '[0-9]*$')
-                if [[ "$xfsPartitionNumberThatCanBeExpanded" == "$currentPartitionNumber"a ]]; then
-                    parted -s -a opt $disk "resizepart $xfsPartitionNumberThatCanBeExpanded 100%" >>/tmp/xfslog.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not resize partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                    fi
-                    if [[ ! -d /tmp/xfs ]]; then
-                        mkdir /tmp/xfs >>/tmp/xfslog.txt 2>&1
-                        if [[ $? -gt 0 ]]; then
-                            echo "Failed"
-                            debugPause
-                            handleError "Could not create /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                        fi
-                    fi
-                    mount -t xfs $part /tmp/xfs >>/tmp/xfslog.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not mount $part to /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                    fi
-                    xfs_growfs $part >>/tmp/xfslog.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not grow XFS partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                    fi
-                    umount /tmp/xfs >>/tmp/xfslog.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo Failed
-                        debugPause
-                        handleError "Could not unmount $part from /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                else
-                    echo "Failed, XFS partition cannot be expanded"
-                fi
-            fi
+            [[ $type == "down" ]] && growMounted "$part" "$fstype"
             ;;
         lvm)
             expandLVMPartition "$part"
@@ -9831,6 +9820,7 @@ shrinkLVMPartition() {
 # Grows the ext filesystems inside a supported LVM stack out to their LV
 # boundaries. Runs on the source after capture (undoing shrinkLVMPartition)
 # and on the deploy target (claiming space the restore added to the LVs).
+# XFS and btrfs grow on the deploy target only: a capture does not shrink them.
 # Layouts probeLVMPartition rejects were captured raw and are skipped.
 #
 # $1 = partition device holding the PV
@@ -9855,6 +9845,7 @@ expandLVMPartition() {
         local lvdev="/dev/${vggroup}/${lvname}"
         local fstype=""
         fsTypeSetting "$lvdev"
+        [[ $type == down && $fstype == @(xfs|btrfs) ]] && growMounted "$lvdev" "$fstype"
         [[ $fstype != extfs ]] && continue
         dots "Resizing $fstype volume ($lvdev)"
         checkExtfs "$lvdev"

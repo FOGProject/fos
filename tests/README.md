@@ -282,6 +282,14 @@ tests/checks/deploy-size-before-erase.sh
                               # nothing else in the table changes (fos#342).
                               # SIZES=<n> tries more sizes, and
                               # SEEDS=<n> more random images
+tests/checks/xfs-grow.sh      # expandPartition() on a deploy (fos#346): each XFS
+                              # partition is mounted, grown and unmounted, and
+                              # so is each XFS and btrfs volume in LVM after its
+                              # image is written. A mount, a growth or an unmount
+                              # that fails is one warning and the deploy goes on.
+                              # A capture mounts nothing, and a fixed size
+                              # partition is left alone. mount and the grow tools
+                              # are doubles: it needs no root
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
