@@ -413,6 +413,14 @@ check "it is LUKS only after the checks" "$RC $(grep -c 'changed during the depl
 image "$FS"
 deploy 'preparePartitions() { say PREPARE; cp "$S/image/d1p3.lvm" "$S/image/d1p2.lvm"; }' "${NEW[@]}"
 check "the same next to a partition that was checked" "$RC $(grep -c 'encrypted partition /dev/sda2 changed during the deploy' <<< "$SCREEN") $(grep -c 'luksFormat.*sda' <<< "$CALLS")" "1 1 0"
+# All files go away. In All Disks, a disk without files is left out
+for how in mps mpa; do
+    image "$FS"
+    touch "$S/image/d1.original.swapuuids"
+    [[ $how == mpa ]] && rm "$S"/image/d1p[12].img
+    deploy "imgType=$how; preparePartitions() { say PREPARE; rm \"\$S\"/image/d1p3.*; }" "${NEW[@]}"
+    check "all files of it are gone ($how)" "$RC $(grep -c 'encrypted partition 3 on /dev/sda changed during the deploy' <<< "$SCREEN") $(grep -c '^mkswap\|^WRITE\|^COMPLETE' <<< "$CALLS")" "1 1 0"
+done
 # swapcase <name> <mkswap for sda3> <in sda3>: sda3 has the type 82
 swapcase() {
     touch "$S/image/d1.original.swapuuids"
@@ -424,6 +432,7 @@ image "$FS"; swapcase "type 82: a new container stays" "" crypto_LUKS "${NEW[@]}
 image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: a raw LUKS image stays" "" crypto_LUKS
 image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: more than one signature stays" "" many
 image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: a swap image becomes swap, as before" "mkswap /dev/sda3" swap
+image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: a swap image of a hibernated Linux too, as before" "mkswap /dev/sda3" swsuspend
 image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: an image with nothing in it becomes swap, as before" "mkswap /dev/sda3" ""
 image "$FS"; rm "$S"/image/d1p3.*; swapcase "type 82: no file in the image, an old ext4 of the target becomes swap" "mkswap /dev/sda3" ext4
 HOLDS=""

@@ -1486,7 +1486,9 @@ ${luksInfo[$part]}" > "$lvmfilename"
 }
 # Reads the sidecar of a LUKS partition into the variables luks*. Returns 1 when a field
 # is not exactly as expected: any computer can write to the share, and the values
-# become arguments. It reads the file once, so it uses the text that it checked.
+# become arguments. It reads the file once, so these variables have the text that it
+# checked. The PV, VG and LV lines are only checked here: restoreLVMPartition reads them
+# from the share again.
 #
 # $1 is the sidecar
 readLuksSidecar() {
@@ -8648,12 +8650,23 @@ performRestore() {
     local disk_number=1
     local part_number=0
     local restoreparts=""
+    local part=""
+    local listed=""
     local sfdiskoriginalpartitionfilename=""
     [[ $imgType =~ [Nn] ]] && local tmpebrfilename=""
     for disk in $disks; do
         sfdiskoriginalpartitionfilename=""
         sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
         getValidRestorePartitions "$disk" "$disk_number" "$imagePath" "$restoreparts"
+        # Without its files, a partition is not in the list, and nothing else would notice
+        listed=" "
+        for restorepart in $restoreparts; do
+            getPartitionNumber "$restorepart"
+            listed="${listed}d${disk_number}p$part_number "
+        done
+        for part in $luksParts; do
+            [[ $part != d${disk_number}p* || $listed == *" $part "* ]] || handleError "The description of the encrypted partition ${part##*p} on $disk changed during the deploy. Deploy again. (${FUNCNAME[0]})\n   Args Passed: $*"
+        done
         if [[ -z $restoreparts && $imgType == mpa ]] && ! hasImageFile "$disk_number"; then
             # See checkImageDiskFiles: the disk does not have the chosen partition.
             # Or it has only swap, which is made below.

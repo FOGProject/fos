@@ -55,7 +55,7 @@ activate, LVM with `skiplvm=1`, btrfs on several devices, and each other type in
 **What would keep a clone from starting stops the capture:** in `/etc/crypttab` a key file,
 `fixate-volume-key=`, a key slot other than 0, or a `keyscript=` other than `decrypt_keyctl`.
 
-The sidecar `d<N>p<M>.lvm`, with a strict pattern for each line (`readLuksSidecar`):
+The sidecar `d<N>p<M>.lvm` (the restore reads its LVM lines again, without the pattern check):
 
 ```
 LUKSFORMAT 1
