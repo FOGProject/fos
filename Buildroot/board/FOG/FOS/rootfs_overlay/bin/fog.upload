@@ -246,6 +246,7 @@ beginUpload() {
             done
             ;;
         mpa)
+            checkDiskNames
             # Every disk first, so a refusal comes before anything is stored
             withparts=""
             for disk in $disks; do

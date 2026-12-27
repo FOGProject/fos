@@ -392,6 +392,8 @@ mcFirstOpen=""
 if [[ $mc == yes && $imgPartitionType != mbr && $isdebug != @([Yy][Ee][Ss]|[Yy]) ]]; then
     mcConnectFirst "$imagePath"
 fi
+# The last step before the first write
+[[ $imgType == mpa ]] && verifyImageDisks
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
 # restorePartition() adds each partition it wrote. Set here, so a kernel argument
 # of that name does not count.

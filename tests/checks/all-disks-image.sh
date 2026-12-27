@@ -16,10 +16,15 @@
 #   2. A computer with fewer disks than the image gets the first disks of the image,
 #      as before. A warning names the others, and a USB disk is not written to.
 #   3. Each layout where the target is not certain stops, and no disk is written to.
-#      The error lists all disks and says what to do.
-#   4. A file that is missing for a disk that is deployed stops before the first
-#      disk is erased.
-#   5. A capture says on the screen and in the task log which disk is not in it, and
+#      The error lists the disks, says what to do, and fits on a small console.
+#   4. A disk that is too small stops, but only when the deploy could not work: the
+#      limit for GPT is the one of the real sgdisk.
+#   5. A name in Host Primary Disk that is for no disk stops.
+#   6. A file that is missing for a disk that is deployed stops before the first
+#      disk is erased. A disk with only swap needs none, and a disk without the
+#      chosen partition is left alone.
+#   7. A disk that is not the same any more just before the first write stops.
+#   8. A capture says on the screen and in the task log which disk is not in it, and
 #      stops when that is every disk.
 #
 # Mechanism: the layouts are doubles of lsblk and blockdev. The lines have the
@@ -28,29 +33,31 @@
 # log what they would erase or write.
 
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/capture-source.sh"
-capture_source sfdisk mke2fs numfmt
+capture_source sfdisk sgdisk mke2fs numfmt
 
 # ---- the deploy --------------------------------------------------------------
 
 DEPLOYBIN="$SANDBOX/deploybin"
 mkdir "$DEPLOYBIN"
-# $SANDBOX/disks has a line for each disk: name, bytes, TRAN, RM, model
+# $SANDBOX/disks has a line for each disk: name, bytes, TRAN, RM, model, and the serial
+# when it is not SN-<name>
 cat > "$DEPLOYBIN/lsblk" <<'STUB'
 #!/bin/bash
 dev="${*: -1}"
 human() { numfmt --to=iec --round=nearest --format=%.1f "$1" | sed 's/\.0//; s/^0$/0B/'; }
 if [[ $* == *KNAME,SIZE* ]]; then
-    while IFS='|' read -r name bytes tran rm model; do
+    while IFS='|' read -r name bytes _; do
         printf '%-12s %6s\n' "/dev/$name" "$(human "$bytes")"
     done < "$SANDBOX/disks"
     exit 0
 fi
-IFS='|' read -r name bytes tran rm model < <(grep "^${dev#/dev/}|" "$SANDBOX/disks")
+IFS='|' read -r name bytes tran rm model serial < <(grep "^${dev#/dev/}|" "$SANDBOX/disks")
 [[ -n $name ]] || exit 32
 case $* in
     *TRAN,RM*) echo "TRAN=\"$tran\" RM=\"$rm\"" ;;
     *SIZE,MODEL*) echo "SIZE=\"$(human "$bytes")\" MODEL=\"$model\"" ;;
-    *SERIAL,WWN*) echo "SERIAL=\"SN-$name\" WWN=\"\"" ;;
+    *SERIAL,WWN*) echo "SERIAL=\"${serial:-SN-$name}\" WWN=\"\"" ;;
+    *WWN,SERIAL*) echo "WWN=\"\" SERIAL=\"${serial:-SN-$name}\"" ;;
     *) p=""; [[ $name == *[0-9] ]] && p=p
        printf '%s part\n' "$dev${p}1" "$dev${p}2" ;;
 esac
@@ -99,6 +106,17 @@ image() {
         touch "$SANDBOX/image/d${i}p1.img" "$SANDBOX/image/d${i}p2.img"
     done
 }
+# table <disk of the image> <label> <sector size> <start,size>...: other partitions
+table() {
+    local n=0 part file="$SANDBOX/image/d$1.partitions"
+    printf 'label: %s\nlabel-id: 0x1\ndevice: /dev/sda\nunit: sectors\nsector-size: %s\n\n' "$2" "$3" > "$file"
+    [[ $2 == gpt ]] && sed -i "/^unit/a first-lba: $((1048576 / $3))" "$file"
+    shift 3
+    for part in "$@"; do
+        n=$((n + 1))
+        printf '/dev/sda%s : start=%12s, size=%12s, type=83\n' "$n" "${part%,*}" "${part#*,}" >> "$file"
+    done
+}
 # computer <line>...: name|bytes|TRAN|RM|model, in the order of lsblk
 computer() {
     printf '%s\n' "$@" > "$SANDBOX/disks"
@@ -106,7 +124,8 @@ computer() {
     mkdir "$SANDBOX/sys"
     why=""
 }
-# deploy [name=value]...: $GOT is one line of what it did, in order
+# deploy [name=value]...: $GOT is one line of what it did, in order. $BETWEEN is the
+# list of disks after the decision, when it changes
 deploy() {
     rm -rf "$SANDBOX/tmp"
     mkdir "$SANDBOX/tmp"
@@ -118,16 +137,17 @@ deploy() {
         reportToServer() { echo "<$1 reported: $2>"; }
         validateImageSectorSize() { :; }
         clearPartitionTables() { echo "erase ${1#/dev/}" >> "$SANDBOX/calls"; }
-        diskHealthCheck() { echo "health $*" >> "$SANDBOX/calls"; }
+        # The first step after the decision
+        diskHealthCheck() { [[ -z $BETWEEN ]] || printf '%s\n' "$BETWEEN" > "$SANDBOX/disks"; }
         restorePartition() { echo "write ${1#/dev/}" >> "$SANDBOX/calls"; restoredParts="$restoredParts $1"; }
         restoreGRUB() { :; }
         getDesiredPartitionTableType() { table_type=GPT; }
         restoreUUIDInformation() { :; }
-        makeAllSwapSystems() { :; }
+        makeAllSwapSystems() { [[ ! -s $3/d$2.original.swapuuids ]] || echo "swap ${1#/dev/}" >> "$SANDBOX/calls"; }
         restoreHybridMBR() { :; }
         restoreHybridSourceOnError() { :; }
         contentCleanup() { :; }
-        completeTasking() { echo complete >> "$SANDBOX/calls"; }
+        completeTasking() { [[ $hd == "${disks%% *}" ]] && echo complete >> "$SANDBOX/calls" || echo "hd is $hd" >> "$SANDBOX/calls"; }
         type=down imgType=mpa imgPartitionType=all osid=9 mc=no nombr="" isdebug="" fdrive="" img=Lab
         imagePath="$SANDBOX/image" imgFormat=5 contentDeploy=0 fixed_size_partitions=""
         for setting in "$@"; do declare "$setting"; done
@@ -135,7 +155,7 @@ deploy() {
         . "$SANDBOX/download.sh" 2>&1
     )"
     RC=$?
-    GOT="$(grep -v ^health "$SANDBOX/calls" | tr '\n' ' ')"
+    GOT="$(tr '\n' ' ' < "$SANDBOX/calls")"
 }
 # to <disk>...: disk 1 of the image went to the first one, and so on
 to() {
@@ -146,8 +166,10 @@ to() {
         want+="write $d${p}1 write $d${p}2 "
     done
     [[ $OUT == *"has fewer disks than the image"* ]] && add "said that a disk is not deployed"
-    [[ $GOT == "${want}complete " ]] || add "did: $GOT, wanted: ${want}complete$(grep -A6 -m1 '^FOS cannot' <<< "$OUT")"
+    did "${want}complete"
 }
+# did <what>: the deploy did just this
+did() { [[ $GOT == "$1 " ]] || add "did: $GOT, wanted: $1 $(grep -A6 -m1 'No change was made' <<< "$OUT")"; }
 # fewer <text> <disk>...: like to, and the screen and the task log have the text
 fewer() {
     local text="This computer has fewer disks than the image Lab. Not deployed: $1"
@@ -166,8 +188,8 @@ stops() {
         [[ $OUT == *"$text"* ]] || add "not in the error: $text"
     done
 }
-TOOMANY="Disconnect the disks that are not in the image and deploy again."
-TOOFEW="This computer does not have enough disks that are large enough for the image."
+TOOMANY="Disconnect the disks that are not in the image. Or name the right disks in order, with commas, in the Host Primary Disk field of the host."
+TOOSMALL="This computer has no disk that is large enough for a disk of the image Lab."
 NVME256="nvme0n1|$D256|nvme|0|SAMSUNG MZVLB256HBHQ-000L7"
 NVME512="nvme0n1|$D512|nvme|0|PM9A1 NVMe Samsung 512GB"
 SATA500="sda|$D500|sata|0|Samsung SSD 860 EVO 500GB"
@@ -216,6 +238,10 @@ computer "mmcblk0|125069950976|mmc|0|" "mmcblk0boot0|4194304|mmc|0|" "mmcblk0boo
 deploy
 to mmcblk0
 note "the boot areas of an eMMC" "$why"
+rm "$SANDBOX/image/"*.size "$SANDBOX/image/"*.partitions
+deploy
+to mmcblk0
+note "the same, and the image does not say how large the disk must be" "$why"
 image $D256
 computer "nvme0n1|14403239936|nvme|0|INTEL MEMPEK1J016GAL" "nvme1n1|$D512|nvme|0|PM9A1 NVMe Samsung 512GB"
 deploy
@@ -226,7 +252,7 @@ computer "$SATA1T" "nvme0n1|14403239936|nvme|0|INTEL MEMPEK1J016GAL" "nvme1n1|$D
 deploy
 to nvme1n1 sda
 note "one disk has the same size, one another size, and one is too small" "$why"
-image $T1
+image $D256
 computer "$SATA500" "sdb|$D500|sata|0|Samsung SSD 860 EVO 500GB" "md126|$D500||0|"
 mkdir -p "$SANDBOX/sys/sda/holders/md126" "$SANDBOX/sys/sdb/holders/md126"
 deploy
@@ -243,16 +269,40 @@ deploy fdrive=/dev/sdb
 to sdb
 note "Host Primary Disk names the disk, next to a data disk" "$why"
 image $D256 $D512
-computer "$SATA1T" "$SATA2T" "$STICK"
-deploy fdrive=SN-sdc,SN-sdb
-to sdc sdb
-note "Host Primary Disk names all disks of the image, a USB stick too" "$why"
+computer "$SATA1T" "$SATA2T" "$USBDISK"
+deploy fdrive=SN-sdd,SN-sdb
+to sdd sdb
+note "Host Primary Disk names all disks of the image, a USB disk too" "$why"
 image $D256 $T1
 computer "$SATA500" "$SATA2T"
 rm "$SANDBOX/image/"*.size "$SANDBOX/image/"*.partitions
 deploy
 to sda sdb
 note "an old image without the sizes, the same number of disks" "$why"
+image $D256
+computer "sda|$T2|sata|1|RM without USB" "$NVME512"
+deploy
+to nvme0n1
+note "a removable disk that is not USB" "$why"
+image $D500 $D500 $T1
+computer "$SATA1T" "$SATA2T" "sdc|$D500|sata|0|MODEL A" "sdd|$D500|sata|0|MODEL B"
+deploy
+to sdc sdd sda
+note "two disks of one size in the image and in the computer: by order" "$why"
+image $D500 $D256
+computer "$NVME256" "$SATA1T"
+deploy
+to sda nvme0n1
+note "the order does not fit: the same size decides" "$why"
+computer "nvme0n1|480103981056|nvme|0|480 GB" "$SATA1T"
+deploy
+to sda nvme0n1
+note "the order does not fit, and only one other way does" "$why"
+image $D256 $D512
+computer "$SATA500" "sdb|$D256|sata|0|256 GB" "$STICK"
+deploy fdrive=SN-sdb,SN-sda
+stops "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): too small for disk 2"
+note "the disks that Host Primary Disk names do not fit: no other way is used" "$why"
 
 # 2. Fewer disks than the image: the first disks of the image, by order, as FOS
 # always did, and a warning
@@ -272,24 +322,27 @@ for osid in 9 50; do
     fewer "disk 2 (931.5G). $USBNOTE /dev/sdc (28.7G, Ultra USB 3.0). To deploy to it, name the disks in the Host Primary Disk field" nvme0n1
     note "$os: one disk and a USB stick for an image of two: the stick is not written to" "$why"
     image $D256 $D512 $T1
-    computer "$SATA1T" "$NVME256"
+    computer "$SATA1T" "$NVME512"
     deploy osid=$osid
     fewer "disk 3 (931.5G)." sda nvme0n1
     note "$os: two disks for an image of three: by order, not by size" "$why"
-    computer "$SATA1T" "$NVME256"
     deploy osid=$osid fdrive=/dev/nvme0n1
     fewer "disk 3 (931.5G)." nvme0n1 sda
     note "$os: the same, and Host Primary Disk names the second one" "$why"
     computer "$NVME512|"
     deploy osid=$osid imgPartitionType=mbr
-    [[ $GOT == "erase nvme0n1 complete " && $OUT == *"Not deployed: disk 2 (476.9G), disk 3 (931.5G)."* ]] || add "did: $GOT"
+    did "erase nvme0n1 complete"
+    [[ $OUT == *"Not deployed: disk 2 (476.9G), disk 3 (931.5G)."* ]] || add "no warning"
     note "$os: only the partition tables, one disk for an image of three" "$why"
 done
 image $D256 $T1
 computer "$NVME512" "sdc|$T1|usb|0|Elements 25A3"
 deploy
-to nvme0n1 sdc
+fewer "disk 2 (931.5G). $USBNOTE /dev/sdc (931.5G, Elements 25A3)." nvme0n1
 note "one disk, and a USB disk with the size of disk 2 of the image" "$why"
+deploy fdrive=/dev/nvme0n1,/dev/sdc
+to nvme0n1 sdc
+note "the same, and Host Primary Disk names both" "$why"
 image $D256 30765219840 $T1
 computer "$NVME512" "$STICK"
 deploy
@@ -308,8 +361,8 @@ for osid in 9 50; do
     image $D256
     computer "$SATA1T" "$NVME512"
     deploy osid=$osid
-    stops "which disk of the image Lab" "Disk 1 (238.5G): no match" "/dev/sda (931.5G, ST1000DM010-2EP102): no match" \
-        "/dev/nvme0n1 (476.9G, PM9A1 NVMe Samsung 512GB): no match" "$TOOMANY" "Host Primary Disk"
+    stops "which disk of the image Lab" "Image: disk 1 238.5G (no match)" "/dev/sda (931.5G, ST1000DM010-2EP102): no match" \
+        "/dev/nvme0n1 (476.9G, PM9A1 NVMe Samsung 512GB): no match" "$TOOMANY"
     note "$os: a new system disk of another size and an extra data disk" "$why"
 done
 image $D500
@@ -320,7 +373,7 @@ note "two disks have the size of the one disk in the image" "$why"
 image $D256 $T1
 computer "$SATA1T" "$SATA2T" "$NVME512"
 deploy
-stops "Disk 1 (238.5G): no match" "Disk 2 (931.5G): /dev/sda" "$TOOMANY"
+stops "Image: disk 1 238.5G (no match), disk 2 931.5G (/dev/sda)" "/dev/sda (931.5G, ST1000DM010-2EP102): for disk 2" "$TOOMANY"
 note "one disk has the same size, and two others are left for one" "$why"
 image $D256
 computer "$SATA1T" "$NVME512"
@@ -332,10 +385,112 @@ note "Windows 8.1, Image Partition is Partition Table and MBR only: the same rul
 image $D256
 computer "nvme0n1|14403239936|nvme|0|INTEL MEMPEK1J016GAL" "sda|31406948352|sata|0|SATADOM-SL 3ME3"
 deploy
-stops "/dev/sda (29.3G, SATADOM-SL 3ME3): too small for the image" "$TOOFEW"
+stops "$TOOSMALL" "/dev/sda (29.3G, SATADOM-SL 3ME3): too small for the image" "Connect a larger disk."
 note "two disks for an image of one, and both are too small" "$why"
+image $T1 $D256 $D256
+computer "$SATA500" "$SATA2T" "sdc|$T2|sata|0|WDC WD20EZBX-00AYRA0"
+deploy
+stops "disk 1 931.5G (no match)" "$TOOMANY"
+note "the order does not fit, and more than one other way does" "$why"
+image $D500 $T1
+computer "$NVME256" "$SATA500"
+deploy
+stops "$TOOSMALL" "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): for disk 1" "/dev/nvme0n1 (238.5G, SAMSUNG MZVLB256HBHQ-000L7): too small for the image"
+note "the order does not fit, and no other way does" "$why"
+image 62537072640
+computer "mmcblk0|125069950976|mmc|0|" "mmcblk0boot0|4194304|mmc|0|" "$SATA500"
+deploy
+stops "/dev/mmcblk0 (116.5G): no match" "$TOOMANY"
+[[ ${OUT#*No change was made} == *mmcblk0boot0* ]] && add "lists a boot area"
+note "the error does not list the boot areas of an eMMC" "$why"
+image $D256 $D256 $D256 $D256 $D256 $D256
+computer $(printf "sd%s|$D512|sata|0|SAMSUNG_MZVLB256HBHQ-000L7 " a b c d e f g h i j)
+deploy
+stops ", disk 4 238.5G (no match), and 2 more" "/dev/sdd (476.9G, SAMSUNG_MZVLB256HBHQ-000L7): no match" "   and 6 more" "$TOOMANY"
+[[ ${OUT#*No change was made} == *"/dev/sde"* ]] && add "lists more than four disks"
+# Below it: an empty line, two for the kernel arguments and one for the address, five
+# for the restart, and five lines of kernel arguments
+rows=$(sed -n '/^FOS cannot tell/,/field of the host/p' <<< "$OUT" | fold -w 80 | wc -l)
+[[ $rows -gt 0 && $rows -le 11 ]] || add "the error has $rows lines"
+note "ten disks: the error is short" "$why"
 
-# 4. A missing file
+# 4. A disk that is too small
+image $D512
+computer "$SATA500"
+for only in all mbr; do
+    deploy imgPartitionType=$only
+    stops "$TOOSMALL" "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): too small for the image"
+    note "GPT, Image Partition $only: the partitions end behind the disk" "$why"
+done
+deploy imgPartitionType=1 nombr=1
+did "write sda1 complete"
+note "one partition is written, and the table on the disk stays" "$why"
+image $D512 $D256
+deploy
+stops "$TOOSMALL" "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): too small for disk 1"
+note "one disk that is too small for disk 1 of an image of two" "$why"
+image $D512
+table 1 dos 512 2048,1024000 1026048,998000000
+deploy
+to sda
+note "MBR: the last partition ends behind the disk, but its files can fit" "$why"
+image $T1
+table 1 dos 512 2048,1024000 1000000000,900000000
+deploy
+stops "$TOOSMALL"
+note "MBR: a partition starts behind the end of the disk" "$why"
+rm "$SANDBOX/image/d1p2.img"
+deploy
+did "erase sda write sda1 complete"
+note "the same, and the image has no file for that partition" "$why"
+image $T1
+table 1 gpt 4096 256,100000000
+deploy
+to sda
+note "sectors of 4096 bytes: 410 GB on a disk of 500 GB" "$why"
+table 1 gpt 4096 256,130000000
+deploy
+stops "$TOOSMALL"
+note "sectors of 4096 bytes: 532 GB on a disk of 500 GB" "$why"
+# need: what imageDiskNeed says for disk 1
+need() {
+    (
+        set +u
+        . "$SANDBOX/deployfuncs.sh"
+        imagePath="$SANDBOX/image" imgPartitionType=all nombr=""
+        size=("" 1073741824)
+        imageDiskNeed 1
+    ) 2>/dev/null
+}
+for first in 34 2048; do
+    image $D256
+    truncate -s 1G "$SANDBOX/disk"
+    printf 'label: gpt\nfirst-lba: %s\nstart=2048,size=1M\nsize=700M\n' "$first" | sfdisk -q "$SANDBOX/disk" >/dev/null 2>&1
+    sfdisk -d "$SANDBOX/disk" > "$SANDBOX/image/d1.partitions" 2>/dev/null
+    sgdisk -b "$SANDBOX/table" "$SANDBOX/disk" >/dev/null 2>&1
+    for less in 512 0; do
+        rm "$SANDBOX/disk"
+        truncate -s "$(($(need) - less))" "$SANDBOX/disk"
+        sgdisk -gl "$SANDBOX/table" "$SANDBOX/disk" >/dev/null 2>&1
+        [[ $? -eq 0 ]] && took=0 || took=512
+        [[ $took -eq $less ]] || add "$less bytes less than the need: sgdisk took it: $((took == 0))"
+    done
+    rm "$SANDBOX/disk"
+    note "GPT, first usable sector $first: the need is the limit of sgdisk" "$why"
+done
+
+# 5. A name for no disk
+NAMES="but this computer has no such disk, or another name in the field is for the same disk."
+image $D256 $D512
+computer "$SATA1T" "$SATA2T"
+deploy fdrive=/dev/nvme0n1,/dev/sdb
+stops "The Host Primary Disk field of the host names /dev/nvme0n1, $NAMES"
+note "Host Primary Disk: the first name is for no disk" "$why"
+deploy fdrive=/dev/sdb,SN-sdb
+stops "The Host Primary Disk field of the host names SN-sdb, $NAMES"
+note "Host Primary Disk: two names for one disk" "$why"
+
+# 6. A missing file
 image $D256 $T1
 computer "$SATA1T" "$NVME256"
 rm "$SANDBOX/image/d2p"*
@@ -344,9 +499,19 @@ stops "The image Lab has no file with any partition of disk 2."
 note "no partition file for disk 2" "$why"
 image $D256 $T1
 rm "$SANDBOX/image/d2p1.img"
-deploy imgPartitionType=1
-stops "The image Lab has no file with partition 1 of disk 2."
-note "one partition is chosen, and disk 2 has no file for it" "$why"
+deploy imgPartitionType=1 nombr=1
+did "write nvme0n1p1 complete"
+[[ $OUT == *" * Disk 2 of the image has no partition 1. FOS writes nothing to /dev/sda."* ]] || add "does not say it"
+note "partition 1 is chosen, and disk 2 has none: only disk 1 is written" "$why"
+deploy imgPartitionType=3 nombr=1
+stops "The image Lab has no file with partition 3 for the disks of this computer."
+note "partition 3 is chosen, and no disk has one" "$why"
+image $D256 $T1
+rm "$SANDBOX/image/d2p"*
+echo "1 0f3c2b1a-1111-2222-3333-444455556666" > "$SANDBOX/image/d2.original.swapuuids"
+deploy osid=50
+did "erase nvme0n1 erase sda write nvme0n1p1 write nvme0n1p2 swap sda complete"
+note "disk 2 has only swap: it gets the partitions and the swap" "$why"
 image $D256 $T1
 rm "$SANDBOX/image/d2.mbr"
 deploy osid=50
@@ -354,9 +519,11 @@ deploy osid=50
 note "Linux: no partition table for disk 2" "$why"
 image $D256
 rm "$SANDBOX/image/"*
-deploy
-stops "The image Lab has no files of a disk"
-note "an empty image folder" "$why"
+for only in all mbr; do
+    deploy osid=7 imgPartitionType=$only
+    stops "The image Lab has no files of a disk"
+    note "an empty image folder, Image Partition $only" "$why"
+done
 image $D256 $T1
 rm "$SANDBOX/image/d2p"*.img
 touch "$SANDBOX/image/d2p1.img.000" "$SANDBOX/image/d2p2.img.000"
@@ -364,7 +531,26 @@ deploy imgFormat=2
 to nvme0n1 sda
 note "split files count" "$why"
 
-# 5. The capture
+# 7. Another disk just before the first write
+image $D256 $T1
+for case in "another serial" "another size" "gone"; do
+    computer "$SATA1T" "$NVME256"
+    case $case in
+        *serial) BETWEEN="$SATA1T"$'\n'"$NVME256|OTHER" ;;
+        *size) BETWEEN="$SATA1T"$'\n'"${NVME256/$D256/$D512}" ;;
+        gone) BETWEEN="$SATA1T" ;;
+    esac
+    for only in all 1; do
+        [[ $only == 1 ]] && nombr=1 || nombr=""
+        deploy imgPartitionType=$only nombr=$nombr
+        stops "The disk /dev/nvme0n1 changed or disappeared before the deploy: expected SN-nvme0n1"
+        printf '%s\n' "$SATA1T" "$NVME256" > "$SANDBOX/disks"
+    done
+    note "a disk has $case after the decision" "$why"
+done
+BETWEEN=""
+
+# 8. The capture
 truncate -s 8M "$SANDBOX/ext4"
 mke2fs -q -t ext4 "$SANDBOX/ext4"
 fresh; IMGTYPE=mpa DISKS="sda sdb sdc"
@@ -383,5 +569,18 @@ run_upload withparts=1
 [[ $RC -eq 1 && -z $(ls "$SANDBOX/images") ]] || add "exit $RC, stored: $(ls "$SANDBOX/images")"
 [[ $OUT == *"No disk of this computer has partitions, so an All Disks image would be empty. FOS stored nothing."* ]] || add "no error"
 note "capture: no disk has partitions: stops, and stores nothing" "$why"
+fresh; IMGTYPE=mpa DISKS="mmcblk0 mmcblk0boot0"
+cp "$SANDBOX/ext4" "$SANDBOX/dev/mmcblk0p1"
+run_upload
+[[ $RC -eq 0 && $(grep -c '^TABLE' <<< "$CALLS") -eq 1 ]] || add "exit $RC, $(grep '^TABLE' <<< "$CALLS" | tr '\n' ' ')"
+[[ $OUT == *"is not in the image"* ]] && add "names the boot area"
+note "capture: the boot area of an eMMC is no disk" "$why"
+fresh; IMGTYPE=mpa DISKS="sda sdb"
+cp "$SANDBOX/ext4" "$SANDBOX/dev/sda1"
+cp "$SANDBOX/ext4" "$SANDBOX/dev/sdb1"
+run_upload 'fdrive="/dev/nosuch,$SANDBOX/dev/sdb"; matchDiskSpecs "$allDisks"; disks=$(echo $matchedDisks $unmatchedDisks)'
+[[ $RC -eq 1 && -z $(ls "$SANDBOX/images") ]] || add "exit $RC, stored: $(ls "$SANDBOX/images" | tr '\n' ' ')"
+[[ $OUT == *"The Host Primary Disk field of the host names /dev/nosuch, $NAMES"* ]] || add "no error"
+note "capture: a name in Host Primary Disk is for no disk: stops" "$why"
 
 finish

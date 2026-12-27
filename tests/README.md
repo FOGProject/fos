@@ -191,8 +191,10 @@ tests/checks/hibernated-linux.sh
                               # a Linux that is hibernated (a swap area with a
                               # resume image, in LVM too) stops the n, mps and
                               # mpa captures before the first write, on all
-                              # disks; ordinary swap and a raw capture go on.
-                              # mkswap makes the swap areas
+                              # disks. For n and mps the other disks count only
+                              # when the captured disk has a Linux; ordinary swap
+                              # and a raw capture go on. mkswap makes the swap
+                              # areas. Needs ntfs-3g
 tests/checks/linux-journal.sh
                               # a file system with changes that are only in its
                               # journal (a power cut) is replayed before
@@ -210,8 +212,11 @@ tests/checks/all-disks-image.sh
                               # same number, USB stick, eMMC, RAID, Host Primary
                               # Disk, fewer disks with a warning) and for each
                               # that stops before the first erase (extra disk,
-                              # missing file). A capture names the disk that has no
-                              # partitions, on the screen and in the task log
+                              # disk too small, a Host Primary Disk name for no
+                              # disk, missing file, a disk that changed). The
+                              # limit for GPT is compared with the real sgdisk. A
+                              # capture names the disk that has no partitions, on
+                              # the screen and in the task log
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and

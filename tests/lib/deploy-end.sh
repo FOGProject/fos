@@ -92,6 +92,7 @@ cat > "$S/doubles.sh" <<'EOF'
 say() { echo "$*" >> "$S/calls"; }
 findHDDInfo() { :; }
 checkImageDisks() { :; }
+verifyImageDisks() { :; }
 diskHealthCheck() { :; }
 verifySelectedDisk() { :; }
 mcConnectFirst() { :; }

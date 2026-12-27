@@ -200,9 +200,9 @@ tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
 tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
 tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition, and a hibernated Windows, stops the capture (fogproject#3764)
-tests/checks/hibernated-linux.sh # a hibernated Linux (a resume image in a swap partition or volume) stops n, mps and mpa before the first write, on all disks; a raw capture goes on; needs mkswap (util-linux), mke2fs, python3
-tests/checks/linux-journal.sh # changes that are only in the journal of a source file system are written before partclone reads it, a clean one is not touched, a failed replay stops the capture (ext3/4, XFS, btrfs); needs e2fsprogs, xfsprogs, btrfs-progs, mkswap, python3
-tests/checks/all-disks-image.sh # mpa: which disk gets which disk of the image, decided before the first erase; stops when that is not certain or a file is missing; a capture names a disk that it leaves out; needs sfdisk (fdisk), mke2fs (ADR-0030)
+tests/checks/hibernated-linux.sh # a hibernated Linux (a resume image in a swap partition or volume) stops n, mps and mpa before the first write, on all disks; for n and mps the other disks count only next to a Linux; a raw capture goes on; needs mkswap (util-linux), mke2fs, mkntfs, python3 (ADR-0031)
+tests/checks/linux-journal.sh # changes that are only in the journal of a source file system are written before partclone reads it, a clean one is not touched, a failed replay stops the capture (ext3/4, XFS, btrfs); needs e2fsprogs, xfsprogs, btrfs-progs, mkswap, python3 (ADR-0031)
+tests/checks/all-disks-image.sh # mpa: which disk gets which disk of the image, decided before the first erase; stops when that is not certain, a disk is too small, a Host Primary Disk name is for no disk, or a file is missing; a capture names a disk that it leaves out; needs sfdisk (fdisk), sgdisk (gdisk), mke2fs (ADR-0030)
 tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK staging, Setup Mode db writes
 tests/checks/boot-entries.sh  # cleanbootentries=1: which UEFI boot entries go after a deploy and why the rest stay, through the real end of fog.download and completeTasking(); snapshot before the first write, BootOrder before the deletes, a refused or wrong write deletes nothing (fogproject#3567; ADR-0026)
 tests/checks/fast-startup-off.sh  # faststartupoff=1: HiberbootEnabled goes to 0 in the Windows a Partclone deploy wrote; which partitions, the proven reged commands, read back decides, a failure never holds the deploy; a real reged on PATH adds real hives
@@ -665,9 +665,15 @@ and add a new ADR for any similarly hard-to-reverse decision:
   step that uses `$disks`. It uses Host Primary Disk, the same number of
   possible targets, or the same size, and stops when none of them is certain.
   Never fall back to the order with more possible targets than disks in the
-  image. With fewer, the first disks of the image are deployed by order, with
-  a warning. Guarded by
+  image, and never choose a USB disk next to an internal one. With fewer, the
+  first disks of the image are deployed by order, with a warning.
+  `verifyImageDisks()` stays just before the first write. Guarded by
   `tests/checks/all-disks-image.sh`.
+- **0031 — A capture finishes the journal of the source.** A capture writes the
+  open changes of a Linux file system to their place before partclone reads it.
+  A new step that writes to the source must run after `checkHibernatedLinux()`.
+  Guarded by `tests/checks/hibernated-linux.sh` and
+  `tests/checks/linux-journal.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 

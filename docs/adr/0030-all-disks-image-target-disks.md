@@ -2,9 +2,10 @@
 
 ## Status
 
-Implemented in `checkImageDisks()` in `funcs.sh`, which `bin/fog.download` calls
-for the image type `mpa`, and in the `mpa` capture in `bin/fog.upload`. Tested off
-target only. A capture and a deploy on real disks are not checked yet.
+Implemented in `checkImageDisks()` and `verifyImageDisks()` in `funcs.sh`, which
+`bin/fog.download` calls for the image type `mpa`, and in the `mpa` capture in
+`bin/fog.upload`. Tested off target only. A capture and a deploy on real disks are not
+checked yet.
 
 ## Context
 
@@ -23,6 +24,9 @@ That went wrong in these cases:
 - **The computer has fewer disks.** FOS wrote the first disks of the image, by order,
   and reported success. Nothing said that a part of the image was missing. When a USB
   stick made up the number, FOS wrote to the stick.
+- **A disk is too small.** FOS erased its table, and then `sgdisk` refused the new one.
+- **A name in Host Primary Disk is for no disk.** FOS printed a warning that nobody sees
+  and went on. Each disk after that name moved up by one.
 - **A disk was not in the image, and nobody knew.** A capture skips a disk without
   partitions, such as a disk that is one LVM volume or one file system. The task log
   did not say so. The numbers in the image then do not fit the numbers in the
@@ -32,41 +36,54 @@ That went wrong in these cases:
 
 **Decide first, then write.** `checkImageDisks` runs right after `findHDDInfo`: before
 the health check, the boot entry snapshot, the multicast join and the first erase.
-After it, `$disks` holds only disks for the image, in the order of the image.
+After it, `$disks` holds only disks for the image, in the order of the image. A multicast
+join can take minutes, so `verifyImageDisks` runs just before the first write. It stops
+when a disk has not the same size and WWN or serial number as at the decision.
 
 A disk of the computer is a **possible target** unless one of these is true:
 
 - It is a boot area of an eMMC (`mmcblk0boot0`). A capture skips them too.
 - It is a USB or removable disk (`TRAN` and `RM` of `lsblk`), and the computer has
   another disk. `getHardDisk` has the same rule for the automatic choice of one disk.
+  Not even the right size makes such a disk a target.
 - `getHardDisk` left it out before: a member of a RAID volume, a card reader without
   a card (0 bytes), an optical drive.
 
 The rules, in this order:
 
-1. **Host Primary Disk** names disks. They are the first disks of the image.
-2. **The same number.** There are as many possible targets as disks in the image. The
-   order decides, as before.
-3. **The same size.** One disk of the image and one disk of the computer have the same
-   size to the byte. They belong together, a USB disk too. For the disks that are left,
-   the disks that are smaller than the smallest partition table that is left do not
-   count, and rule 2 applies again.
+1. **Host Primary Disk** names disks. They are the first disks of the image. A USB disk
+   can be one of them. A name for no disk, or a second name for one disk, stops the
+   deploy, and the capture too.
+2. **More possible targets than disks in the image.** Disks with the same size to the byte
+   belong together. When the image and the computer have the same number of disks of one
+   size, the order decides within them. For what is left, a disk that is too small for
+   each disk of the image does not count. Then the numbers must be equal.
+3. **The same number.** When each disk of the image has its match by size, the sizes
+   decide. If not, the order does, as before. When the order puts a disk of the image on
+   a disk that is too small, the sizes decide where they match, and then the only way
+   that fits.
 4. **Fewer possible targets than disks in the image.** They get the first disks of the
    image, by order. That is what FOS always did, and no disk outside the image is
    written. A warning on the screen and in the task log names the disks of the image
    that are not deployed. It also names a USB disk that is left, and says that Host
-   Primary Disk can choose it. Rule 3 is used only when a USB disk of the right size
-   makes the image complete.
-5. **Stop.** The error lists the disks of the image and of the computer with size and
-   model, says what is matched and what is not, and what to do.
+   Primary Disk can choose it.
+5. **Stop.** The error lists the disks with size and model, says what is matched and what
+   is not, and what to do.
 
-`getHardDisk` still matches all sizes first. When each size fits exactly one disk, only
-those disks reach `checkImageDisks`, so an extra data disk changes nothing.
+**Too small** means that the deploy could not work (`imageDiskNeed`):
+
+- GPT: `sgdisk` refuses the table when the last partition ends behind the last usable
+  sector. FOS stopped there before too, but the disk had lost its table.
+- MBR: `sfdisk` refuses the table too, but FOS goes on with the one in the MBR. The kernel
+  cuts the last partition, and the files in it can fit. So only a partition that starts
+  behind the end of the disk counts, when the image has a file for it.
+- A deploy of one partition writes no table, so nothing is too small.
 
 **A missing file stops the deploy before the first erase**: the partition table of each
-disk that is deployed, and at least one partition file for it, or the file of the chosen
-partition. One partition file that is missing is no error, because an admin can delete
-one on purpose, and swap has none.
+disk that is deployed, and at least one partition file for it. A disk with only swap has
+no such file, and that is no error. One partition file that is missing is none either,
+because an admin can delete one on purpose. When one partition is chosen, a disk without
+it is left alone, and the deploy stops when no disk has it.
 
 **A capture names the disk that it leaves out**, on the screen and in the task log. It
 goes on. It does not wait for a minute, because this is normal for a data disk. When no
@@ -77,23 +94,28 @@ the image that is there.
 
 | Computer | Before | Now |
 |---|---|---|
-| More possible targets than disks in the image, and a size does not match | It erased all tables and stopped with an error | It stops first |
+| More possible targets than disks in the image, and the sizes do not decide | It erased all tables and stopped with an error | It stops first |
 | The same with Windows XP to 8.1, only the partition tables | It wrote the extra disk and reported success | It stops first |
+| A disk is too small for its disk of the image, GPT | It erased the table and stopped with an error | It stops first |
+| A name in Host Primary Disk is for no disk, or two are for one | It deployed or captured in another order | It stops first |
 | A file is missing for a disk that is deployed | It stopped with an error after it erased disks | It stops first |
+| The image folder is empty, Windows XP to 8.1, only the partition tables | It wrote the default MBR to each disk | It stops first |
 
 One result changes without a stop. When a USB disk is needed to reach the number of
-disks, and its size does not match, FOS wrote to it. Now FOS deploys the other disks,
-leaves the USB disk alone, and gives a warning.
+disks, FOS wrote to it. Now FOS deploys the other disks, leaves the USB disk alone, and
+gives a warning. This is also so for an image that was made with that USB disk. To deploy
+to it, name the disks in Host Primary Disk.
 
 These cases failed before and work now: a USB stick or a USB disk next to the disks of
-other sizes, an eMMC with boot areas, an extra disk that is too small, and Host
-Primary Disk that names the disk next to a data disk.
+other sizes, an eMMC with boot areas, an extra disk that is too small, disks whose order
+does not fit but whose sizes do, a disk with only swap, and Host Primary Disk that names
+the disk next to a data disk.
 
 ## Considered options
 
-- **Use the size match first also when the numbers are equal.** An image of 256 GB and
-  512 GB on a computer with 512 GB and 1 TB works by order. By size, disk 2 would go to
-  the first disk, and the computer would start from the other one. Both disks are
+- **Use a part of the size matches also when the numbers are equal.** An image of 256 GB
+  and 512 GB on a computer with 512 GB and 1 TB works by order. By size, disk 2 would go
+  to the first disk, and the computer would start from the other one. Both disks are
   written in any case, so no data is saved by it. Rejected.
 - **Stop when the computer has fewer disks.** The deploy worked before, and it writes to
   no disk that is outside the image. Rejected. A warning is enough.
@@ -101,6 +123,8 @@ Primary Disk that names the disk next to a data disk.
   the image. By size it would get the data and no system. Rejected.
 - **Take the first disks when there are more.** This is a guess. The first disk can be
   the data disk. Rejected.
+- **Use a USB disk that has the right size.** A backup disk often has the same size as a
+  data disk. Rejected.
 - **Treat an SD card in a built-in reader as removable.** Some computers start from one,
   and `lsblk` does not mark it. Not done: it counts as a possible target.
 - **Find the USB stick that FOS started from.** FOS runs from memory, and the kernel
@@ -108,9 +132,14 @@ Primary Disk that names the disk next to a data disk.
 
 ## Consequences
 
+- **The same size is not proof.** Disks of different makers have the same standard size to
+  the byte: 1000204886016 is each disk of 1 TB. With more disks than the image, a data
+  disk can have the size of a disk of the image while the disk that was meant has
+  another. FOS then writes to the data disk, as before. Host Primary Disk with a serial
+  number is the certain way.
 - An image of a computer with a USB stick in it, captured by accident, has one disk too
   many. It still deploys, with a warning each time.
 - A new layout that must work needs a rule that is certain, and a case in
   `tests/checks/all-disks-image.sh`.
 - `checkImageDisks` must stay before every step that uses `$disks` in
-  `bin/fog.download`.
+  `bin/fog.download`, and `verifyImageDisks` before the first write.
