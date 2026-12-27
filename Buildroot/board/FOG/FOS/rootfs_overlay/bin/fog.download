@@ -364,6 +364,8 @@ restoreHybridMBROnly() {
         restoreHybridMBR "$hd" 1 "$imagePath"
     fi
 }
+# checkImageDisks sets it. Empty here, so a kernel argument of that name does not count
+imageDisks=""
 findHDDInfo
 # Which disk gets which disk of the image, before every step that uses $disks
 [[ $imgType == mpa ]] && checkImageDisks

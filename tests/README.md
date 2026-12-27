@@ -218,6 +218,13 @@ tests/checks/all-disks-image.sh
                               # limit for GPT is compared with the real sgdisk. A
                               # capture names the disk that has no partitions, on
                               # the screen and in the task log
+tests/checks/all-disks-rules.sh
+                              # the choice of the disks for the All Disks type on
+                              # 300 random layouts with a fixed seed: each result
+                              # is compared with an independent model of the
+                              # rules, and FOS writes to no disk that no name, no
+                              # size and no number of disks chose. SEED=<n> and
+                              # LAYOUTS=<n> try others
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and

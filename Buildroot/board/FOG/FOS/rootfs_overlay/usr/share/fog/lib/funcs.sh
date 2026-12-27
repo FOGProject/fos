@@ -765,6 +765,7 @@ checkHibernatedOtherDisks() {
     local part=""
     local linux=""
     local fstype=""
+    # With skiplvm=1, fsTypeSetting would not say that a partition is LVM
     local skiplvm=0
     for part in $parts; do
         fsTypeSetting "$part"
@@ -794,34 +795,32 @@ hasOpenJournal() {
     local unknown="FOS cannot read the state of the $fstype file system on $dev. If it was not shut down cleanly, the image can have old files."
     [[ -z $dev ]] && handleError "No device passed (${FUNCNAME[0]})\n   Args Passed: $*"
     case $fstype in
-        extfs|btrfs)
-            if [[ $fstype == extfs ]]; then
-                state=$(dumpe2fs -h "$dev" 2>/dev/null)
-            else
-                state=$(btrfs inspect-internal dump-super "$dev" 2>/dev/null)
-            fi
-            if [[ $? -ne 0 ]]; then
-                echo " * Warning: $unknown"
-                reportToServer warning "$unknown"
-                return 1
-            fi
-            ;;&
         extfs)
-            grep -qw needs_recovery <<< "$state"
+            if state=$(dumpe2fs -h "$dev" 2>/dev/null); then
+                grep -qw needs_recovery <<< "$state"
+                return
+            fi
             ;;
         xfs)
             # Not clean, or a log that xfs_logprint cannot read. partclone.xfs
             # refuses a log on another device and says so.
             [[ $(xfsLogState "$dev") != @(*'<CLEAN>'*|*'external log'*) ]]
+            return
             ;;
         btrfs)
-            # The tree of changes that fsync wrote and no commit has yet
-            [[ $(awk '$1 == "log_root" {print $2}' <<< "$state") == *[1-9]* ]]
+            if state=$(btrfs inspect-internal dump-super "$dev" 2>/dev/null); then
+                # The tree of changes that fsync wrote and no commit has yet
+                [[ $(awk '$1 == "log_root" {print $2}' <<< "$state") == *[1-9]* ]]
+                return
+            fi
             ;;
         *)
             return 1
             ;;
     esac
+    echo " * Warning: $unknown"
+    reportToServer warning "$unknown"
+    return 1
 }
 # Prints the line of xfs_logprint that has the state of the log. Reads only.
 #
@@ -3811,8 +3810,8 @@ matchDiskSpecs() {
     matchedDisks=$(echo "$matchedDisks" | xargs)
     [[ $found_match -eq 1 ]]
 }
-# All disks only. The order of the names decides which disk is disk 1 of the image,
-# so a name without a disk moves every disk after it.
+# All disks only. Stops when a name in Host Primary Disk is for no disk. Call it when
+# that changes which disk is disk 1, 2 and so on of the image.
 checkDiskNames() {
     [[ -z $fdrive || -z $unmatchedSpecs ]] || handleError "The Host Primary Disk field of the host names ${unmatchedSpecs# }, but this computer has no such disk, or another name in the field is for the same disk. No change was made to any disk. Correct the field, or empty it. (${FUNCNAME[0]})"
 }
@@ -3933,6 +3932,13 @@ getHardDisk() {
     hd=""
     disks=""
 
+    # checkImageDisks has decided. A post-download script of a site can call this again
+    if [[ $type == down && $imgType == mpa && -n $imageDisks ]]; then
+        disks="$imageDisks"
+        hd="${disks%% *}"
+        return 0
+    fi
+
     # Get valid devices (filter out 0B disks) once, keeping lsblk enumeration order
     local devs
     devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ { print $1 }')
@@ -3948,7 +3954,7 @@ getHardDisk() {
     # A whole disk held by an md array is a member, never a target. The
     # array's own md device is in the pool instead. Before this, the first
     # enumerated disk won even when it was a member (fogproject#2269).
-    local internal="" removable="" held="" kv d holders
+    local internal="" removable="" held="" d holders
     for d in $devs; do
         holders=$(mdHolders "$d")
         if [[ -n $holders ]]; then
@@ -3956,8 +3962,7 @@ getHardDisk() {
             held="$held$d"$'\n'
             continue
         fi
-        kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
-        if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
+        if isRemovableDisk "$d"; then
             removable="$removable$d"$'\n'
         else
             internal="$internal$d"$'\n'
@@ -4095,7 +4100,7 @@ getAllHardDisks() {
     fi
     hd=""
     disks=""
-    local devs d kv h internal="" removable="" arrays="" running
+    local devs d h internal="" removable="" arrays="" running
     devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ { print $1 }')
     for d in $devs; do
         if [[ $d == /dev/md* ]]; then
@@ -4110,8 +4115,7 @@ getAllHardDisks() {
             done
             [[ -n $running ]] && continue
         fi
-        kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
-        if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
+        if isRemovableDisk "$d"; then
             removable="$removable$d"$'\n'
         else
             internal="$internal$d"$'\n'
@@ -4616,22 +4620,19 @@ diskLabel() {
 # anything is written (ADR-0030). Sets disks, in the order of the image, and hd.
 # It stops when that is not certain, or when a file that a disk needs is missing.
 #
-# A disk that no rule left out is a possible target. In this order:
+# Each internal disk is a possible target. In this order:
 #   1. Host Primary Disk names disks: they are the first disks of the image.
-#   2. More possible targets than disks in the image: disks with the same size to
-#      the byte belong together, and disks that are too small do not count.
-#   3. As many as disks in the image: the same size, when each disk has its match.
-#      If not, the order decides. When the order puts a disk of the image on a disk
-#      that is too small: the same size where there is one, then the only way that
-#      fits.
-#   4. Fewer: they get the first disks of the image, by order, and a warning names
-#      the disks that are not deployed.
+#   2. The sizes to the byte, when they give each disk of the image that is left a disk.
+#   3. The order, when there are as many possible targets as disks in the image. With
+#      fewer, a warning names the disks of the image that are not deployed.
+#   4. With more, it stops.
+# A disk that is too small stops the deploy. It never helps to choose: the disk that is
+# large enough can be the one with the data of the user.
 checkImageDisks() {
     local count=$(ls "$imagePath" 2>/dev/null | sed -n 's/^d\([0-9]\+\)[.p].*/\1/p' | sort -n | tail -n 1)
-    local pool="" open="" possible="" internal="" named=0
+    local pool="" open="" possible="" internal="" named=0 names=""
     local target=() size=() need=() same=() i="" d=""
     [[ -z $count ]] && handleError "The image $img has no files of a disk in $imagePath. No change was made to any disk. (${FUNCNAME[0]})"
-    checkDiskNames
     for ((i = 1; i <= count; i++)); do
         size[i]=$(awk -F: '{gsub(/[[:space:]]/, "", $2); print $2}' "$imagePath/d$i.size" 2>/dev/null)
         need[i]=$(imageDiskNeed "$i")
@@ -4653,25 +4654,24 @@ checkImageDisks() {
             [[ $named -gt $count ]] && break
             giveDisk "$named" "$d"
         done
+        # A list with more names than the image has disks holds alternatives. In any
+        # other list, a missing name must not move the names after it up
+        names=$(echo ${fdrive//,/ })
+        [[ $(wc -w <<< "$names") -gt $count || " $names" == *"$unmatchedSpecs" ]] || checkDiskNames
+        # And no disk without a name may take the place of a missing one
+        [[ -z ${open// } || -z ${possible// } ]] || checkDiskNames
     fi
-    if [[ -n ${open// } && $(wc -w <<< "$possible") -gt $(wc -w <<< "$open") ]]; then
+    if allSameSize; then
         giveDisksBySize
-        for d in $possible; do
-            fitsAny "$d" || possible=$(dropWord "$d" "$possible")
-        done
-        # Too many or too few: not certain
-        [[ -z ${open// } || $(wc -w <<< "$possible") -eq $(wc -w <<< "$open") ]] || imageDisksError
-    fi
-    [[ -z $fdrive ]] && allSameSize && giveDisksBySize
-    if [[ $(wc -w <<< "$possible") -lt $(wc -w <<< "$open") ]] || orderFits; then
+    elif [[ $(wc -w <<< "$possible") -le $(wc -w <<< "$open") ]]; then
         for i in $open; do
             read -r d _ <<< "$possible"
             [[ -n $d ]] && giveDisk "$i" "$d"
         done
     else
+        # Only for the list in the error
         giveDisksBySize
-        giveDisksByFit
-        [[ -n ${open// } ]] && imageDisksError
+        imageDisksError
     fi
     [[ ${#target[@]} -eq 0 ]] && imageDisksError
     for ((i = 1; i <= ${#target[@]}; i++)); do
@@ -4689,8 +4689,10 @@ checkImageDisks() {
     for d in "${target[@]}"; do
         imageDiskIds[${#imageDiskIds[@]}]="$(diskIdentity "$d") $(blockdev --getsize64 "$d" 2>/dev/null)"
     done
-    [[ $disks == "${target[*]}" ]] && return 0
-    disks="${target[*]}"
+    # For getHardDisk, also in a script that a post-download script starts
+    export imageDisks="${target[*]}"
+    [[ $disks == "$imageDisks" ]] && return 0
+    disks="$imageDisks"
     hd="${target[1]}"
     echo " * Using Hard Disks: $disks"
 }
@@ -4743,44 +4745,11 @@ findSameSize() {
     done
     [[ ${#same[@]} -eq $group ]]
 }
-# Gives the disks that can go to one place only. The one that needs the most goes
-# first: when two disks are large enough for it, there is more than one way.
-giveDisksByFit() {
-    local i="" d="" most="" fits=()
-    while [[ -n ${open// } ]]; do
-        most=""
-        for i in $open; do
-            [[ -z $most || ${need[i]} -gt ${need[most]} ]] && most="$i"
-        done
-        fits=()
-        for d in $possible; do
-            diskFits "$most" "$d" && fits[${#fits[@]}]="$d"
-        done
-        [[ ${#fits[@]} -eq 1 ]] || return 0
-        giveDisk "$most" "${fits[0]}"
-    done
-}
-# Whether each disk of the image that is left fits on its disk by order
-orderFits() {
-    local i="" d="" rest="$possible"
-    for i in $open; do
-        read -r d rest <<< "$rest"
-        diskFits "$i" "$d" || return 1
-    done
-}
 # diskFits <disk number of the image> <disk of the computer>. A size that cannot be
 # read is no reason to refuse.
 diskFits() {
     local bytes=$(blockdev --getsize64 "$2" 2>/dev/null)
     [[ -z $bytes || $bytes == "${size[$1]}" || $bytes -ge ${need[$1]} ]]
-}
-# Whether a disk of the computer is large enough for a disk of the image that is left
-fitsAny() {
-    local i=""
-    for i in $open; do
-        diskFits "$i" "$1" && return 0
-    done
-    return 1
 }
 # giveDisk <disk number of the image> <disk of the computer>
 giveDisk() {
@@ -4865,7 +4834,7 @@ hasImageFile() {
     local lvmfilename=""
     [[ $imgPartitionType != all ]] && parts="$imgPartitionType"
     lvmFileName "$imagePath" "$1" "$parts"
-    ls "$imagePath"/d$1p$parts.img* $lvmfilename 2>/dev/null | grep -q .
+    ls "$imagePath"/d$1p$parts.img* "$imagePath"/${lvmfilename##*/} 2>/dev/null | grep -q .
 }
 # Whether the image has a swap area for the deploy to make again. It has no file with
 # the partition, only the UUID.
@@ -4901,10 +4870,11 @@ checkImageDiskFiles() {
 }
 # Stops the deploy, with a list of the disks and what to do. handleError prints about
 # 14 more lines, so only four disks: the first line stays on a console of 25 lines.
+# The disks that are the reason come first.
 imageDisksError() {
     local text="FOS cannot tell which disk is for which disk of the image $img."
     local help="Disconnect the disks that are not in the image. Or name"
-    local list="" state="" word="\n   Image:" lines=0 small=""
+    local list="" state="" word="\n   Image:" reasons=() others=()
     for ((i = 1; i <= count && i <= 4; i++)); do
         list="$list$word disk $i $(imageDiskSize "$i") (${target[i]:-no match})"
         word=","
@@ -4912,24 +4882,25 @@ imageDisksError() {
     [[ $count -gt 4 ]] && list="$list, and $((count - 4)) more"
     for d in $disks; do
         [[ $d =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
-        lines=$((lines + 1))
-        [[ $lines -gt 4 ]] && continue
         state="no match"
-        [[ -n ${open// } ]] && ! fitsAny "$d" && state="too small for the image"
         [[ -n $internal ]] && isRemovableDisk "$d" && state="USB or removable, not used"
         for ((i = 1; i <= count; i++)); do
             [[ ${target[i]} == "$d" ]] || continue
             state="for disk $i"
-            diskFits "$i" "$d" || state="too small for disk $i"
+            diskFits "$i" "$d" && continue
+            state="too small for disk $i"
+            text="A disk of this computer is too small for its disk of the image $img."
+            help="Connect a larger disk. Or name"
         done
-        [[ $state == "too small"* ]] && small=1
-        list="$list\n   $(diskLabel "$d"): $state"
+        if [[ $state == @("no match"|"too small"*) ]]; then
+            reasons[${#reasons[@]}]="$(diskLabel "$d"): $state"
+        else
+            others[${#others[@]}]="$(diskLabel "$d"): $state"
+        fi
     done
-    [[ $lines -gt 4 ]] && list="$list\n   and $((lines - 4)) more"
-    if [[ -n $small && $(wc -w <<< "$possible") -le $(wc -w <<< "$open") ]]; then
-        text="This computer has no disk that is large enough for a disk of the image $img."
-        help="Connect a larger disk. Or name"
-    fi
+    reasons=("${reasons[@]}" "${others[@]}")
+    list="$list$(printf '\\n   %s' "${reasons[@]:0:4}")"
+    [[ ${#reasons[@]} -gt 4 ]] && list="$list\n   and $((${#reasons[@]} - 4)) more"
     handleError "$text No change was made to any disk.$list\n   $help the right disks in order, with commas, in the Host Primary Disk field of the host."
 }
 # Finds the hard drive info and set's up the type

@@ -52,25 +52,29 @@ A disk of the computer is a **possible target** unless one of these is true:
 The rules, in this order:
 
 1. **Host Primary Disk** names disks. They are the first disks of the image. A USB disk
-   can be one of them. A name for no disk, or a second name for one disk, stops the
-   deploy, and the capture too.
-2. **More possible targets than disks in the image.** Disks with the same size to the byte
-   belong together. When the image and the computer have the same number of disks of one
-   size, the order decides within them. For what is left, a disk that is too small for
-   each disk of the image does not count. Then the numbers must be equal.
-3. **The same number.** When each disk of the image has its match by size, the sizes
-   decide. If not, the order does, as before. When the order puts a disk of the image on
-   a disk that is too small, the sizes decide where they match, and then the only way
-   that fits.
-4. **Fewer possible targets than disks in the image.** They get the first disks of the
-   image, by order. That is what FOS always did, and no disk outside the image is
-   written. A warning on the screen and in the task log names the disks of the image
-   that are not deployed. It also names a USB disk that is left, and says that Host
-   Primary Disk can choose it.
-5. **Stop.** The error lists the disks with size and model, says what is matched and what
-   is not, and what to do.
+   can be one of them. The next rules are for the disks that are left.
+2. **The sizes to the byte**, when they give each disk of the image a disk. When the image
+   and the computer have the same number of disks of one size, the order decides within
+   them.
+3. **The order**, when there are as many possible targets as disks in the image, or fewer.
+   With fewer, they get the first disks of the image. That is what FOS always did, and no
+   disk outside the image is written. A warning on the screen and in the task log names
+   the disks of the image that are not deployed. It also names a USB disk that is left,
+   and says that Host Primary Disk can choose it.
+4. **Stop.** There are more possible targets than disks in the image, and the sizes do not
+   decide. The error lists the disks with size and model, says what is matched and what is
+   not, and what to do.
 
-**Too small** means that the deploy could not work (`imageDiskNeed`):
+**A name for no disk** stops the deploy when it changes the target of a disk: a name after
+it would move up, or a disk without a name would take its place. A second name for one disk
+counts as a name for no disk. When there are more names than disks in the image, they are
+alternatives: the names that are there count, in their order. A capture stops when it has
+more than one disk, because the names give the order.
+
+**A disk that is too small stops the deploy, and it never helps to choose.** The disk that
+is large enough can be the data disk of a computer whose system disk is a little smaller
+than the one in the image. Too small means that the deploy could not work
+(`imageDiskNeed`):
 
 - GPT: `sgdisk` refuses the table when the last partition ends behind the last usable
   sector. FOS stopped there before too, but the disk had lost its table.
@@ -103,20 +107,27 @@ the image that is there.
 | More possible targets than disks in the image, and the sizes do not decide | It erased all tables and stopped with an error | It stops first |
 | The same with Windows XP to 8.1, only the partition tables | It wrote the extra disk and reported success | It stops first |
 | A disk is too small for its disk of the image, GPT | It erased the table and stopped with an error | It stops first |
-| A name in Host Primary Disk is for no disk, or two are for one | It deployed or captured in another order | It stops first |
+| A partition of an MBR image starts behind the end of the disk | It deployed the other partitions and reported success | It stops first |
+| A name in Host Primary Disk is for no disk, or two are for one, and another disk would take the place | It deployed in another order and reported success | It stops first |
+| The same in a capture of more than one disk | It captured in another order and reported success | It stops first |
+| A USB disk has the size of the disk in the image, and more internal disks than the image has do not | It wrote to the USB disk | It stops first |
 | A file is missing for a disk that is deployed | It stopped with an error after it erased disks | It stops first |
 | Disk 2 or a later one has another sector size than in the image, and cannot be reformatted | It stopped with an error after it erased disk 1 | It stops first |
 | The image folder is empty, Windows XP to 8.1, only the partition tables | It wrote the default MBR to each disk | It stops first |
 
-One result changes without a stop. When a USB disk is needed to reach the number of
-disks, FOS wrote to it. Now FOS deploys the other disks, leaves the USB disk alone, and
-gives a warning. This is also so for an image that was made with that USB disk. To deploy
-to it, name the disks in Host Primary Disk.
+Two results change without a stop:
+
+- When a USB disk is needed to reach the number of disks, FOS wrote to it. Now FOS deploys
+  the other disks, leaves the USB disk alone, and gives a warning. This is also so for an
+  image that was made with that USB disk. To deploy to it, name the disks in Host Primary
+  Disk.
+- When Host Primary Disk names some of the disks, the others went by order. Now the sizes
+  decide for them when each one has its match. The same disks are written, but two of them
+  can change places when the order worked too.
 
 These cases failed before and work now: a USB stick or a USB disk next to the disks of
-other sizes, an eMMC with boot areas, an extra disk that is too small, disks whose order
-does not fit but whose sizes do, a disk with only swap, and Host Primary Disk that names
-the disk next to a data disk.
+other sizes, an eMMC with boot areas, a disk with only swap, and Host Primary Disk that
+names the disk next to a data disk.
 
 ## Considered options
 
@@ -128,6 +139,9 @@ the disk next to a data disk.
   no disk that is outside the image. Rejected. A warning is enough.
 - **Match by size when there are fewer.** The only disk can have the size of disk 2 of
   the image. By size it would get the data and no system. Rejected.
+- **Leave out the disks that are too small, or use the only way that fits.** With an image
+  of 512 GB, a system disk of 500 GB and a data disk of 2 TB, only the data disk fits.
+  FOS would erase it. Rejected. An extra disk of 16 GB stops the deploy too, as before.
 - **Take the first disks when there are more.** This is a guess. The first disk can be
   the data disk. Rejected.
 - **Use a USB disk that has the right size.** A backup disk often has the same size as a
@@ -147,7 +161,10 @@ the disk next to a data disk.
 - An NVMe drive can refuse its reformat. When it is disk 2, disk 1 is erased by then.
 - An image of a computer with a USB stick in it, captured by accident, has one disk too
   many. It still deploys, with a warning each time.
-- A new layout that must work needs a rule that is certain, and a case in
-  `tests/checks/all-disks-image.sh`.
+- A new layout that must work needs a rule that is certain, a case in
+  `tests/checks/all-disks-image.sh`, and the rule in the model of
+  `tests/checks/all-disks-rules.sh`, which tries random layouts.
+- `getHardDisk` returns the disks of the decision when something calls it again in an all
+  disks deploy, for example a post-download script.
 - `checkImageDisks` must stay before every step that uses `$disks` in
   `bin/fog.download`, and `verifyImageDisks` before the first write.

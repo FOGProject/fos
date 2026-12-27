@@ -17,9 +17,11 @@
 #      as before. A warning names the others, and a USB disk is not written to.
 #   3. Each layout where the target is not certain stops, and no disk is written to.
 #      The error lists the disks, says what to do, and fits on a small console.
+#      A disk that is too small never helps to choose another one.
 #   4. A disk that is too small stops, but only when the deploy could not work: the
 #      limit for GPT is the one of the real sgdisk.
-#   5. A name in Host Primary Disk that is for no disk stops.
+#   5. A name in Host Primary Disk that is for no disk stops when another disk would
+#      take its place. More names than disks in the image are alternatives.
 #   6. A file that is missing for a disk that is deployed stops before the first
 #      disk is erased. A disk with only swap needs none, and a disk without the
 #      chosen partition is left alone.
@@ -32,7 +34,8 @@
 # Mechanism: the layouts are doubles of lsblk and blockdev. The lines have the
 # format of util-linux 2.41, and the models are of real disks. The tables in the
 # image come from the real sfdisk. clearPartitionTables() and restorePartition()
-# log what they would erase or write.
+# log what they would erase or write. all-disks-rules.sh tries the rules on random
+# layouts.
 
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/capture-source.sh"
 capture_source sfdisk sgdisk mke2fs numfmt
@@ -158,7 +161,7 @@ deploy() {
         makeAllSwapSystems() { [[ ! -s $3/d$2.original.swapuuids ]] || echo "swap ${1#/dev/}" >> "$SANDBOX/calls"; }
         restoreHybridMBR() { :; }
         restoreHybridSourceOnError() { :; }
-        contentCleanup() { :; }
+        contentCleanup() { [[ -z $AGAIN ]] || bash -c '. "$SANDBOX/deployfuncs.sh"; type=down imgType='"$imgType"' fdrive='"$fdrive"'; getHardDisk; echo "<again: $hd of $disks>"'; }
         completeTasking() { [[ $hd == "${disks%% *}" ]] && echo complete >> "$SANDBOX/calls" || echo "hd is $hd" >> "$SANDBOX/calls"; }
         type=down imgType=mpa imgPartitionType=all osid=9 mc=no nombr="" isdebug="" fdrive="" img=Lab
         imagePath="$SANDBOX/image" imgFormat=5 contentDeploy=0 fixed_size_partitions=""
@@ -201,12 +204,15 @@ stops() {
     done
 }
 TOOMANY="Disconnect the disks that are not in the image. Or name the right disks in order, with commas, in the Host Primary Disk field of the host."
-TOOSMALL="This computer has no disk that is large enough for a disk of the image Lab."
+TOOSMALL="A disk of this computer is too small for its disk of the image Lab."
 NVME256="nvme0n1|$D256|nvme|0|SAMSUNG MZVLB256HBHQ-000L7"
 NVME512="nvme0n1|$D512|nvme|0|PM9A1 NVMe Samsung 512GB"
 SATA500="sda|$D500|sata|0|Samsung SSD 860 EVO 500GB"
 SATA1T="sda|$T1|sata|0|ST1000DM010-2EP102"
 SATA2T="sdb|$T2|sata|0|WDC WD20EZBX-00AYRA0"
+SATA2T3="sdc|$T2|sata|0|WDC WD20EZBX-00AYRA0"
+NVME512B="nvme1n1|$D512|nvme|0|PM9A1 NVMe Samsung 512GB"
+OPTANE="nvme0n1|14403239936|nvme|0|INTEL MEMPEK1J016GAL"
 STICK="sdc|30765219840|usb|1|Ultra USB 3.0"
 USBDISK="sdd|$T2|usb|0|Elements 25A3"
 
@@ -255,16 +261,6 @@ deploy
 to mmcblk0
 note "the same, and the image does not say how large the disk must be" "$why"
 image $D256
-computer "nvme0n1|14403239936|nvme|0|INTEL MEMPEK1J016GAL" "nvme1n1|$D512|nvme|0|PM9A1 NVMe Samsung 512GB"
-deploy
-to nvme1n1
-note "an extra disk that is too small for the image" "$why"
-image $D256 $T1
-computer "$SATA1T" "nvme0n1|14403239936|nvme|0|INTEL MEMPEK1J016GAL" "nvme1n1|$D512|nvme|0|PM9A1 NVMe Samsung 512GB"
-deploy
-to nvme1n1 sda
-note "one disk has the same size, one another size, and one is too small" "$why"
-image $D256
 computer "$SATA500" "sdb|$D500|sata|0|Samsung SSD 860 EVO 500GB" "md126|$D500||0|"
 mkdir -p "$SANDBOX/sys/sda/holders/md126" "$SANDBOX/sys/sdb/holders/md126"
 deploy
@@ -301,15 +297,57 @@ computer "$SATA1T" "$SATA2T" "sdc|$D500|sata|0|MODEL A" "sdd|$D500|sata|0|MODEL 
 deploy
 to sdc sdd sda
 note "two disks of one size in the image and in the computer: by order" "$why"
-image $D500 $D256
-computer "$NVME256" "$SATA1T"
-deploy
-to sda nvme0n1
-note "the order does not fit: the same size decides" "$why"
-computer "nvme0n1|480103981056|nvme|0|480 GB" "$SATA1T"
-deploy
-to sda nvme0n1
-note "the order does not fit, and only one other way does" "$why"
+# Host Primary Disk names one disk, and the sizes decide for the others
+image $D256 $D512 $T1
+computer "$SATA1T" "sdb|$D512|sata|0|512 GB" "$SATA2T3" "$NVME512B"
+deploy fdrive=/dev/nvme1n1
+to nvme1n1 sdb sda
+note "Host Primary Disk names disk 1, and the sizes decide for the others, next to a data disk" "$why"
+# With this table the order works for the others too: disk 3 fits on sdb
+table 3 gpt 512 2048,1000
+computer "$SATA1T" "sdb|$D512|sata|0|512 GB" "$NVME512B"
+deploy fdrive=/dev/nvme1n1
+to nvme1n1 sdb sda
+note "the same without a data disk: the sizes, not the order" "$why"
+computer "$SATA500" "$SATA2T"
+deploy fdrive=/dev/sdb
+stops "$TOOSMALL" "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): too small for disk 2"
+note "Host Primary Disk names disk 1, and the next one by order is too small" "$why"
+# A list of alternatives: more names than the image has disks
+image $D256
+for pc in "$NVME512" "$SATA500"; do
+    computer "$pc"
+    deploy fdrive=/dev/nvme0n1,/dev/sda
+    to "${pc%%|*}"
+    note "Host Primary Disk is a list of alternatives, and ${pc%%|*} is there" "$why"
+    computer "$pc" "$SATA2T"
+    deploy fdrive=/dev/nvme0n1,/dev/sda
+    to "${pc%%|*}"
+    note "the same, next to a data disk" "$why"
+done
+computer "$NVME512" "$SATA500"
+deploy fdrive=/dev/nvme0n1,/dev/sda
+to nvme0n1
+note "a list of alternatives, and both are there: the first one" "$why"
+image $D256 $D512
+computer "$SATA1T" "$SATA2T"
+deploy fdrive=/dev/nvme0n1,/dev/sdb,/dev/sda
+to sdb sda
+note "a list of alternatives for two disks: the names that are there, in order" "$why"
+computer "$NVME512"
+deploy fdrive=/dev/nvme0n1,/dev/sdb
+fewer "disk 2 (476.9G)." nvme0n1
+note "the second name is for no disk, and no other disk is there: a warning, as before" "$why"
+# A post-download script that sources the library and calls getHardDisk again
+image $D256 $T1
+computer "$SATA1T" "$SATA2T" "$NVME256"
+AGAIN=1 deploy
+[[ $OUT == *"<again: /dev/nvme0n1 of /dev/nvme0n1 /dev/sda>"* ]] || add "getHardDisk gives other disks: $(grep -o '<again.*' <<< "$OUT")"
+to nvme0n1 sda
+note "getHardDisk gives the same disks again after the decision, in a child script too" "$why"
+AGAIN=1 deploy imgType=n fdrive=/dev/sda imageDisks=/dev/sdb
+[[ $OUT == *"<again: /dev/sda of"* ]] || add "$(grep -o '<again.*' <<< "$OUT")"
+note "another image type, or a kernel argument imageDisks: no effect" "$why"
 image $D256 $D512
 computer "$SATA500" "sdb|$D256|sata|0|256 GB" "$STICK"
 deploy fdrive=SN-sdb,SN-sda
@@ -394,21 +432,38 @@ deploy osid=7 imgPartitionType=mbr
 stops "$TOOMANY"
 note "Windows 8.1, Image Partition is Partition Table and MBR only: the same rule" "$why"
 
+# A disk that is too small never helps to choose: the other one can be the data disk
+image $D512
+computer "$SATA500" "$SATA2T"
+deploy
+stops "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): no match" "/dev/sdb (1.8T, WDC WD20EZBX-00AYRA0): no match" "$TOOMANY"
+note "a system disk that is too small, and a data disk that is not: the data disk is not erased" "$why"
+image $D500
+computer "$NVME256" "$SATA2T"
+deploy
+stops "$TOOMANY"
+note "the same with an NVMe drive of 256 GB" "$why"
+image $D512 $T1
+computer "$SATA500" "sdb|$T1|sata|0|ST1000DM010-2EP102" "$SATA2T3"
+deploy
+stops "disk 1 476.9G (no match), disk 2 931.5G (/dev/sdb)" "$TOOMANY"
+note "the same, and disk 2 has its size" "$why"
 image $D256
-computer "nvme0n1|14403239936|nvme|0|INTEL MEMPEK1J016GAL" "sda|31406948352|sata|0|SATADOM-SL 3ME3"
+computer "$OPTANE" "$NVME512B"
 deploy
-stops "$TOOSMALL" "/dev/sda (29.3G, SATADOM-SL 3ME3): too small for the image" "Connect a larger disk."
-note "two disks for an image of one, and both are too small" "$why"
-image $T1 $D256 $D256
-computer "$SATA500" "$SATA2T" "sdc|$T2|sata|0|WDC WD20EZBX-00AYRA0"
+stops "$TOOMANY"
+note "an extra disk that is much too small stops too" "$why"
+# The order decides, and a disk that is too small stops it. No other way is used
+image $D500 $D256
+computer "$NVME256" "$SATA1T"
 deploy
-stops "disk 1 931.5G (no match)" "$TOOMANY"
-note "the order does not fit, and more than one other way does" "$why"
-image $D500 $T1
-computer "$NVME256" "$SATA500"
+stops "$TOOSMALL" "Image: disk 1 465.8G (/dev/nvme0n1), disk 2 238.5G (/dev/sda)" "/dev/nvme0n1 (238.5G, SAMSUNG MZVLB256HBHQ-000L7): too small for disk 1" "Connect a larger disk. Or name the right disks in order"
+note "the same number of disks, and disk 1 is too small by order" "$why"
+image $D256 $D256 $D256 $D256 $T1
+computer $(printf "sd%s|$D512|sata|0|512GB " a b c d) "sde|$D500|sata|0|500GB"
 deploy
-stops "$TOOSMALL" "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): for disk 1" "/dev/nvme0n1 (238.5G, SAMSUNG MZVLB256HBHQ-000L7): too small for the image"
-note "the order does not fit, and no other way does" "$why"
+stops "$TOOSMALL" "/dev/sde (465.8G, 500GB): too small for disk 5" "   and 1 more"
+note "five disks, and the last one is too small: the error lists it first" "$why"
 image 62537072640
 computer "mmcblk0|125069950976|mmc|0|" "mmcblk0boot0|4194304|mmc|0|" "$SATA500"
 deploy
@@ -431,7 +486,7 @@ image $D512
 computer "$SATA500"
 for only in all mbr; do
     deploy imgPartitionType=$only
-    stops "$TOOSMALL" "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): too small for the image"
+    stops "$TOOSMALL" "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): too small for disk 1"
     note "GPT, Image Partition $only: the partitions end behind the disk" "$why"
 done
 deploy imgPartitionType=1 nombr=1
@@ -502,6 +557,17 @@ note "Host Primary Disk: the first name is for no disk" "$why"
 deploy fdrive=/dev/sdb,SN-sdb
 stops "The Host Primary Disk field of the host names SN-sdb, $NAMES"
 note "Host Primary Disk: two names for one disk" "$why"
+computer "$SATA1T" "$SATA2T"
+deploy fdrive=SN-old,SN-sdb
+stops "The Host Primary Disk field of the host names SN-old, $NAMES"
+note "Host Primary Disk: the second name would move to disk 1" "$why"
+deploy fdrive=SN-sdb,SN-old
+stops "The Host Primary Disk field of the host names SN-old, $NAMES"
+note "Host Primary Disk: a data disk would take the place of the second name" "$why"
+computer "$SATA1T" "$SATA2T"
+deploy fdrive=SN-old,SN-sdb,SN-older
+stops "The Host Primary Disk field of the host names SN-old SN-older, $NAMES"
+note "a list of alternatives with too few of them: a data disk does not fill it" "$why"
 
 # 6. A missing file
 image $D256 $T1
@@ -634,5 +700,9 @@ run_upload 'fdrive="/dev/nosuch,$SANDBOX/dev/sdb"; matchDiskSpecs "$allDisks"; d
 [[ $RC -eq 1 && -z $(ls "$SANDBOX/images") ]] || add "exit $RC, stored: $(ls "$SANDBOX/images" | tr '\n' ' ')"
 [[ $OUT == *"The Host Primary Disk field of the host names /dev/nosuch, $NAMES"* ]] || add "no error"
 note "capture: a name in Host Primary Disk is for no disk: stops" "$why"
+rm "$SANDBOX/dev/sda1"
+run_upload 'fdrive="/dev/nosuch,$SANDBOX/dev/sdb"; matchDiskSpecs "$allDisks"; disks=$(echo $matchedDisks $unmatchedDisks)'
+[[ $RC -eq 0 && $(grep -c '^TABLE' <<< "$CALLS") -eq 1 ]] || add "exit $RC, $(grep '^TABLE' <<< "$CALLS" | tr '\n' ' ')"
+note "capture: the same, and only one disk is captured: goes on, as before" "$why"
 
 finish
