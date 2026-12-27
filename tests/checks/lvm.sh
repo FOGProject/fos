@@ -220,8 +220,19 @@ for a in "$@"; do [[ $prev == "-n" ]] && name="$a"; prev="$a"; vg="$a"; done
 exit 0
 EOF
 
+# pvcreate --restorefile refuses a partition that ends before the last extent, as
+# LVM does: the extents start at pe_start, and pv_size does not include that space.
+cat > "$STUBBIN/pvcreate" <<'EOF'
+#!/bin/bash
+echo "pvcreate $*" >> "$CALLS"
+[[ " $* " != *" --restorefile "* || $FAKE_PARTSIZE -ge $((${FAKE_PVSIZE%.*} + ${FAKE_PESTART%.*})) ]] || {
+    echo "  Physical extents end beyond end of device" >&2
+    exit 5
+}
+EOF
+
 # Log-and-succeed doubles for everything else the paths shell out to.
-for tool in vgscan vgchange pvcreate vgcfgrestore pvresize lvextend vgcreate \
+for tool in vgscan vgchange vgcfgrestore pvresize lvextend vgcreate \
             e2fsck wipefs mkswap udevadm umount usleep; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\nexit 0\n' "$tool" > "$STUBBIN/$tool"
 done
@@ -254,7 +265,7 @@ assert_no_call() { ! grep -qF "$2" "$CALLS" 2>/dev/null && ok "$1" || ko "$1 (un
 # (single-PV VG "fakevg" with a linear ext4 root and a swap LV) per case.
 # The default sizes give exact integer arithmetic everywhere: extent size
 # 8192 sectors (4 MiB), root 20971520 (10 GiB), swap 4194304 (2 GiB),
-# PV 41940992 (~20 GiB), pe_start 2048; the minimum ext root is 262144
+# PV 41940992 (~20 GiB), pe_start 2048, so the partition has 41943040; the minimum ext root is 262144
 # 4 KiB blocks (1 GiB), which at percent=25 shrinks to exactly 2621440
 # sectors (320 extents).
 new_case() {
@@ -277,7 +288,7 @@ new_case() {
     FAKE_LAYOUTS=$'  linear\n  linear'
     FAKE_LVS=$'  root ROOT-uuid 20971520.00\n  swap_1 SWAP-uuid 4194304.00'
     FAKE_SWAPUUID="SWAPUUID-test"
-    FAKE_PARTSIZE="41940992"
+    FAKE_PARTSIZE="41943040"
     FAKE_FREE="0"
     FAKE_EXTMIN="262144"
     FAKE_BLOCKSIZE="4096"
@@ -301,7 +312,7 @@ VG fakevg VGUUID-test 8192
 LV root ROOT-uuid 20971520 extfs d1p3.root.img -
 LV swap_1 SWAP-uuid 4194304 swap - SWAPUUID-test
 SIDE
-    echo "# fake vgcfg backup" > "$IMGDIR/d1p3.lvm.vgcfg"
+    printf '\t\t\tpe_start = %s\n\t\t\tpe_count = 5119\t# 19.9961 Gigabytes\n' "${FAKE_PESTART%.*}" > "$IMGDIR/d1p3.lvm.vgcfg"
     echo "IMGDATA" > "$IMGDIR/d1p3.root.img"
     touch "$SANDBOX/dev/fakevg/root" "$SANDBOX/dev/fakevg/swap_1"
 }
@@ -318,7 +329,7 @@ LV root ROOT-uuid 20971520 2621440 extfs d1p3.root.img -
 LV home HOME-uuid 8388608 1048576 extfs d1p3.home.img -
 LV swap_1 SWAP-uuid 4194304 4194304 swap - SWAPUUID-test
 SIDE
-    echo "# fake vgcfg backup" > "$IMGDIR/d1p3.lvm.vgcfg"
+    printf '\t\t\tpe_start = %s\n\t\t\tpe_count = 5119\t# 19.9961 Gigabytes\n' "${FAKE_PESTART%.*}" > "$IMGDIR/d1p3.lvm.vgcfg"
     echo "IMGDATA" > "$IMGDIR/d1p3.root.img"
     echo "IMGDATA" > "$IMGDIR/d1p3.home.img"
     touch "$SANDBOX/dev/fakevg/root" "$SANDBOX/dev/fakevg/home" "$SANDBOX/dev/fakevg/swap_1"
@@ -690,14 +701,13 @@ assert_out "missing-image refusal names the cause" "Logical volume image missing
 # ============================================================
 
 # 21. Format-2 image on a same-size target: the exact Phase 1 vgcfgrestore
-# path, no grow, no rebuild.
+# path, no rebuild. The volume group has no free extents, so no volume grows.
 new_case 21
 lvm_image2
 run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
 assert_out "same-size deploy completes" "RETURNED"
 assert_call "PV recreated with original UUID from backup" "pvcreate" "--uuid PVUUID-test" "--restorefile"
 assert_call "VG metadata restored" "vgcfgrestore" "fakevg"
-assert_no_call "same-size deploy does not grow the PV" "pvresize"
 assert_no_call "same-size deploy does not extend LVs" "lvextend"
 assert_no_call "same-size deploy does not rebuild the VG" "vgcreate"
 assert_call "home LV restored" "partclone.restore" "$SANDBOX/dev/fakevg/home"
@@ -780,6 +790,62 @@ assert_call "restored from metadata at original size" "vgcfgrestore" "fakevg"
 assert_no_call "format-1 extra space stays unallocated" "pvresize"
 assert_no_call "format-1 LVs are not grown" "lvextend"
 assert_call "format-1 fields parse after the shuffle" "mkswap" "-U SWAPUUID-test"
+
+# 31. A target that has room for the size in the sidecar, but not for pe_start
+# too (41940992 to 41943039). A format-2 image with a smaller minimum is
+# rebuilt, because LVM refuses the metadata backup there.
+new_case 31
+lvm_image2
+FAKE_PARTSIZE="41943039"
+FAKE_FREE="5119"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "target without room for pe_start completes" "RETURNED"
+assert_call "it is rebuilt" "pvcreate" "--norestorefile"
+assert_no_call "the metadata backup is not used" "vgcfgrestore"
+
+# 32. The same target, and an image that cannot get smaller: format 1, and
+# format 2 with the full size as its minimum. Both stop before the first write.
+new_case 32
+lvm_image
+FAKE_PARTSIZE="41943039"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "format 1 without room for pe_start refuses" "records no LVM minimum sizes"
+assert_no_call "it wipes nothing" "wipefs"
+lvm_image2
+sed -i 's/ 7874560$/ 41940992/' "$IMGDIR/d1p3.lvm"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "a full volume group without room for pe_start refuses" "smaller than the minimum this image can shrink to (41943040 sectors)"
+assert_no_call "it wipes nothing" "wipefs"
+FAKE_PARTSIZE="41943040"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "with room for pe_start it completes" "RETURNED"
+assert_call "it uses the metadata backup" "pvcreate" "--restorefile"
+
+# 33. No pe_start in the metadata backup: 2048 counts.
+new_case 33
+lvm_image
+echo "# no pe_start" > "$IMGDIR/d1p3.lvm.vgcfg"
+FAKE_PARTSIZE="41943039"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "unreadable pe_start: one sector less refuses" "records no LVM minimum sizes"
+assert_no_call "it wipes nothing" "wipefs"
+FAKE_PARTSIZE="41943040"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "unreadable pe_start: the same size completes" "RETURNED"
+
+# 34. Another pe_start than 2048, smaller and larger.
+for pestart in 384 4096; do
+    new_case 34
+    FAKE_PESTART="$pestart.00"
+    lvm_image
+    FAKE_PARTSIZE=$((41940992 + pestart - 1))
+    run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+    assert_out "pe_start $pestart: one sector less refuses" "records no LVM minimum sizes"
+    assert_no_call "it wipes nothing" "wipefs"
+    FAKE_PARTSIZE=$((41940992 + pestart))
+    run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+    assert_out "pe_start $pestart: the exact size completes" "RETURNED"
+done
 
 # ============================================================
 # Deploy-side expand

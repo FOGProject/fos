@@ -270,7 +270,10 @@ tests/checks/deploy-size-before-erase.sh
                               # sizes. A partition behind the end of an MBR disk
                               # gets a warning, but the deploy stops when no
                               # partition with a file is left. Old images and sizes
-                              # that are not known go on. SIZES=<n> tries more sizes, and
+                              # that are not known go on. An LVM partition on GPT
+                              # gets its smaller size on a smaller disk, and
+                              # nothing else in the table changes (fos#342).
+                              # SIZES=<n> tries more sizes, and
                               # SEEDS=<n> more random images
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after

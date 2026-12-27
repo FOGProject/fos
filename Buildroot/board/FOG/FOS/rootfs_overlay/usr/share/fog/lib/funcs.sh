@@ -6315,7 +6315,11 @@ imageDiskNeed() {
 # It never stops a deploy that can work. When a size is not known, or the image is of an
 # old format, the deploy goes on. A raw image needs no check: partclone compares the
 # sizes before it writes.
+#
+# Sets smallerGPT, the file that restorePartitionTablesAndBootLoaders restores in place of
+# d1.mbr when the disk needs smaller LVM partitions (fos#342), or empties it.
 checkImageFits() {
+    smallerGPT=""
     [[ $nombr -eq 1 || ! -f $imagePath/d1.mbr ]] && return 0
     # The old formats have these files, and a layout of their own
     [[ -f $imagePath/$img || -f $imagePath/sys.img.000 ]] && return 0
@@ -6323,6 +6327,7 @@ checkImageFits() {
     local sfdiskminimumpartitionfilename=""
     local table_type=""
     local size=() table="" need=0 needs="" last=128
+    local smaller="" smallerNeed=0
     local bytes=0 sector="" low=0 high=0 middle=0 lost="" text="" files=""
     sfdiskPartitionFileName "$imagePath" 1
     sfdiskMinimumPartitionFileName "$imagePath" 1
@@ -6349,9 +6354,13 @@ checkImageFits() {
     if [[ $table_type == GPT ]]; then
         # sgdisk restores d1.mbr. In a resizable image it has the smaller partitions, but
         # an LVM one at its old size: applyLVMMinimumSizes changes only the minimum table
-        table=$(gptBackupTable)
+        table=$(gptBackupTable "$imagePath/d1.mbr")
         size[1]=$(awk '$1 == "old-size:" { print $2 }' <<< "$table")
         need=$(imageDiskNeed 1 <(echo "$table"))
+        if [[ $imgType == [Nn] ]]; then
+            smaller=$(smallerLVMTable)
+            smallerNeed=$(imageDiskNeed 1 <(echo "$smaller"))
+        fi
     elif [[ $imgType == mps ]]; then
         # sfdisk writes no table that is larger than the disk. Then the disk has only d1.mbr,
         # and the EBR of the extended partition, with the first logical partition. An older
@@ -6366,6 +6375,10 @@ checkImageFits() {
         needs=$(imagePartNeeds)
     fi
     if imageFits "$bytes"; then
+        if needsSmallerGPT "$bytes"; then
+            smallerGPT="/tmp/d1.smaller.mbr"
+            writeSmallerGPT || handleError "Could not make a partition table with smaller LVM partitions for the disk $hd. No disk was erased. (${FUNCNAME[0]})"
+        fi
         lost=$(lostParts "$bytes")
         [[ -z $lost ]] && return 0
         text="The disk $hd is too small for all partitions of the image $img.$lost"
@@ -6394,7 +6407,8 @@ checkImageFits() {
 #
 # Whether the deploy of the image can work on a disk of a size. The steps are:
 #   1. The table of the image goes on the disk. GPT: sgdisk refuses it when the disk is
-#      too small. MBR: see lostParts. A resizable MBR image gets its table in step 2.
+#      too small, also with the smaller LVM partitions of needsSmallerGPT. MBR: see
+#      lostParts. A resizable MBR image gets its table in step 2.
 #   2. Resizable: the partitions are fitted to the disk (fillDiskWithPartitions).
 #   3. partclone refuses a partition that is smaller than the one that it captured. The
 #      kernel cuts an MBR partition at the end of the disk. FOS writes nothing to an
@@ -6404,7 +6418,7 @@ checkImageFits() {
 # $1 is the size in bytes
 imageFits() {
     local made=""
-    [[ $1 -ge $need || $1 == "${size[1]}" ]] || return 1
+    [[ $1 -ge $need || $1 == "${size[1]}" ]] || needsSmallerGPT "$1" || return 1
     if [[ $imgType == mps && $table_type == GPT ]]; then
         # Not d1.partitions: it has the old sizes when the image was Resizable at the capture
         made="$table"
@@ -6445,6 +6459,76 @@ imageFits() {
             if (part in least && (end - start) * sector < least[part]) small = 1
         }
         END { exit small || none }' <<< "$made"
+}
+# Whether a disk is too small for the GPT in d1.mbr, and large enough for the one with the
+# smaller LVM partitions
+#
+# $1 is the size in bytes
+needsSmallerGPT() {
+    [[ $1 -lt $need && $1 != "${size[1]}" && $smallerNeed -gt 0 && $1 -ge $smallerNeed ]]
+}
+# Prints $table, in which each LVM partition has the size of the minimum table when that is
+# smaller. A LUKS partition, and one without a sidecar, keep their size.
+smallerLVMTable() {
+    local number="" lvm=""
+    for number in $(imagePartNumbers); do
+        [[ $(head -n 1 "$imagePath/d1p$number.lvm" 2>/dev/null) == LVMFORMAT* ]] && lvm="$lvm $number"
+    done
+    awk -F'[=, ]+' -v lvm="$lvm " '
+        /start=/ {
+            text = $0
+            # The name of a partition can have any word in it
+            sub(/, name=.*/, "")
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            for (i = 1; i < NF; i++) if ($i == "size") sectors = $(i + 1) + 0
+            $0 = text
+            if (FILENAME == ARGV[1]) least[part] = sectors
+            else if (index(lvm, " " part " ") && least[part] > 0 && least[part] < sectors) sub(/size=.*/, "size=" least[part])
+        }
+        FILENAME != ARGV[1]
+    ' "$sfdiskminimumpartitionfilename" <(echo "$table")
+}
+# Writes $smallerGPT: d1.mbr with the partition sizes of $smaller. For the layout, see
+# gptBackupTable. The rest of the file stays as it is. Not with sgdisk: in a file it knows
+# only sectors of 512 bytes, and these are only numbers of sectors.
+writeSmallerGPT() {
+    local part="" start="" sectors="" entries="" sum="" header="" length="" own=""
+    cp "$imagePath/d1.mbr" "$smallerGPT" || return 1
+    while read -r part start sectors; do
+        writeNumber "$smallerGPT" $((1536 + (part - 1) * 128 + 40)) 8 $((start + sectors - 1)) || return 1
+    done < <(sed -n 's#^/dev/sda\([0-9]*\) : start=\([0-9]*\), size=\([0-9]*\)$#\1 \2 \3#p' <<< "$smaller")
+    entries=$(od -An -tu4 -j592 -N4 "$smallerGPT")
+    sum=$(tail -c +1537 "$smallerGPT" | head -c $((entries * 128)) | crcNumber)
+    [[ -n $sum ]] || return 1
+    # The header and its copy have the checksum of the entries, and one of their own, which
+    # counts as 0 in it
+    for header in 512 1024; do
+        writeNumber "$smallerGPT" $((header + 88)) 4 "$sum" && writeNumber "$smallerGPT" $((header + 16)) 4 0 || return 1
+        length=$(od -An -tu4 -j$((header + 12)) -N4 "$smallerGPT")
+        own=$(tail -c +$((header + 1)) "$smallerGPT" | head -c $((length)) | crcNumber)
+        [[ -n $own ]] && writeNumber "$smallerGPT" $((header + 16)) 4 "$own" || return 1
+    done
+    [[ $(gptBackupTable "$smallerGPT") == "$smaller" ]]
+}
+# Prints the CRC32 of stdin as a number. gzip has it in the last 8 bytes of its output
+crcNumber() {
+    gzip -c | tail -c 8 | od -An -tu4 -N4
+}
+# Writes a number into a file, the lowest byte first
+#
+# $1 is the file
+# $2 is the offset
+# $3 is how many bytes it has
+# $4 is the number
+writeNumber() {
+    local text="" byte="" i=0
+    for ((i = 0; i < $3; i++)); do
+        printf -v byte '\\x%02x' $(($4 >> 8 * i & 255))
+        text="$text$byte"
+    done
+    printf '%b' "$text" | dd of="$1" bs=1 seek="$2" conv=notrunc >/dev/null 2>&1
+    return ${PIPESTATUS[1]}
 }
 # Prints a sentence with the partitions that a disk does not get because it is too small,
 # and one with those that it perhaps does not get, see last. The deploy goes on without
@@ -6516,8 +6600,10 @@ deployTable() {
 # the MBR, the header and its copy, a sector of 512 bytes each, and then the entries of 128
 # bytes. An entry without a type is not in use, whatever else it has. It prints nothing for
 # another kind of file, so that the need is 0.
+#
+# $1 is d1.mbr, or its copy
 gptBackupTable() {
-    od -An -v -tu8 -w8 -j512 "$imagePath/d1.mbr" | awk -v sector="$sector" '
+    od -An -v -tu8 -w8 -j512 "$1" | awk -v sector="$sector" '
         NR == 5 { old = $1 + 1 }
         NR == 6 { first = $1 }
         # The number of entries and the size of one, 4 bytes each
@@ -8903,6 +8989,8 @@ restorePartitionTablesAndBootLoaders() {
         dots "Restoring Partition Tables (GPT)"
         restoreGRUB "$disk" "$disk_number" "$imagePath" "true"
         sgdisk -z $disk >/dev/null 2>&1
+        # Only for an LVM image on a smaller disk, see checkImageFits
+        [[ -n $smallerGPT ]] && tmpMBR="$smallerGPT"
         sgdisk -gl $tmpMBR $disk >/tmp/sgdisk-gl.err 2>&1
         sgdiskexit="$?"
         if [[ ! $sgdiskexit -eq 0 ]]; then
@@ -9994,12 +10082,22 @@ rebuildLVMPartition() {
     udevadm settle >/dev/null 2>&1
     debugPause
 }
+# Prints the smallest partition on which the captured metadata of an LVM image can be
+# restored, in sectors of 512 bytes. The sidecar has only the size of the extents. The
+# space before them (pe_start) is in the metadata backup beside it, normally 2048.
+#
+# $1 is the sidecar
+lvmFullSectors() {
+    local pestart=$(awk '$1 == "pe_start" && $3 ~ /^[0-9]+$/ { print $3; exit }' "$1.vgcfg" 2>/dev/null)
+    awk -v pestart="${pestart:-2048}" '$1 == "PV" && $4 != "" { printf "%.0f\n", $4 + pestart; exit }' "$1"
+}
 # Prints the smallest partition that an LVM image can go to, in sectors of 512 bytes:
-# the recorded minimum, or in format 1, which has none, the captured size.
+# the recorded minimum. Without one (format 1), or when the capture could not make the
+# volume group smaller, it is the size of lvmFullSectors.
 #
 # $1 is the sidecar
 lvmMinSectors() {
-    awk '$1 == "PV" { print ($5 == "" ? $4 : $5); exit }' "$1"
+    awk -v full="$(lvmFullSectors "$1")" '$1 == "PV" { print ($5 == "" || $5 + 0 >= $4 + 0 ? full : $5); exit }' "$1"
 }
 # Recreates and restores an LVM2 stack captured by saveLVMPartition,
 # dispatching on the target partition's size. Same size or larger runs
@@ -10060,6 +10158,7 @@ restoreLVMPartition() {
     esac
     local pvuuid=$(awk '$1=="PV"{print $2; exit}' "$lvmfilename")
     local pvsize=$(awk '$1=="PV"{print $4; exit}' "$lvmfilename")
+    local pvfullsize=$(lvmFullSectors "$lvmfilename")
     local pvminsize=$(lvmMinSectors "$lvmfilename")
     local vggroup=$(awk '$1=="VG"{print $2; exit}' "$lvmfilename")
     local extentsize=$(awk '$1=="VG"{print $4; exit}' "$lvmfilename")
@@ -10067,7 +10166,7 @@ restoreLVMPartition() {
     local targetsize=$(blockdev --getsz "$part" 2>/dev/null)
     [[ -z $targetsize || $targetsize -lt 1 ]] && handleError "Could not read the size of $part (${FUNCNAME[0]})\n   Args Passed: $*"
     # Refuse before the target is touched.
-    if [[ $targetsize -lt $pvsize ]]; then
+    if [[ $targetsize -lt $pvfullsize ]]; then
         [[ $lvmformat == "LVMFORMAT 1" ]] && handleError "Target partition $part is smaller than the original physical volume and the image records no LVM minimum sizes; recapture with a current FOS or deploy to a same-size-or-larger disk (${FUNCNAME[0]})\n   Args Passed: $*"
         [[ $targetsize -lt $pvminsize ]] && handleError "Target partition $part ($targetsize sectors) is smaller than the minimum this image can shrink to ($pvminsize sectors) (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -10081,7 +10180,7 @@ restoreLVMPartition() {
     # stale device mappings would collide with the names being restored.
     vgchange -an >/dev/null 2>&1
     wipefs -a "$part" >/dev/null 2>&1
-    if [[ $targetsize -ge $pvsize ]]; then
+    if [[ $targetsize -ge $pvfullsize ]]; then
         dots "Recreating physical volume"
         pvcreate -ff -y --uuid "$pvuuid" --restorefile "$lvmvgcfgfilename" "$part" >/dev/null 2>&1
         checkStatus $? "done" "Could not recreate physical volume on $part (${FUNCNAME[0]})\n   Args Passed: $*"

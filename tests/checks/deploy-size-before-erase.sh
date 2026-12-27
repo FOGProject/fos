@@ -24,7 +24,9 @@
 #      debug task.
 #   4. What is not known, or an old image, is no reason to stop.
 #   5. An NVMe disk that gets another sector size: the check uses the new one.
-#   6. The numbers that the check takes from an image are those of the real partclone,
+#   6. An LVM partition on a GPT disk gets its smaller size when the disk is too small for
+#      d1.mbr, and only then (fos#342). Nothing else in the table changes.
+#   7. The numbers that the check takes from an image are those of the real partclone,
 #      where the host has it.
 #
 # Mechanism: the disk is a sparse file. preparePartitions() and all below it are the real
@@ -172,15 +174,17 @@ restoreEBR() {
     [[ ! -s $2 ]] || dd if="$2" of="$DISK" bs="$(cat "$S/sector")" seek="$start" count=1 2>/dev/null
 }
 putDataBack() {
-    local number start length type file bytes split=""
+    local number start length type file full bytes split=""
     [[ $imgFormat == [246] ]] && split="*"
     restoredParts=""
     while builtin read -r number start length type; do
         [[ $type == [5f] ]] && continue
         length=$((length * $(cat "$S/sector")))
         if [[ -f $imagePath/d1p$number.lvm ]]; then
-            builtin read -r _ _ _ _ bytes < <(grep '^PV' "$imagePath/d1p$number.lvm")
-            [[ $length -ge $((bytes * 512)) ]] || handleError "LVM: partition $number is too small"
+            # LVM restores its metadata only when pe_start and all extents fit. With less, FOS
+            # makes the volume group again, if the image has a smaller size for it
+            builtin read -r _ _ _ full bytes < <(grep '^PV' "$imagePath/d1p$number.lvm")
+            [[ $length -ge $(((full + ${PE_START:-2048}) * 512)) || -n $bytes && $bytes -lt $full && $length -ge $((bytes * 512)) ]] || handleError "LVM: partition $number is too small"
         else
             file=$(ls "$imagePath/d1p$number.img"$split 2>/dev/null | head -n 1)
             [[ -n $file ]] || continue
@@ -642,6 +646,13 @@ deploy $((LOW * MIB)) "osid=50; osClass=linux"
 stopped "LVM: the partition is smaller than the smallest size in the sidecar"
 deploy $((141 * MIB)) "osid=50; osClass=linux"
 goes "LVM: just large enough"
+# A volume group that cannot get smaller also needs the 1 MiB before its first extent
+sed -i 's/696320/245760/' "$S/image/d1p2.lvm"
+deploy $((141 * MIB)) "osid=50; osClass=linux"
+stopped "LVM that cannot get smaller, MBR: no room for pe_start"
+check "   the need" "$(needed)" 142
+deploy $((142 * MIB)) "osid=50; osClass=linux"
+check "   a disk of the need works" "$RC" 0
 
 echo "=== 4. It goes on as before"
 for name in "dos last" "gpt windows"; do
@@ -738,7 +749,120 @@ image "gpt windows" 4096
 SECTOR=512 deploy $((LOW * MIB))
 check "another disk: the error is about the sector size" "$RC $(grep -c 'ERROR: Sector size mismatch' <<< "$OUT") $(grep -c 'too small' <<< "$OUT")|$CALLS" "1 1 0|"
 
-echo "=== 6. The real partclone"
+echo "=== 6. LVM on a GPT disk that is smaller than d1.mbr wants (fos#342)"
+# lvm <MiB of the partition> <smallest MiB> <sector size> [start,size,type]: ESP, LVM, and a
+# partition behind it. The capture makes only the entry in the minimum table smaller
+lvm() {
+    empty "osid=50; osClass=linux"
+    SECTOR="$3"
+    table "$S/image/d1.partitions" gpt "$3" 400 1,20 "21,$1" $4
+    if [[ $3 == 512 ]]; then
+        "$SFDISK" -q --part-label "$S/source" 1 'EFI, size= 5'
+        "$SFDISK" -q --part-label "$S/source" 2 'my lvm, start= 9'
+        "$SFDISK" -q --part-type "$S/source" 2 E6D6D379-F507-44C2-A23C-238F2A3DF928
+        "$SFDISK" -q --part-attrs "$S/source" 2 'RequiredPartition GUID:63'
+        printf 'boot code' | dd of="$S/source" conv=notrunc 2>/dev/null
+        "$SFDISK" -d "$S/source" 2>/dev/null | sed "s#$S/source#/dev/sda#" > "$S/image/d1.partitions"
+    fi
+    awk -v least=$(($2 * MIB / $3)) '/^\/dev\/sda2 / { sub(/size= *[0-9]+/, "size=" least) } 1' "$S/image/d1.partitions" > "$S/image/d1.minimum.partitions"
+    mbr gpt "$3"
+    echo 1 > "$S/image/d1.fixed_size_partitions"
+    content 1 20480
+    # Without the 2048 sectors before the first extent, as pvs has it
+    printf 'LVMFORMAT 2\nPV x /dev/sda2 %s %s\n' $(($1 * 2048 - 2048)) $(($2 * 2048)) > "$S/image/d1p2.lvm"
+    printf '\t\t\tpe_start = 2048\n' > "$S/image/d1p2.lvm.vgcfg"
+}
+# entries <file>: the ID of the disk, and each partition without its place
+entries() { sed -n 's/^label-id/&/p; s/^[^ ]*\([0-9]\) : .*size= *[0-9]*,/\1/p' "$1"; }
+# The commands of a deploy with this table
+commands() { echo "HEALTH|sgdisk -Z sda|sgdisk -z sda|sgdisk -gl $1 sda|"; }
+for sector in 512 4096; do
+    lvm 378 120 $sector
+    image="$(cd "$S/image" && md5sum ./*)"
+    deploy $((100 * MIB)) "$SETUP"
+    stopped "sectors of $sector bytes: a disk of 100 MiB"
+    need=$(needed)
+    check "   the need: the LVM partition at its smallest size" "$need" 142
+    deploy $((need * MIB - MIB)) "$SETUP"
+    stopped "   1 MiB less than the need"
+    bad=""
+    # Without the size check, the deploy itself decides
+    for size in $((need * MIB - MIB)) $((need * MIB - 65536)) $((need * MIB)) $((200 * MIB)) $((399 * MIB)) $((400 * MIB)) $((500 * MIB)); do
+        deploy $size "$SETUP"; with=$RC
+        [[ $RC -eq 0 || $OUT == *"No disk was erased."* ]] || with="after the erase"
+        deploy $size "$SETUP; imageFits() { :; }"
+        [[ $with == "$RC" ]] || bad="$bad $size: with $with, without $RC;"
+    done
+    check "   the check and the deploy agree near the need" "$bad" ""
+    for mib in $need 300 399; do
+        deploy $((mib * MIB)) "$SETUP"
+        check "   $mib MiB: deployed, with the smaller table" "$RC $(sed 's/|sfdisk.*/|/' <<< "$CALLS")" "0 $(commands tmp/d1.smaller.mbr)"
+        "$SFDISK" -d --sector-size $sector "$DISK" 2>/dev/null > "$S/tmp/new"
+        [[ $sector == 4096 ]] || check "   the ID of the disk, and the GUIDs, types, names and attributes" "$(entries "$S/tmp/new")" "$(entries "$S/image/d1.partitions")"
+        check "   the LVM partition fills the disk" "$(awk -F'[=, ]+' -v most=$((mib * MIB / sector)) -v mib=$((MIB / sector)) '/^[^ ]*2 : / { end = $4 + $6; print $4 / mib, (end < most && end > most - 3 * mib) }' "$S/tmp/new")" "21 1"
+        [[ $sector == 4096 ]] || check "   the boot code" "$(head -c 9 "$DISK")" "boot code"
+    done
+    truncate -s 0 "$S/tmp/gpt"; truncate -s $((400 * MIB * 512 / sector)) "$S/tmp/gpt"
+    "$SGDISK" -gl "$S/tmp/d1.smaller.mbr" "$S/tmp/gpt" >/dev/null 2>&1
+    check "   the smaller table is a valid one" "$? $("$SGDISK" -v "$S/tmp/gpt" 2>&1 | grep -c 'No problems found')" "0 1"
+    check "   the files of the image are as before" "$(cd "$S/image" && md5sum ./*)" "$image"
+    for mib in 400 500; do
+        deploy $((mib * MIB)) "$SETUP"
+        check "   $mib MiB: the same commands as before, with d1.mbr" "$RC $(sed 's/|sfdisk.*/|/' <<< "$CALLS")" "0 $(commands image/d1.mbr)"
+    done
+done
+lvm 378 120 512
+deploy $((200 * MIB)) "$SETUP; gzip() { return 1; }"
+check "the smaller table cannot be made: it stops before the erase" "$RC $(grep -c 'ERROR: Could not make a partition table with smaller LVM partitions .* No disk was erased' <<< "$OUT") $CALLS$(head -c 8 "$DISK")" "1 1 old data"
+deploy $((400 * MIB)) "$SETUP; gzip() { return 1; }; smallerGPT=/nothing"
+check "   a disk that is large enough does not need it" "$RC" 0
+sed -i 's/^\(PV .*\) [0-9]*$/\1 307200/' "$S/image/d1p2.lvm"
+deploy $((160 * MIB)) "$SETUP"
+stopped "the volume group needs 150 MiB, and the minimum table has 120"
+need=$(needed)
+deploy $((${need:-0} * MIB)) "$SETUP"
+check "   a disk of the need works, 1 MiB more than the volume group and the ESP" "$need $RC" "172 0"
+# full <name> <pe_start> <MiB>: 94 extents of 4 MiB, all in use. The need, and that it is right
+full() {
+    deploy $(($3 * MIB - MIB)) "$SETUP; PE_START=$2"
+    stopped "a full volume group, $1: 1 MiB less than the need"
+    check "   the need" "$(needed)" "$3"
+    deploy $(($3 * MIB)) "$SETUP; PE_START=$2"
+    check "   a disk of the need works" "$RC" 0
+}
+lvm 378 376 512
+sed -i 's/^PV .*/PV x \/dev\/sda2 770048 770048/' "$S/image/d1p2.lvm"
+full "pe_start 2048" 2048 399
+sed -i 's/^PV .*/PV x \/dev\/sda2 770048/; 1s/2/1/' "$S/image/d1p2.lvm"
+deploy $((398 * MIB)) "$SETUP"
+stopped "   and in format 1"
+sed -i 's/^PV .*/PV x \/dev\/sda2 770048 770048/; 1s/1/2/' "$S/image/d1p2.lvm"
+echo "# no pe_start" > "$S/image/d1p2.lvm.vgcfg"
+full "unreadable pe_start" 2048 399
+echo "pe_start = 4096" > "$S/image/d1p2.lvm.vgcfg"
+full "pe_start 4096" 4096 400
+lvm 378 120 512
+deploy $((200 * MIB)) "$SETUP; imgType=mps"
+stopped "not resizable: the LVM partition keeps its size"
+check "   the need" "$(needed)" 400
+sed -i '1s/.*/LUKSFORMAT 1/' "$S/image/d1p2.lvm"
+deploy $((200 * MIB)) "$SETUP"
+stopped "LVM in a LUKS partition: it keeps its size"
+check "   the need" "$(needed)" 400
+rm "$S/image/d1p2.lvm"
+content 2 $((120 * 1024))
+deploy $((200 * MIB)) "$SETUP"
+stopped "a raw copy of the partition: it keeps its size"
+check "   the need" "$(needed)" 400
+lvm 300 120 512 321,40
+content 3 40960
+deploy $((361 * MIB)) "$SETUP"
+stopped "a partition behind the LVM partition keeps its place"
+check "   the need" "$(needed)" 362
+deploy $((362 * MIB)) "$SETUP"
+check "   a disk of the need: d1.mbr" "$RC $(sed 's/|sfdisk.*/|/' <<< "$CALLS")" "0 $(commands image/d1.mbr)"
+
+echo "=== 7. The real partclone"
 if PATH="$HOSTPATH" type partclone.imager partclone.restore partclone.extfs mke2fs >/dev/null 2>&1; then
     image "dos last"
     truncate -s 120M "$S/fs"
