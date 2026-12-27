@@ -753,6 +753,79 @@ checkHibernatedLinux() {
     closeSourceVolumes
     [[ -z $found ]] || handleError "Linux on this computer is hibernated (its memory is saved on $found). A capture now can damage this computer, and the image would not start correctly. Start Linux, shut it down with: systemctl poweroff, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
 }
+# Whether a file system has changes that are only in its journal, and that the next
+# mount would write. Reads only.
+#
+# $1 is the device
+# $2 is its type, from fsTypeSetting
+hasOpenJournal() {
+    local dev="$1"
+    local fstype="$2"
+    [[ -z $dev ]] && handleError "No device passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    case $fstype in
+        extfs)
+            dumpe2fs -h "$dev" 2>/dev/null | grep -qw needs_recovery
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+# Capture only. partclone reads a file system without its journal, and warns
+# nobody. After a power cut the image then has old or damaged files. So write the
+# open changes to their place first, as the next start of the computer would. A
+# file system without open changes is not written to. Call it after
+# checkHibernatedLinux: a replay damages a hibernated Linux.
+#
+# $1 is the partition
+replaySourceJournal() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local part_number=0
+    local fstype=""
+    local volume=""
+    getPartitionNumber "$part"
+    [[ $imgPartitionType != all && $imgPartitionType != $part_number ]] && return 0
+    # Captured raw, and dm-verity needs each block as it is
+    isChromeOSPart "$part" && return 0
+    openSourceVolumes "$part"
+    # A volume group that is copied raw keeps its journals for the next start
+    [[ -n $lvm_unsupported ]] && sourceVolumes=""
+    for volume in $sourceVolumes; do
+        fsTypeSetting "$volume"
+        # A resizable capture runs a full e2fsck on each ext file system
+        [[ $fstype == extfs && $imgType == [Nn] ]] && continue
+        hasOpenJournal "$volume" "$fstype" || continue
+        dots "Finishing the last writes on ${volume##*/}"
+        if replayJournal "$volume" "$fstype" >/tmp/replay.txt 2>&1; then
+            echo "Done"
+            debugPause
+            continue
+        fi
+        echo "Failed"
+        debugPause
+        closeSourceVolumes
+        handleError "Linux was not shut down cleanly, and FOS cannot finish the last writes on $volume. An image of it could have damaged files. Start Linux, shut it down with: systemctl poweroff, then capture again. (${FUNCNAME[0]})\n   Info: $(tail -n 5 /tmp/replay.txt)\n   Args Passed: $*"
+    done
+    closeSourceVolumes
+}
+# Writes the open changes of a file system to their place. Returns 1 when that
+# fails, or when changes are still open afterward.
+#
+# $1 is the device
+# $2 is its type, from fsTypeSetting
+replayJournal() {
+    local dev="$1"
+    local fstype="$2"
+    case $fstype in
+        extfs)
+            # The journal only, no repair. Below 4 is clean or corrected, see checkExtfs
+            e2fsck -p -E journal_only "$dev"
+            [[ $? -lt 4 ]] || return 1
+            ;;
+    esac
+    ! hasOpenJournal "$dev" "$fstype"
+}
 # Gets the filesystem type of the partition passed
 #
 # $1 is the partition
