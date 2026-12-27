@@ -215,6 +215,9 @@ CRYPTTAB ok"
 TAB1="root UUID=$U1 none luks,discard"
 NEW="d1p1.img d1p2.img d1p2.luks.img d1p2.lvm d1p2.lvm.vgcfg"
 
+# capture-facts.sh sources this file for the rig above
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 echo "=== 1. What is inside"
 for t in mps mpa; do
     clean; IMGTYPE=$t; luks sda2 one ext4 "$TAB1"

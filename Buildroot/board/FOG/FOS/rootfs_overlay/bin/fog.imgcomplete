@@ -4,6 +4,7 @@ echo " * Task Complete"
 rm -f /tmp/shutdown.fog /tmp/next.fog
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
+sendfacts=""
 case $type in
     [Dd][Oo][Ww][Nn])
         php_post="Post_Stage3.php"
@@ -12,6 +13,8 @@ case $type in
     [Uu][Pp])
         php_post="Post_Stage2.php"
         poststring="sysuuid=${sysuuid}&mac=$mac&type=$type&osid=$osid"
+        # What the capture stored (fogproject#4025)
+        [[ -n $(captureFactsField) ]] && sendfacts=1
         ;;
     *)
         handleError "Wrong type for this completion script ($0)\n   Args Passed: $*"
@@ -27,7 +30,14 @@ while [[ $res != "##" ]]; do
     # a subshell would discard both. This used to print $res as the error, so an
     # empty reply was reported as an empty error and there was nothing to
     # diagnose from here -- see fogproject GH-1380.
-    callServer "${web}service/$php_post" "$poststring"
+    if [[ -n $sendfacts ]]; then
+        callServer "${web}service/$php_post" "$poststring$(captureFactsField)" "" stdin
+        # The facts must not fail a capture. A proxy can refuse the larger body, with
+        # an HTTP 4xx or in another way, so the last tries are also without them.
+        [[ $serverStatus == 4* || $count -ge 4 ]] && sendfacts=""
+    else
+        callServer "${web}service/$php_post" "$poststring"
+    fi
     res="$serverBody"
     if [[ $res == "##" ]]; then
         # The server's current shutdown flag for this task, which S99fog reads

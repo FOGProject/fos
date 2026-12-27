@@ -586,6 +586,9 @@ full_size() {
     [[ $(size_of "$MIN" 3) -eq 62914560 ]] || add "size of partition 3: $(size_of "$MIN" 3)"
 }
 
+# capture-facts.sh sources this file for the rig above
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 # 1 and 2. The whole path.
 for suffix in "" -part; do
     defaults; FAKE_SUFFIX=$suffix

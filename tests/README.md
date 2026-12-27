@@ -237,6 +237,13 @@ tests/checks/luks-capture.sh  # the capture of a LUKS2 partition through the rea
                               # copy of a file, so a VM must prove that a clone
                               # starts. Each case compares the disks before and
                               # after, and searches for the passphrase
+tests/checks/capture-facts.sh # what a capture tells the FOG server about each
+                              # partition: size, file system, encryption, how it
+                              # is stored and why it is raw (fogproject#4025). A
+                              # failure there, or a server or proxy that refuses
+                              # it, does not stop the capture, and the token is
+                              # in no argument. It sources luks-capture.sh and
+                              # capture-layer.sh for their rigs
 tests/checks/all-disks-image.sh
                               # the All Disks type (mpa), through the real
                               # getHardDisk() and the end of fog.download: one

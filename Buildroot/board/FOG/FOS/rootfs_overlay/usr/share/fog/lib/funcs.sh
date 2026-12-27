@@ -1475,6 +1475,7 @@ luksNote() {
 # $2 is the reason
 luksRaw() {
     luksNote "The encrypted partition $1 is copied whole, so each clone has the encryption key and the passphrase of this computer. Reason: $2."
+    rawFact "$1" "$2"
 }
 # Prints how to get a raw copy of a partition. When the passphrase of another partition
 # opened it, there was no question for it.
@@ -1840,6 +1841,7 @@ ${luksInfo[$part]}" > "$lvmfilename"
     esac
     # On a full share it is empty or cut
     readLuksSidecar "$lvmfilename" || handleError "Could not store the description of the encrypted partition $part. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+    addCaptureFact "$part" "$disk_number" "$luksMap" "$fstype"
     closeLuks || handleError "Could not close the encrypted partition $part. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
 }
 # Reads the sidecar of a LUKS partition into the variables luks*. Returns 1 when a field
@@ -9055,6 +9057,140 @@ restorePartitionTablesAndBootLoaders() {
     majorDebugShowCurrentPartitionTable "$disk" "$disk_number"
     majorDebugPause
 }
+# Capture facts (fogproject#4025): what this capture stored for each partition, for the
+# FOG server to show. Facts are lost before a capture is. So nothing here calls
+# handleError, writes to the image or to a disk, or changes a variable of the capture:
+# the functions with ( ) run in a subshell. The caller does not look at their status.
+#
+# captureFacts has one line for each fact, with a tab between the fields:
+#   disk <number> <bytes>
+#   size <partition> <bytes>
+#   reason <partition> <why it is copied raw>
+#   volume <device of the LVM> <name> <type> <how>
+#   stored <partition> <disk number> <number> <type> <device read> <its type> <how>
+# <type> is that of blkid. <how> is the type of partclone (imager is raw), swap or lvm.
+# The file is there only while no line was lost: a part of the facts would be wrong.
+# captureFacts.post is the field that fog.imgcomplete sends.
+captureFacts="/tmp/capturefacts"
+# At the start of a capture, before the first reason. A debug task can capture again
+resetCaptureFacts() {
+    rm -f "$captureFacts" "$captureFacts.post"
+    : > "$captureFacts"
+} 2>/dev/null
+# Adds one line
+#
+# $@ are the fields
+noteCaptureFact() (
+    [[ -f $captureFacts ]] || exit 0
+    IFS=$'\t'
+    printf '%s\n' "$*" >> "$captureFacts" || rm -f "$captureFacts"
+) 2>/dev/null
+# Prints the type of what is on a device, or nothing
+#
+# $1 is the device
+captureFactType() {
+    blkid -p -s TYPE -o value "$1" 2>/dev/null
+}
+# Notes the size of a disk and of each partition in $parts. Call it before the shrink.
+#
+# $1 is the disk
+# $2 is the disk number of the image
+startCaptureFacts() (
+    [[ -f $captureFacts ]] || exit 0
+    noteCaptureFact disk "$2" "$(blockdev --getsize64 "$1")"
+    for part in $parts; do
+        noteCaptureFact size "$part" "$(blockdev --getsize64 "$part")"
+    done
+) 2>/dev/null
+# Notes why a partition is copied raw. The first reason counts.
+#
+# $1 is the partition
+# $2 is the reason
+rawFact() {
+    noteCaptureFact reason "$1" "${2//[[:cntrl:]]/ }"
+}
+# Notes a partition that is stored. Call it while the device that was read is open.
+#
+# $1 is the partition
+# $2 is the disk number of the image
+# $3 is the device that was read
+# $4 is how: the type of partclone, swap or lvm
+addCaptureFact() (
+    [[ -f $captureFacts ]] || exit 0
+    how="$4"
+    found=$(captureFactType "$1")
+    getPartitionNumber "$1"
+    [[ $how == lvm && -n $lvm_unsupported ]] && how="imager"
+    [[ $found == LVM2_member && $skiplvm -eq 1 ]] && rawFact "$1" "the kernel argument skiplvm=1 is set"
+    noteCaptureFact stored "$1" "$2" "$part_number" "$found" "$3" "$(captureFactType "$3")" "$how"
+) 2>/dev/null
+# Makes the field for the server. Call it while d1.fixed_size_partitions is still there.
+finishCaptureFacts() (
+    [[ -f $captureFacts ]] || exit 0
+    resizable="no"
+    fixed=""
+    if [[ $imgType == [Nn] ]]; then
+        # Without the list, nobody knows which partition keeps its size
+        fixed=$(tr -d '\0' < "$imagePath/d1.fixed_size_partitions") && resizable="yes" || resizable="unknown"
+    fi
+    jq -Rnr --arg resizable "$resizable" --arg fixed "$fixed" '
+        def encryption:
+            if . == "BitLocker" then "bitlocker"
+            elif . == "crypto_LUKS" then "luks"
+            elif IN("ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "ntfs", "exfat", "vfat", "hfsplus", "swap") then "none"
+            else "unknown" end;
+        def bytes: (tonumber? // 0) | if . > 0 then . else null end;
+        [inputs | split("\t")] as $lines
+        | def lines($kind; $key): $lines[] | select(.[0] == $kind and .[1] == $key);
+        {v: 1, disks: [$lines[] | select(.[0] == "disk") | .[1] as $disk | {
+            number: ($disk | tonumber),
+            size: (.[2] | bytes),
+            partitions: ([$lines[] | select(.[0] == "stored" and .[2] == $disk)
+                | . as [$kind, $part, $on, $number, $type, $device, $read, $how]
+                | [lines("volume"; $device)] as $volumes
+                | [$volumes[] | select(.[4] == "imager") | .[2]] as $raw
+                | (if $how == "imager" then "raw"
+                    elif $how == "swap" then "uuid"
+                    elif $how != "lvm" or ($raw | length) == 0 then "used"
+                    elif ($raw | length) == ($volumes | length) then "raw"
+                    else "mixed" end) as $method
+                | (if $type != "LVM2_member" or $how != "lvm" then $type | encryption
+                    else [$volumes[][3] | encryption]
+                        | if any(. == "luks") then "luks"
+                        elif length > 0 and all(. == "none") then "none"
+                        else "unknown" end
+                    end) as $encryption
+                | {
+                    number: ($number | tonumber),
+                    size: ((first(lines("size"; $part) | .[2]) // "") | bytes),
+                    fs: (if $read | IN("", "crypto_LUKS", "BitLocker") then null else $read end),
+                    encryption: $encryption,
+                    method: $method,
+                    reason: (if $method | IN("raw", "mixed") | not then ""
+                        else (first(lines("reason"; $part) | .[2])
+                            // if ($raw | length) > 0 then "these volumes were copied raw: " + ($raw | join(", "))
+                            elif $type == "" then "FOS found no file system that it knows"
+                            else "FOS copies \($type) only raw" end)[0:300]
+                        end),
+                    resize: (if $resizable == "unknown" then null
+                        else $resizable == "yes" and ($fixed | split(":") | any(. == $number) | not) end),
+                    encrypted: (if $encryption == "unknown" then null
+                        else $encryption != "none" and ($method | IN("raw", "mixed")) end)
+                }] | sort_by(.number))
+        }]}
+        | select(.disks | length > 0) | tojson | @base64
+        # The server reads no more than this
+        | select(length <= 65536) | @uri' < "$captureFacts" > "$captureFacts.post" || rm -f "$captureFacts.post"
+) 2>/dev/null
+# Prints the facts and the report token for the last post, or nothing: the server takes
+# the facts only with the token. The token goes to callServer with stdin, so that it is
+# in no argument.
+captureFactsField() {
+    local +x token=""
+    [[ -s $captureFacts.post ]] || return 0
+    token=$(reportTokenField)
+    [[ -z $token ]] || printf '&capturefacts=%s%s' "$(cat "$captureFacts.post")" "$token"
+}
 savePartition() {
     local part="$1"
     local disk_number="$2"
@@ -9087,6 +9223,7 @@ savePartition() {
     # partclone.imager image.
     if isChromeOSPart "$part"; then
         fstype="imager"
+        rawFact "$part" "it is a ChromeOS kernel or root partition"
     fi
     local ebrfilename=""
     local swapuuidfilename=""
@@ -9179,6 +9316,7 @@ savePartition() {
             ;;
     esac
     rm -rf $fifoname >/dev/null 2>&1
+    addCaptureFact "$part" "$disk_number" "$src" "$fstype"
     [[ -n $layerDevice ]] && return 0
     closeNtfsVolume "$part"
 }
@@ -9890,6 +10028,7 @@ saveLVMPartition() {
         echo " * Falling back to raw capture of the whole physical volume"
         debugPause
         savePartclone "$part" "$imagePath/d${disk_number}p${part_number}.img" "imager"
+        rawFact "$part" "$lvm_unsupported"
         return
     fi
     setLvmReadOnly "$vggroup"
@@ -9929,6 +10068,8 @@ saveLVMPartition() {
         fsTypeSetting "$lvdev"
         # A PV nested inside an LV is out of scope; capture that LV raw.
         [[ $fstype == lvm ]] && fstype="imager"
+        # Here, because after the loop the volumes cannot be read
+        noteCaptureFact volume "$part" "$lvname" "$(captureFactType "$lvdev")" "$fstype"
         lvminsize=""
         [[ -r $minfile ]] && lvminsize=$(awk -v lv="$lvname" '$1=="LV" && $2==lv {print $3; exit}' "$minfile")
         [[ -z $lvminsize ]] && lvminsize=${lvsize%.*}
