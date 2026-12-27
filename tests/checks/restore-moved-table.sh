@@ -570,6 +570,14 @@ cmp -s "$SANDBOX/table" "$SANDBOX/orig" && add "the table is back, so the case p
 [[ -z $(grown) ]] || add "expanded: '$(grown)'"
 [[ $(grep -c 'the original partition table is not back. First write it back with the lines above' <<< "$OUT") -eq 2 ]] || add "not one line for each"
 note "the kernel has the right sizes, but the table is not back: no expand" "$why"
+# The table is back, then the disk stops answering before the expand.
+defaults
+run_upload 'savePartition() { : > "$SANDBOX/clone"; handleError "stop"; }; restoreSourceTableOnError() { sourceTableDisk=""; sfdisk() { return 1; }; }'
+why=""
+[[ -z $(grown) ]] || add "expanded: '$(grown)'"
+[[ $OUT == *"lines above"* ]] && add "names lines that FOS did not print"
+[[ $(grep -c 'the disk does not answer. First restart this computer' <<< "$OUT") -eq 2 ]] || add "not one line for each"
+note "the disk stops answering after the table is back: no expand, no lines above" "$why"
 LABEL=4kn
 defaults
 run_upload "$CLONE"

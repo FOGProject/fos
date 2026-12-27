@@ -6028,7 +6028,7 @@ saveGPTBackup() {
     if [[ -z $entries || $size -lt $((1536 + entries * 128)) ]]; then
         echo "Failed"
         debugPause
-        handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
+        handleError "Error trying to save GPT partition tables: sgdisk could not read $disk or could not write $backup. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
     # fsync: a full share can report the error late
     dd if=$backup of=$file bs=512 conv=notrunc,fsync >/dev/null 2>&1

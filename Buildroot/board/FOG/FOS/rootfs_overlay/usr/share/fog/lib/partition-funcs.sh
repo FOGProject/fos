@@ -775,6 +775,7 @@ restoreSourceTableOnError() {
         fi
     fi
     # /tmp is RAM and FOS reboots after an error, so print the table
+    sourceTablePrinted=1
     echo "The original partition table of $disk could not be put back. Write these lines to $disk with sfdisk before you start this computer:"
     cat $sourceTableFile 2>/dev/null
     return 0
@@ -811,7 +812,11 @@ waitForSourcePartition() {
     local want=""
     getDiskFromPartition "$part"
     want=$(sourceTableEntries < $sourceTableFile 2>/dev/null)
-    [[ -n $want && $(flock $disk sfdisk -d $disk 2>/dev/null | sourceTableEntries) == "$want" ]] || handleError "the original partition table is not back. First write it back with the lines above"
+    if [[ -z $want || $(flock $disk sfdisk -d $disk 2>/dev/null | sourceTableEntries) != "$want" ]]; then
+        [[ -n $sourceTablePrinted ]] && handleError "the original partition table is not back. First write it back with the lines above"
+        # The table was right a moment ago, so FOS cannot read the disk now
+        handleError "the disk does not answer. First restart this computer"
+    fi
     # The dump counts logical sectors, the kernel counts 512 bytes
     want=$(awk -v p="$part" '$1 == "sector-size:" {ss = $2 / 512} $1 == p {s = z = $0; sub(/^[^=]*= */, "", s); sub(/^[^,]*, size= */, "", z); printf("%.0f %.0f", s * (ss ? ss : 1), z * (ss ? ss : 1))}' $sourceTableFile)
     udevadm settle
