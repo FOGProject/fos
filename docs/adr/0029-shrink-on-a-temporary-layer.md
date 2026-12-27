@@ -112,8 +112,21 @@ in size. Its journal is never emptied. A fixed one is read as it is.
 
 **A user who is signed in stops the capture.** The memory of a full hibernation
 holds open files, and the image would lose them. `windowsSession()` alone decides
-it. It looks at a flag in `hiberfil.sys` and at the two sequence numbers of each
-`NTUSER.DAT` under `Users`. When it cannot tell, FOS stops.
+it, from two signs:
+
+- The Hiberboot field in the header of `hiberfil.sys`. It is 1 after Fast Startup
+  and 0 after a hibernation. Its place depends on the length of the header.
+- The two sequence numbers of each `NTUSER.DAT` and `UsrClass.dat` under `Users`.
+  They are equal after the user signed out.
+
+Hiberboot 0 means that a user is signed in. Hiberboot 1 with equal numbers in at
+least one profile, not counting `Default`, means that nobody is. In every other
+case FOS cannot tell, and stops. That includes `hibr` in small letters and a header
+length that the table in `windowsSession()` does not have.
+
+This is measured on Windows 11 build 26300 only, with the header length 0x4F0. The
+other lengths in the table come from `PO_MEMORY_IMAGE` in Microsoft's public
+symbols, for Windows 10 1507 to Windows 11 26H1.
 
 **A volume that is not clean is never stored.** When the shrink does not work, FOS
 cleans the volume on a new layer and stores it with its whole size. When there is

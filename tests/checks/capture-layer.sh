@@ -356,9 +356,10 @@ if [[ $2 == ro ]]; then
     [[ $FAKE_SESSION == nomount ]] && { echo "Failed to mount" >&2; exit 12; }
     : > "$SANDBOX/mounted"
     hive() { mkdir -p "$1"; { printf 'regf'; printf "\\x$2\\x00\\x00\\x00\\x$3\\x00\\x00\\x00"; head -c 500 /dev/zero; } > "$1/${4:-NTUSER.DAT}"; }
-    # 0x815 at 0x47C after Fast Startup, 0x814 after a hibernation (as measured)
-    flag='\x15'; [[ $FAKE_SESSION == flag ]] && flag='\x14'
-    { printf 'HIBR'; head -c 1144 /dev/zero; printf "$flag\\x08"; head -c 2946 /dev/zero; } > "$4/hiberfil.sys"
+    # Header length 0x4F0. 0x815 at 0x47C after Fast Startup, 0x814 after a
+    # hibernation (as measured)
+    flag='\x15'; [[ $FAKE_SESSION == signedin ]] && flag='\x14'
+    { printf "${FAKE_MAGIC:-HIBR}"; head -c 8 /dev/zero; printf '\xf0\x04\0\0'; head -c 1132 /dev/zero; printf "$flag\\x08"; head -c 2946 /dev/zero; } > "$4/hiberfil.sys"
     [[ $FAKE_SESSION == nohives ]] && { mkdir -p "$4/Users/Public"; exit 0; }
     hive "$4/Users/Default" 05 05
     hive "$4/Users/lab" 91 91 ntuser.dat
@@ -366,7 +367,7 @@ if [[ $2 == ro ]]; then
     hive "$4/Windows/ServiceProfiles/LocalService" 09 08
     ln -s "$4/Windows/ServiceProfiles/LocalService" "$4/Users/All Users"
     case $FAKE_SESSION in
-        signedin) hive "$4/Users/other user" 90 8f ;;
+        openhive) hive "$4/Users/other user" 90 8f ;;
         badhive) echo short > "$4/Users/lab/ntuser.dat" ;;
         noread) chmod 000 "$4/Users/lab/ntuser.dat" ;;
     esac
@@ -952,7 +953,6 @@ grep -q '^/dev/sda3 ntfs$' "$IMG/d1.original.fstypes" || add "fstypes: $(cat "$I
 [[ $(cat "$IMG/d1.fixed_size_partitions") == 1:2:4 ]] || add "fixed: $(cat "$IMG/d1.fixed_size_partitions")"
 cmp -s "$IMG/d1.partitions" "$SANDBOX/table.orig" || add "d1.partitions is not the original table"
 note "... in the measured order, and the image files are as for an ordinary capture" "$why"
-fast; FAKE_MAGIC=hibr captured "$SHRUNK"; note "Fast Startup, hibr in small letters" "$why"
 
 # The page file goes only when the image says so, hiberfil.sys always
 fast; PRE='ignorepg=0'
@@ -1012,8 +1012,9 @@ fast_stop() {
 }
 SIGNEDIN="Windows is hibernated with a signed-in user. Start it, sign out or restart, then capture again."
 CANNOT="FOS cannot tell if a user is signed in to the hibernated Windows on /dev/sda3."
-fast; FAKE_SESSION=signedin; fast_stop "$SIGNEDIN" "Windows is on: /dev/sda3" "the registry of a user is open"
-fast; FAKE_SESSION=flag; fast_stop "$SIGNEDIN" "" "hiberfil.sys says that it is a hibernation"
+fast; FAKE_SESSION=signedin; fast_stop "$SIGNEDIN" "Windows is on: /dev/sda3" "hiberfil.sys says that it is a hibernation"
+fast; FAKE_SESSION=openhive; fast_stop "$CANNOT" "$HELP" "Fast Startup, but the registry of a user is open"
+fast; FAKE_MAGIC=hibr; fast_stop "$CANNOT" "$HELP" "hibr in small letters"
 fast; FAKE_SESSION=nohives; fast_stop "$CANNOT" "$HELP" "no NTUSER.DAT"
 fast; FAKE_SESSION=badhive; fast_stop "$CANNOT" "$HELP" "an NTUSER.DAT that is no registry file"
 fast; FAKE_SESSION=noread; fast_stop "$CANNOT" "$HELP" "an NTUSER.DAT that cannot be read"
@@ -1029,6 +1030,64 @@ fast; FAKE_CHECK_FAIL=1; fast_stop "the volume check failed" "$HELP" "a damaged 
 fast; FAKE_EMPTY_FAIL=1; fast_stop "it could not be mounted" "$HELP" "the journal does not get empty" late
 fast; FAKE_HIBER_STAYS=1; fast_stop "hiberfil.sys could not be deleted" "$HELP" "hiberfil.sys stays" late
 fast; DATA=ext4 RECOVERY=5 FAKE_JOURNAL=1; fast_stop "Linux was not shut down cleanly: it has open changes on /dev/sda4." "systemctl poweroff" "a Linux with an open journal on the disk"
+
+# windowsSession alone: 0 nobody is signed in, 1 signed in, 2 FOS cannot tell
+W="$SANDBOX/windows"
+u32() { printf '%08x' "$1" | sed 's/\(..\)\(..\)\(..\)\(..\)/\\x\4\\x\3\\x\2\\x\1/'; }
+# hiber <length of the header> <offset> <byte there> [start of the file]
+hiber() {
+    { printf "${4:-HIBR}"; head -c 8 /dev/zero; printf "$(u32 "$1")"; head -c $(($2 - 16)) /dev/zero; printf "\\x$3\\x08"; head -c 4096 /dev/zero; } > "$W/hiberfil.sys"
+}
+# hive <file under Users> <first number> <second number>
+hive() {
+    mkdir -p "$W/Users/${1%/*}"
+    { printf 'regf'; printf "$(u32 "$2")$(u32 "$3")"; head -c 500 /dev/zero; } > "$W/Users/$1"
+}
+CLASS=AppData/Local/Microsoft/Windows/UsrClass.dat
+signed_out() {
+    rm -rf "$W"; mkdir -p "$W"
+    hiber 0x4F0 0x47C 15
+    hive Default/NTUSER.DAT 24 24
+    hive lab/NTUSER.DAT 172 172
+    hive "lab/$CLASS" 46 46
+}
+session() {
+    local got
+    ( set +u; . "$SANDBOX/lib/funcs.sh"; windowsSession "$W" ) > "$SANDBOX/out" 2>&1
+    got=$?
+    why=""
+    [[ $got -eq $1 && ! -s $SANDBOX/out ]] || add "$got instead of $1 $(cat "$SANDBOX/out")"
+    note "windowsSession: $2" "$why"
+}
+# <length> <offset> <Fast Startup> <hibernation>, as in the public symbols
+while read -r len off on no; do
+    signed_out; hiber "$len" "$off" "$on"; session 0 "header $len, Fast Startup ($on)"
+    hiber "$len" "$off" "$no"; session 1 "header $len, hibernation ($no)"
+done <<'ROWS'
+0x3B0 0x34C 01 00
+0x3C8 0x354 01 00
+0x3D8 0x364 01 00
+0x3E0 0x364 01 00
+0x448 0x3CC 01 00
+0x4D8 0x464 15 14
+0x4E0 0x464 15 14
+0x4F0 0x47C 15 14
+0x4F8 0x47C 15 14
+0x500 0x47C 15 14
+ROWS
+signed_out; hiber 0x448 0x3CC 15; session 2 "header 0x448, a whole byte that is not 0 or 1"
+signed_out; hiber 0x508 0x47C 15; session 2 "a header length that FOS does not know"
+signed_out; hiber 0x4F0 0x47C 15 hibr; session 2 "hibr in small letters"
+signed_out; head -c 8192 /dev/zero > "$W/hiberfil.sys"; session 2 "a hiberfil.sys of zeros"
+signed_out; printf HIBR > "$W/hiberfil.sys"; session 2 "a hiberfil.sys that is cut"
+signed_out; rm "$W/hiberfil.sys"; session 2 "no hiberfil.sys"
+signed_out; hive lab/NTUSER.DAT 144 143; session 2 "Fast Startup, an NTUSER.DAT that is open"
+signed_out; hive "lab/$CLASS" 42 41; session 2 "Fast Startup, a UsrClass.dat that is open"
+signed_out; hive LAB2/ntuser.dat 9 9; hive LAB2/appdata/LOCAL/microsoft/windows/USRCLASS.DAT 42 41; session 2 "the same with other upper and lower case"
+signed_out; mv "$W/Users" "$W/USERS"; session 0 "USERS in capital letters"
+signed_out; rm -r "$W/Users/lab"; session 2 "only the Default profile"
+signed_out; rm "$W/Users/lab/$CLASS"; session 0 "a profile without a UsrClass.dat"
+signed_out; hive lab/Documents/NTUSER.DAT 5 4; session 0 "a copy of a registry file in a folder of the user"
 
 fast; FAKE_PARTCLONE_FAIL=1; run_case
 why=""

@@ -1059,23 +1059,50 @@ isCachedVolume() {
 # $1 is the folder where the volume is mounted
 windowsSession() {
     local root="$1"
-    local flags=""
+    local header=$(od -An -v -tx1 -N 1280 "$1/hiberfil.sys" 2>/dev/null | tr -d ' \n')
+    local length=""
+    local offset=""
+    local mask=0xFF
+    local users=""
+    local hives=""
     local hive=""
     local seq=""
-    local hives=0
-    # Windows sets the lowest bit of the flags at 0x47C for Fast Startup
-    flags=$(od -An -v -tu1 -j 1148 -N 1 "$root/hiberfil.sys" 2>/dev/null | tr -d ' \n')
-    [[ -n $flags ]] || return 2
-    [[ $((flags & 1)) -eq 1 ]] || return 1
-    # The registry of a user who is signed in is open. Its two sequence numbers, at
-    # bytes 4 and 8, differ then. find does not follow the junctions in Users.
+    local signedOut=""
+    # "HIBR", then the length of the header at byte 12
+    [[ ${#header} -eq 2560 && ${header:0:8} == 48494252 ]] || return 2
+    length="${header:30:2}${header:28:2}${header:26:2}${header:24:2}"
+    # Where the header has its Hiberboot field: 1 for Fast Startup, 0 for a
+    # hibernation. From Windows 11 24H2 on it is the lowest bit of a byte with other
+    # flags. The offsets are those of PO_MEMORY_IMAGE in Microsoft's public symbols.
+    case $length in
+        000003b0) offset=0x34C ;;
+        000003c8) offset=0x354 ;;
+        000003d8|000003e0) offset=0x364 ;;
+        00000448) offset=0x3CC ;;
+        000004d8|000004e0) offset=0x464 mask=1 ;;
+        000004f0|000004f8|00000500) offset=0x47C mask=1 ;;
+        *) return 2 ;;
+    esac
+    case $((16#${header:offset * 2:2} & mask)) in
+        0) return 1 ;;
+        1) ;;
+        *) return 2 ;;
+    esac
+    # The registry of a user is closed after the sign-out: its two sequence numbers,
+    # at bytes 4 and 8, are equal. Default is no user. find does not follow the
+    # junctions in Users.
+    users=$(find "$root" -mindepth 1 -maxdepth 1 -type d -iname users 2>/dev/null)
+    [[ -d $users ]] || return 2
+    hives=$(find "$users" -mindepth 2 -maxdepth 6 \
+        -type d ! -iname appdata ! -iname local ! -iname microsoft ! -iname windows -prune -o \
+        -type f -iname ntuser.dat -print -o -type f -iname usrclass.dat -print 2>/dev/null) || return 2
     while IFS= read -r -u 3 hive; do
         seq=$(od -An -v -tx1 -N 12 "$hive" 2>/dev/null | tr -d ' \n')
-        [[ ${#seq} -eq 24 && ${seq:0:8} == 72656766 ]] || return 2
-        [[ ${seq:8:8} == "${seq:16:8}" ]] || return 1
-        hives=$((hives + 1))
-    done 3< <(find "$root/Users" -mindepth 2 -maxdepth 2 -type f -iname ntuser.dat 2>/dev/null)
-    [[ $hives -gt 0 ]] || return 2
+        [[ ${#seq} -eq 24 && ${seq:0:8} == 72656766 && ${seq:8:8} == "${seq:16:8}" ]] || return 2
+        hive="${hive#"$users/"}"
+        [[ ${hive,,} == */ntuser.dat && ${hive,,} != default/* ]] && signedOut=1
+    done 3<<< "$hives"
+    [[ -n $signedOut ]] || return 2
 }
 # Resizable capture only, and before anything is written or stored. Finds out if
 # Windows on this disk was shut down with Fast Startup. A disk with no changes in
