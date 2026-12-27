@@ -189,7 +189,10 @@ mode = termios.tcgetattr(slave)
 mode[1] &= ~termios.ONLCR
 mode[3] &= ~(termios.ICANON | termios.ECHO)
 termios.tcsetattr(slave, termios.TCSANOW, mode)
-subprocess.run(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave)
+# CONSOLE_ONLY: the terminal is the console, and not the standard input
+console = "CONSOLE_ONLY" in os.environ
+os.environ["CONSOLE"] = os.ttyname(slave)
+subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL if console else slave, stdout=slave, stderr=slave)
 mode = termios.tcgetattr(slave)
 print("onlcr=%d icanon=%d echo=%d" % (bool(mode[1] & termios.ONLCR), bool(mode[3] & termios.ICANON), bool(mode[3] & termios.ECHO)))
 PY
@@ -199,6 +202,15 @@ for f in handleError handleWarning; do
         pass "$f puts the terminal back in its normal modes"
     else
         fail "$f puts the terminal back in its normal modes" "$got"
+    fi
+    # In a loop that reads a file, only the console leads to the terminal. Only
+    # root can open /dev/console, so the pty stands for it.
+    sed 's#/dev/console#$CONSOLE#' "$SANDBOX/funcs.sh" > "$SANDBOX/console.sh"
+    got="$(PATH="$STUBBIN:$PATH" CONSOLE_ONLY=1 python3 -I "$SANDBOX/modes.py" bash -c ". '$SANDBOX/console.sh' >/dev/null 2>&1; web=''; isdebug=''; $f stop")"
+    if [[ $got == "onlcr=1 icanon=1 echo=1" ]]; then
+        pass "$f puts the console back when its input is not a terminal"
+    else
+        fail "$f puts the console back when its input is not a terminal" "$got"
     fi
     # With no terminal it prints nothing about it, and set -e does not end it.
     got="$(PATH="$STUBBIN:$PATH" bash -c ". '$SANDBOX/funcs.sh' >/dev/null 2>&1; web=''; isdebug=''; reportToServer() { echo REACHED; }; set -e; $f stop" </dev/null 2>&1)"
