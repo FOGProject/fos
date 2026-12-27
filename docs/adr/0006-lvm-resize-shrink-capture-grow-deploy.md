@@ -39,7 +39,9 @@ against `/dev/<vg>/<lv>` instead of `/dev/sdXN`:
    `applyLVMMinimumSizes` rewrites the PV entry's `size=` in that dump to
    `PARTMIN` (converted into the dump's logical-sector units). Starts are
    left alone — the fill engine repacks them at deploy. On disks with no
-   supported PV the helper is a no-op.
+   supported PV the helper is a no-op. The GPT backup `d1.mbr` keeps the
+   original PV size. When a disk is too small for it, the deploy restores a
+   temporary copy in which the PV partition has the minimum size (fos#342).
 5. The sidecar becomes `LVMFORMAT 2`: the `PV` line gains a minimum-size
    column and each `LV` line gains a minimum-size column after the size.
    `mps`/`mpa` captures never run the shrink path, so their format-2
