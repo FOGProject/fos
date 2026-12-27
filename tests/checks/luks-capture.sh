@@ -162,7 +162,7 @@ crypttab() { mkdir -p "$SANDBOX/roots/$1/etc"; printf '# a comment\n\n%s\n' "$2"
 # capture <code> [<wait for> <keys>]... Runs run_upload on a terminal
 export -f run_upload
 capture() {
-    export CODE="trap - INT; exec > /dev/tty 2>&1; contentUpReportError() { :; }; usleep() { echo \"<wait \$1\${luksTty:+ hidden}>\"; }; $1"
+    export CODE="trap - INT; exec > /dev/tty 2>&1; contentUpReportError() { :; }; usleep() { echo \"<wait \$1>\"; [[ -z \$SLOW || \$1 != 5000000 ]] || sleep 0.5; }; $1"
     shift
     rm -f "$SANDBOX/args" "$SANDBOX/env" "$SANDBOX/trace"
     touch "$SANDBOX/args" "$SANDBOX/env"
@@ -511,7 +511,15 @@ capture "" "$ASK" "$SECRET\n" "CHECKING" "$EARLY" "CHECKING" "$EARLY" "$ASK" "$O
 [[ $RC -eq 0 && $FILES == *"d1p2.luks.img"*"d2p1.luks.img"* ]] || add "exit $RC, $FILES"
 [[ $(grep -c '^<wait 5000000>$' <<< "$OUT") -eq 1 ]] || add "waits: $(grep '^<wait' <<< "$OUT" | tr '\n' ' ')"
 grep -A3 'without encryption (NFS)' <<< "$OUT" | tail -3 | grep -q '^<wait 5000000>$' || add "no wait after the last line"
-note "also between two partitions. One wait after the last line, and the echo is on again" "$why"
+note "also between two partitions. One wait, after the last line" "$why"
+clean; luks sda2 one ext4; T1=0.3 SLOW=1
+capture "" "<wait 5000000" "$EARLY"
+raw "nobody typed its passphrase."
+note "somebody comes too late, and types during the wait" "$why"
+clean; luks sda2 one ext4; T1=0.3 SLOW=1
+capture "" "<wait 5000000" 'qzMARKqz early' 0.1 '\x03'
+[[ $RC -eq 130 && -z $FILES && $CALLS != *TABLE* ]] || add "exit $RC, stored $FILES"
+note "Ctrl-C during the wait" "$why"
 clean; luks sda2 one ext4; SLOW=1
 capture "" "$ASK" "$SECRET\n" "CHECKING" 'qzMARKqz early' 0.1 '\x03'
 [[ $RC -eq 130 && -z $FILES && $CALLS != *TABLE* ]] || add "exit $RC, stored $FILES"
@@ -525,10 +533,26 @@ clean; luks sda2 one ext4; SLOW=1 OPEN_FAIL=1
 capture "isdebug=yes" "Press [Enter]" "\n" "$ASK" "$SECRET\n" "CHECKING" "$EARLY" "Press [Enter]" "shown again\n"
 [[ $RC -eq 1 && $OUT == *"Press [Enter]"*"shown again"* ]] || add "exit $RC, no echo at the pause"
 note "a debug task: the echo is on at the pause of the error" "$why"
+clean; luks sda2 one ext4; SLOW=1 OPEN_FAIL=1
+capture "isdebug=yes; trap 'echo \"<read: \$REPLY>\"' EXIT" "Press [Enter]" "\n" "$ASK" "$SECRET\n" "CHECKING" "$EARLY" "Press [Enter]" "\n"
+[[ $RC -eq 1 && $OUT == *"<read: >"* ]] || add "exit $RC, the pause read: $(grep '^<read' <<< "$OUT")"
+note "   and the pause does not read the keys of before" "$why"
 clean; luks sda2 luks1 ext4
 capture ""
 [[ $(grep -c '^<wait 5000000>$' <<< "$OUT") -eq 1 ]] || add "waits: $(grep '^<wait' <<< "$OUT" | tr '\n' ' ')"
 note "only a raw copy: the same wait" "$why"
+for lock in luksPass luksKey; do
+    for box in luks1 cbc; do
+        clean; luks sda2 $box ext4; SLOW=1
+        capture "readonly $lock=1" "<wait 5000000" "$EARLY"
+        [[ $RC -eq 0 && $FILES == "d1p1.img d1p2.img " && $OUT != *"locks the name"* && $OUT != *"readonly variable"* ]] || add "exit $RC, stored $FILES"
+        note "a raw copy without a question goes on with a locked name ($box, $lock)" "$why"
+    done
+done
+clean; luks sda2 one ext4
+capture "readonly luksPass=1"
+stopped "A kernel argument locks the name luksPass"
+note "with a question, a locked name stops the capture" "$why"
 clean
 capture ""
 [[ $RC -eq 0 && $OUT != *"<wait 5000000"* ]] || add "exit $RC, or it waits"

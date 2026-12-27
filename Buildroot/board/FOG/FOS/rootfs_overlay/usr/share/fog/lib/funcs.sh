@@ -1016,10 +1016,12 @@ forgetLuksPass() {
     luksShell=""
 }
 # Drops what is typed already, so no key of a passphrase reaches the next reader. Returns
-# 1 when keys still come after 2 seconds: a key is stuck, or something lies on it.
+# 1 when keys still come after 2 seconds: a key is stuck, or something lies on it. It also
+# runs without startLuksPass, so it does not use luksKey.
 drainLuksKeys() {
+    local key=""
     local end=$((${EPOCHREALTIME/[.,]/} + 2000000))
-    while IFS= read -rsN1 -t 0.05 luksKey; do
+    while IFS= read -rsN1 -t 0.05 key; do
         [[ ${EPOCHREALTIME/[.,]/} -lt $end ]] || return 1
     done
     return 0
@@ -1043,8 +1045,9 @@ endLuksPrompt() {
     eval "$luksOldTrap"
 }
 # Reads a passphrase into luksTyped. The keys stay hidden until endLuksPrompt.
-# Returns 0 for a passphrase, 1 for Enter alone, 2 when nobody is there (no key in time, or no console), 3 when somebody
-# started to type and did not finish, and 4 when a key was stuck before the prompt.
+# Returns 0 for a passphrase, 1 for Enter alone, 2 when nobody is there (no key in time,
+# or no console), 3 when somebody started to type and did not finish, and 4 when a key
+# was stuck before the prompt.
 #
 # A key that gets stuck later must end too. So there are at most 512 bytes, the limit of
 # cryptsetup itself, and 10 minutes for one prompt.
@@ -1246,11 +1249,9 @@ checkSourceLuks() {
         blkid -po udev "$part" 2>/dev/null | grep -q '^ID_FS_TYPE=crypto_LUKS$' || continue
         found=1
         # Before the first text, which names a passphrase
-        startLuksPass
         startLuksPrompt
         checkLuksPart "$part"
     done
-    endLuksPrompt
     # A crypttab in one partition can name another one, so this comes last
     for part in $luksParts; do
         checkLuksCrypttab "$part"
@@ -1262,6 +1263,8 @@ checkSourceLuks() {
     done
     # Each partition gave a line, here or as a raw copy, and partclone clears the screen
     [[ -z $found ]] || usleep 5000000
+    # After the wait: somebody who comes too late for the question can still type
+    endLuksPrompt
 }
 # Asks for one partition, looks inside, and notes it in luksParts and luksInfo when
 # FOS can store what is inside
@@ -1286,6 +1289,8 @@ checkLuksPart() {
         luksRaw "$part" "$reason"
         return 0
     fi
+    # Only when FOS can ask: a locked name must not stop a raw copy
+    startLuksPass
     # Often one passphrase is for all of them
     for key in "${!luksPass[@]}"; do
         luksTyped="${luksPass[$key]}"
