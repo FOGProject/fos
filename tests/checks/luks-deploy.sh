@@ -268,6 +268,7 @@ wipefs -a mapper/fogluks-sda3
 pvcreate -ff -y --uuid $PVID --restorefile image/d1p3.lvm.vgcfg mapper/fogluks-sda3
 vgcfgrestore -f image/d1p3.lvm.vgcfg vg0
 vgchange -ay vg0
+pvresize mapper/fogluks-sda3
 WRITE image/d1p3.root.img vg/root [fogluks-sda3]
 mkswap -U $SWAPID vg/swap_1
 vgchange -an vg0

@@ -66,7 +66,8 @@ same unit `pvs`/`lvs --units s` report) against the recorded PV size plus
 `pe_start`, the space before the first extent, which `pv_size` leaves out:
 
 - **Equal** — byte-for-byte the Phase 1 path: `pvcreate --uuid
-  --restorefile` + `vgcfgrestore`. Every UUID preserved.
+  --restorefile` + `vgcfgrestore`. Every UUID preserved. Free extents of
+  the captured volume group go to its volumes, as for a larger target.
 - **Larger** — Phase 1 path, then `pvresize` to claim the new space and
   `lvextend` distributing the free extents across non-swap LVs
   proportionally to their original sizes (the same policy the sfdisk fill

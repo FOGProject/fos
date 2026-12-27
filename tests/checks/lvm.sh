@@ -701,14 +701,13 @@ assert_out "missing-image refusal names the cause" "Logical volume image missing
 # ============================================================
 
 # 21. Format-2 image on a same-size target: the exact Phase 1 vgcfgrestore
-# path, no grow, no rebuild.
+# path, no rebuild. The volume group has no free extents, so no volume grows.
 new_case 21
 lvm_image2
 run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
 assert_out "same-size deploy completes" "RETURNED"
 assert_call "PV recreated with original UUID from backup" "pvcreate" "--uuid PVUUID-test" "--restorefile"
 assert_call "VG metadata restored" "vgcfgrestore" "fakevg"
-assert_no_call "same-size deploy does not grow the PV" "pvresize"
 assert_no_call "same-size deploy does not extend LVs" "lvextend"
 assert_no_call "same-size deploy does not rebuild the VG" "vgcreate"
 assert_call "home LV restored" "partclone.restore" "$SANDBOX/dev/fakevg/home"

@@ -10196,7 +10196,7 @@ restoreLVMPartition() {
         debugPause
         # format 1 recorded no per-LV originals to distribute by; its extra
         # space stays unallocated in the VG, exactly as Phase 1 left it
-        if [[ $targetsize -gt $pvfullsize && $lvmformat == "LVMFORMAT 2" ]]; then
+        if [[ $targetsize -gt $pvsize && $lvmformat == "LVMFORMAT 2" ]]; then
             growLVMPartition "$part" "$vggroup" "$lvmfilename"
         fi
     else
