@@ -263,8 +263,11 @@ tests/checks/deploy-size-before-erase.sh
                               # For a range of disk sizes the check is compared
                               # with the deploy without it, with the real sfdisk
                               # and sgdisk on a sparse file: GPT and MBR, sectors
-                              # of 512 and 4096 bytes. Old images and sizes that
-                              # are not known go on. SIZES=<n> tries more sizes
+                              # of 512 and 4096 bytes, and images with random
+                              # sizes. A partition behind the end of an MBR disk
+                              # gets a warning. Old images and sizes that are not
+                              # known go on. SIZES=<n> tries more sizes, and
+                              # SEEDS=<n> more random images
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
