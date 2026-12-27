@@ -364,7 +364,11 @@ restoreHybridMBROnly() {
         restoreHybridMBR "$hd" 1 "$imagePath"
     fi
 }
+# checkImageDisks sets it. Empty here, so a kernel argument of that name does not count
+imageDisks=""
 findHDDInfo
+# Which disk gets which disk of the image, before every step that uses $disks
+[[ $imgType == mpa ]] && checkImageDisks
 # SMART health before anything is written. Always recorded; warns or stops only when the server sends diskcheck (#2354)
 if [[ $imgType == mpa ]]; then
     diskHealthCheck $disks
@@ -390,6 +394,8 @@ mcFirstOpen=""
 if [[ $mc == yes && $imgPartitionType != mbr && $isdebug != @([Yy][Ee][Ss]|[Yy]) ]]; then
     mcConnectFirst "$imagePath"
 fi
+# The last step before the first write
+[[ $imgType == mpa ]] && verifyImageDisks
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
 # restorePartition() adds each partition it wrote. Set here, so a kernel argument
 # of that name does not count.

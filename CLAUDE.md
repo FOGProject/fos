@@ -201,6 +201,10 @@ tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or co
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
 tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition, and a hibernated Windows, stops the capture (fogproject#3764)
 tests/checks/capture-layer.sh # a resizable capture shrinks a clear key partition on a dm-snapshot in memory: sizes in d1.minimum.partitions and d1.mbr, each reason to keep the full size, errors, leftovers; the disk is the same before and after (ADR-0029)
+tests/checks/hibernated-linux.sh # a hibernated Linux (a resume image in a swap partition or volume) stops n, mps and mpa before the first write, on all disks; for n and mps the other disks count only next to a Linux; a raw capture goes on; needs mkswap (util-linux), mke2fs, mkntfs, python3 (ADR-0031)
+tests/checks/linux-journal.sh # changes that are only in the journal of a source file system are written before partclone reads it, a clean one is not touched, a failed replay stops the capture (ext3/4, XFS, btrfs); needs e2fsprogs, xfsprogs, btrfs-progs, mkswap, python3 (ADR-0031)
+tests/checks/all-disks-image.sh # mpa: which disk gets which disk of the image, decided before the first erase; stops when that is not certain, a disk is too small or has another sector size, a Host Primary Disk name is for no disk and there are more disks than in the image, a USB disk was meant, or a file is missing; a capture names a disk that it leaves out; needs sfdisk (fdisk), sgdisk (gdisk), mke2fs (ADR-0030)
+tests/checks/all-disks-rules.sh # mpa: the choice of the disks on 300 random layouts (fixed seed) against an independent model of the rules; no disk is written that nothing chose, or that the old choice left alone in a deploy that worked; needs python3 (ADR-0030)
 tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK staging, Setup Mode db writes
 tests/checks/boot-entries.sh  # cleanbootentries=1: which UEFI boot entries go after a deploy and why the rest stay, through the real end of fog.download and completeTasking(); snapshot before the first write, BootOrder before the deletes, a refused or wrong write deletes nothing (fogproject#3567; ADR-0026)
 tests/checks/fast-startup-off.sh  # faststartupoff=1: HiberbootEnabled goes to 0 in the Windows a Partclone deploy wrote; which partitions, the proven reged commands, read back decides, a failure never holds the deploy; a real reged on PATH adds real hives
@@ -667,6 +671,22 @@ and add a new ADR for any similarly hard-to-reverse decision:
   size; after that it stops the capture. A capture writes the original table back
   only when a step wrote the table (`sourceTableWritten`). Guarded by
   `tests/checks/capture-layer.sh`.
+- **0030 — All disks deploy: the target of each disk is decided first.**
+  `checkImageDisks()` runs right after `findHDDInfo` for `mpa`, before every
+  step that uses `$disks`. It uses Host Primary Disk, then the sizes to the
+  byte, then the order. Never use the order with more possible targets than
+  disks in the image, never choose a USB disk next to an internal one, and
+  never let a disk that is too small help to choose: it only stops. A stop is
+  for a disk outside the image that could get erased. If no such disk is at
+  risk, warn and go on, as with a name for a disk that is gone. With fewer
+  disks, the first ones of the image are deployed, with a warning.
+  `verifyImageDisks()` stays just before the first write. Guarded by
+  `tests/checks/all-disks-image.sh` and `tests/checks/all-disks-rules.sh`.
+- **0031 — A capture finishes the journal of the source.** A capture writes the
+  open changes of a Linux file system to their place before partclone reads it.
+  A new step that writes to the source must run after `checkHibernatedLinux()`.
+  Guarded by `tests/checks/hibernated-linux.sh` and
+  `tests/checks/linux-journal.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 

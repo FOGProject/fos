@@ -954,6 +954,221 @@ checkCaptureBitlocker() {
     echo " * BitLocker is not active on $part. FOS captures it without a key. The image is not encrypted."
     debugPause
 }
+# Sets sourceVolumes to the devices of a partition that can hold a file system or
+# swap: the partition, or for LVM each linear volume of its group. It activates
+# those volumes and no other kind: a thin pool can change when it is activated.
+# closeSourceVolumes ends that. A volume that cannot be activated is left out.
+#
+# $1 is the partition
+openSourceVolumes() {
+    local part="$1"
+    local fstype=""
+    local lvname=""
+    local lvnames=""
+    sourceVolumes="$part"
+    sourceGroup=""
+    lvm_unsupported=""
+    fsTypeSetting "$part"
+    [[ $fstype != lvm ]] && return 0
+    sourceVolumes=""
+    probeLVMPartition "$part"
+    [[ -z $lvm_vggroup ]] && return 0
+    # By UUID: two disks can have groups of the same name, and then LVM refuses the
+    # name
+    sourceGroup="vg_uuid=\"$(trim "$(pvs --noheadings -o vg_uuid "$part" 2>/dev/null)")\""
+    # The layout of a snapshot and of its origin is linear too, only the role differs
+    lvnames=$(lvs --noheadings -o lv_name,lv_layout,lv_role -S "$sourceGroup" 2>/dev/null | awk '$2 == "linear" && $3 !~ /snapshot|origin/ {print $1}')
+    for lvname in $lvnames; do
+        lvchange -ay -S "$sourceGroup && lv_name=\"$lvname\"" >/dev/null 2>&1
+    done
+    udevadm settle >/dev/null 2>&1
+    for lvname in $lvnames; do
+        [[ -e /dev/$lvm_vggroup/$lvname ]] && sourceVolumes="$sourceVolumes /dev/$lvm_vggroup/$lvname"
+    done
+    return 0
+}
+closeSourceVolumes() {
+    [[ -z $sourceGroup ]] && return 0
+    vgchange -an -S "$sourceGroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $lvm_vggroup"
+    sourceGroup=""
+}
+# Capture only. Stops when a Linux is hibernated: its memory is in a swap area,
+# and it still counts on every file system as it was. A shrink or a journal replay
+# would damage this computer when it resumes, and a clone would resume on other
+# hardware. blkid has one name, swsuspend, for each way to hibernate, TuxOnIce
+# included. A resume image in a swap FILE cannot be found this way, and neither can
+# one in an encrypted swap area.
+#
+# $1 is the partition, or a disk that has none
+checkHibernatedLinux() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local volume=""
+    local found=""
+    # Look into LVM also when the capture copies it raw
+    local skiplvm=0
+    openSourceVolumes "$part"
+    for volume in $sourceVolumes; do
+        blkid -po udev "$volume" 2>/dev/null | grep -q '^ID_FS_TYPE=swsuspend$' && found="$volume"
+    done
+    closeSourceVolumes
+    [[ -z $found ]] || handleError "Linux on this computer is hibernated (its memory is saved on $found). A capture now can damage this computer, and the image would not start correctly. Start Linux, shut it down with: systemctl poweroff, then capture again.\n   If this message comes back, the swap area has an old mark that no Linux removes. Only when no Linux on this computer is hibernated: start Linux, find the swap area with: sudo blkid -t TYPE=swsuspend, then remove the mark with: sudo swapon DEVICE. It keeps the UUID and the label. (${FUNCNAME[0]})\n   Args Passed: $*"
+}
+# Capture of one disk only. The swap area of its Linux can be on another disk. A
+# Windows does not use one, so for it the other disks do not count.
+#
+# It reads $parts, $hd and $allDisks
+checkHibernatedOtherDisks() {
+    local disk=""
+    local part=""
+    local linux=""
+    local fstype=""
+    # With skiplvm=1, fsTypeSetting would not say that a partition is LVM
+    local skiplvm=0
+    for part in $parts; do
+        fsTypeSetting "$part"
+        [[ $fstype == @(extfs|xfs|btrfs|f2fs|lvm) ]] && linux=1
+    done
+    [[ -z $linux ]] && return 0
+    local parts=""
+    for disk in $allDisks; do
+        [[ $disk == "$hd" || $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+        getPartitions "$disk"
+        # Swap can also fill a disk that has no partitions
+        for part in ${parts:-$disk}; do
+            checkHibernatedLinux "$part"
+        done
+    done
+}
+# Whether a file system has changes that are only in its journal, and that the next
+# mount would write. Reads only. When the tool cannot read it, a warning says so and
+# the capture goes on: partclone decides then, as before.
+#
+# $1 is the device
+# $2 is its type, from fsTypeSetting
+hasOpenJournal() {
+    local dev="$1"
+    local fstype="$2"
+    local state=""
+    local unknown="FOS cannot read the state of the $fstype file system on $dev. If it was not shut down cleanly, the image can have old files."
+    [[ -z $dev ]] && handleError "No device passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    case $fstype in
+        extfs)
+            if state=$(dumpe2fs -h "$dev" 2>/dev/null); then
+                grep -qw needs_recovery <<< "$state"
+                return
+            fi
+            ;;
+        xfs)
+            # Not clean, or a log that xfs_logprint cannot read. partclone.xfs
+            # refuses a log on another device and says so.
+            [[ $(xfsLogState "$dev") != @(*'<CLEAN>'*|*'external log'*) ]]
+            return
+            ;;
+        btrfs)
+            if state=$(btrfs inspect-internal dump-super "$dev" 2>/dev/null); then
+                # The tree of changes that fsync wrote and no commit has yet
+                [[ $(awk '$1 == "log_root" {print $2}' <<< "$state") == *[1-9]* ]]
+                return
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    echo " * Warning: $unknown"
+    reportToServer warning "$unknown"
+    return 1
+}
+# Prints the line of xfs_logprint that has the state of the log. Reads only.
+#
+# $1 is the device
+xfsLogState() {
+    xfs_logprint -t "$1" 2>&1 | awk '/state: <|external log/ {print; exit}'
+}
+# Capture only. partclone reads a file system without its journal, and warns
+# nobody. After a power cut the image then has old or damaged files. So write the
+# open changes to their place first, as the next start of the computer would. A
+# file system without open changes is not written to. Call it after
+# checkHibernatedLinux: a replay damages a hibernated Linux.
+#
+# $1 is the partition
+replaySourceJournal() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local part_number=0
+    local fstype=""
+    local volume=""
+    getPartitionNumber "$part"
+    [[ $imgPartitionType != all && $imgPartitionType != $part_number ]] && return 0
+    # Captured raw, and dm-verity needs each block as it is
+    isChromeOSPart "$part" && return 0
+    openSourceVolumes "$part"
+    # A volume group that is copied raw keeps its journals for the next start
+    [[ -n $lvm_unsupported ]] && sourceVolumes=""
+    for volume in $sourceVolumes; do
+        fsTypeSetting "$volume"
+        # A resizable capture runs a full e2fsck on each ext file system
+        [[ $fstype == extfs && $imgType == [Nn] ]] && continue
+        hasOpenJournal "$volume" "$fstype" || continue
+        dots "Finishing the last writes on ${volume##*/}"
+        if replayJournal "$volume" "$fstype" >/tmp/replay.txt 2>&1; then
+            echo "Done"
+            debugPause
+            continue
+        fi
+        echo "Failed"
+        debugPause
+        closeSourceVolumes
+        handleError "Linux was not shut down cleanly, and FOS cannot finish the last writes on $volume. An image of it could have damaged files. Start Linux, shut it down with: systemctl poweroff, then capture again. (${FUNCNAME[0]})\n   Info: $(tail -n 5 /tmp/replay.txt)\n   Args Passed: $*"
+    done
+    closeSourceVolumes
+}
+# Writes the open changes of a file system to their place. Returns 1 when that
+# fails, or when changes are still open afterward.
+#
+# $1 is the device
+# $2 is its type, from fsTypeSetting
+replayJournal() {
+    local dev="$1"
+    local fstype="$2"
+    case $fstype in
+        extfs)
+            # What Linux runs at its start. Not only the journal: the superblock keeps old
+            # free counts until e2fsck corrects them, and partclone refuses to copy then.
+            # Below 4 is clean or corrected, see checkExtfs
+            e2fsck -p "$dev"
+            [[ $? -lt 4 ]] || return 1
+            ;;
+        xfs)
+            # Only the kernel can replay it. nouuid: a clone can be in this computer too
+            mountAndUnmount "$dev" xfs -o nouuid || return 1
+            # The kernel took a log that xfs_logprint cannot read
+            [[ $(xfsLogState "$dev") != *'<DIRTY>'* ]]
+            return
+            ;;
+        btrfs)
+            # For a file system on more than one device
+            btrfs device scan
+            # skip_balance: a balance that was interrupted would go on, and move data
+            mountAndUnmount "$dev" btrfs -o skip_balance || return 1
+            ;;
+    esac
+    ! hasOpenJournal "$dev" "$fstype"
+}
+# Mounts a file system and unmounts it, so that the kernel replays its journal.
+# Returns 1 when one of the two fails.
+#
+# $1 is the device
+# $2 is its type for mount
+# $3 and more are other arguments of mount
+mountAndUnmount() {
+    local dev="$1"
+    local fstype="$2"
+    shift 2
+    mkdir -p /tmp/replay
+    mount -t "$fstype" "$@" "$dev" /tmp/replay && umount /tmp/replay
+}
 # Gets the filesystem type of the partition passed
 #
 # $1 is the partition
@@ -3856,10 +4071,12 @@ raidModeHint() {
 # first device that matches a spec wins and leaves the pool, so no disk is named
 # twice (fogproject #743). A spec that matches nothing is warned about.
 #
-# Sets $matchedDisks (the matches, in spec order, one line of words) and
-# $unmatchedDisks (the rest of the pool, one disk per line). Returns 1 when no
-# spec matched anything. The caller raises the error: getHardDisk() and
-# getAllHardDisks() each do, with the same text.
+# Sets $matchedDisks (the matches, in spec order, one line of words),
+# $unmatchedDisks (the rest of the pool, one disk per line), $unmatchedSpecs (the
+# specs that matched nothing) and $missingSpecs (those of them that are not a second
+# name for a disk that is named already). Returns 1 when no spec matched anything. The
+# caller raises the error: getHardDisk() and getAllHardDisks() each do, with the
+# same text.
 #
 # $1 is the pool, one disk per line. It also reads $fdrive (the specs) and
 # $isdebug.
@@ -3868,12 +4085,14 @@ matchDiskSpecs() {
     local spec_resolved spec_normalized size uuid serial wwn kv serial_raw wwn_raw
     matchedDisks=""
     unmatchedDisks=""
+    unmatchedSpecs=""
+    missingSpecs=""
     for spec in ${fdrive//,/ }; do
         spec_resolved=$(resolve_path "$spec")
         spec_normalized=$(normalize "$spec")
         matched=0
 
-        for dev in $devs; do
+        for dev in $devs $matchedDisks; do
             size=$(blockdev --getsize64 "$dev" | normalize)
             uuid=$(blkid -s UUID -o value "$dev" 2>/dev/null | normalize)
             # Grab SERIAL and WWN safely (handles blanks and spacing)
@@ -3893,6 +4112,8 @@ matchDiskSpecs() {
                   "x$spec_normalized" == "x$wwn" || \
                   "x$spec_normalized" == "x$serial" || \
                   "x$spec_normalized" == "x$uuid" ]]; then
+                # A second name for a disk that is named already
+                [[ " $matchedDisks " == *" $dev "* ]] && matched=2 && break
                 [[ -n $isdebug ]] && echo "Matched spec '$spec' to device '$dev' (size=$size, serial=$serial, wwn=$wwn, uuid=$uuid)"
                 matched=1
                 found_match=1
@@ -3907,11 +4128,20 @@ matchDiskSpecs() {
             fi
         done
 
-        [[ $matched -eq 0 ]] && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
+        [[ $matched -eq 0 ]] && missingSpecs="$missingSpecs $spec"
+        [[ $matched -ne 1 ]] && unmatchedSpecs="$unmatchedSpecs $spec" && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
     done
     unmatchedDisks="$devs"
     matchedDisks=$(echo "$matchedDisks" | xargs)
     [[ $found_match -eq 1 ]]
+}
+# All disks only. The disks after a name that is for no disk move up by one, and nobody
+# sees the warning of matchDiskSpecs. So say it on the screen and in the task log.
+warnDiskNames() {
+    [[ -z $fdrive || -z $unmatchedSpecs ]] && return 0
+    local text="The Host Primary Disk field of the host names ${unmatchedSpecs# }, but this computer has no such disk, or another name in the field is for the same disk. FOS does not use that name."
+    echo " * Warning: $text"
+    reportToServer warning "$text"
 }
 # Prints one field from a line that lsblk -P printed, for example
 # lsblkValue WWN "$kv". Prints nothing when the field is empty or absent.
@@ -4030,6 +4260,13 @@ getHardDisk() {
     hd=""
     disks=""
 
+    # checkImageDisks has decided. A post-download script of a site can call this again
+    if [[ $type == down && $imgType == mpa && -n $imageDisks ]]; then
+        disks="$imageDisks"
+        hd="${disks%% *}"
+        return 0
+    fi
+
     # Get valid devices (filter out 0B disks) once, keeping lsblk enumeration order
     local devs
     devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ { print $1 }')
@@ -4045,7 +4282,7 @@ getHardDisk() {
     # A whole disk held by an md array is a member, never a target. The
     # array's own md device is in the pool instead. Before this, the first
     # enumerated disk won even when it was a member (fogproject#2269).
-    local internal="" removable="" held="" kv d holders
+    local internal="" removable="" held="" d holders
     for d in $devs; do
         holders=$(mdHolders "$d")
         if [[ -n $holders ]]; then
@@ -4053,8 +4290,7 @@ getHardDisk() {
             held="$held$d"$'\n'
             continue
         fi
-        kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
-        if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
+        if isRemovableDisk "$d"; then
             removable="$removable$d"$'\n'
         else
             internal="$internal$d"$'\n'
@@ -4082,6 +4318,8 @@ getHardDisk() {
         fi
     fi
     devs=$(printf '%s%s' "$internal" "$removable")
+    # For checkHibernatedOtherDisks
+    allDisks="$devs"
     local autodevs="$internal"
     [[ -z $autodevs ]] && autodevs="$devs"
 
@@ -4108,62 +4346,9 @@ getHardDisk() {
         disks=$(echo "$matchedDisks $unmatchedDisks" | xargs)   # add unmatched devices for completeness
 
     elif [[ "x$imgType" == "xmpa" ]]; then
-        # Multi-disk image: keep enumeration order
+        # Multi-disk image: keep enumeration order. For a deploy, checkImageDisks
+        # decides which disk gets which disk of the image (ADR-0030).
         disks="$devs"
-        if [[ "x$type" == "xdown" ]]; then
-            # Expected disk sizes from image (d1.size, d2.size, ...)
-            local sizefiles expected_sizes=()
-            sizefiles=$(ls -1 "${imagePath}"/d*.size 2>/dev/null | sort -V)
-
-            if [[ -n "$sizefiles" ]]; then
-                local f exp
-                for f in $sizefiles; do
-                    # file format: d1: 123456789
-                    exp="$(awk -F: '{gsub(/[[:space:]]/,"",$2); print $2}' "$f")"
-                    [[ -n "$exp" ]] && expected_sizes+=("$exp")
-                done
-
-                # Actual disks (keep lsblk order)
-                local actual_disks=()
-                for d in $devs; do actual_disks+=("$d"); done
-
-                # Build mapping in d1,d2,... order
-                local mapped=() used=" "
-                local i match candidates
-
-                for i in "${!expected_sizes[@]}"; do
-                    exp="${expected_sizes[$i]}"
-                    match=""
-                    candidates=0
-
-                    # Exact match pass
-                    for d in "${actual_disks[@]}"; do
-                        [[ "$used" == *" $d "* ]] && continue
-                        if [[ "$(blockdev --getsize64 "$d" 2>/dev/null)" == "$exp" ]]; then
-                            match="$d"
-                            candidates=$((candidates+1))
-                        fi
-                    done
-
-                    if [[ $candidates -eq 1 ]]; then
-                        mapped+=("$match")
-                        used+=" $match "
-                        continue
-                    fi
-
-                    # Ambiguous or missing -> warn and fall back
-                    echo "WARNING: Could not uniquely match disk for expected size $exp (found $candidates exact matches). Falling back to enumeration order." >&2
-                    mapped=()
-                    break
-                done
-
-                if [[ ${#mapped[@]} -gt 0 ]]; then
-                    disks="${mapped[*]}"
-                    hd="${mapped[0]}"
-                    return 0
-                fi
-            fi
-        fi
     else
         if [[ -n $largesize || -n $smallsize ]]; then
             # Kernel arguments largesize=1 / smallsize=1 pick the largest or
@@ -4243,7 +4428,7 @@ getAllHardDisks() {
     fi
     hd=""
     disks=""
-    local devs d kv h internal="" removable="" arrays="" running
+    local devs d h internal="" removable="" arrays="" running
     devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ { print $1 }')
     for d in $devs; do
         if [[ $d == /dev/md* ]]; then
@@ -4258,8 +4443,7 @@ getAllHardDisks() {
             done
             [[ -n $running ]] && continue
         fi
-        kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
-        if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
+        if isRemovableDisk "$d"; then
             removable="$removable$d"$'\n'
         else
             internal="$internal$d"$'\n'
@@ -4752,6 +4936,331 @@ diskHealthCheck() {
     handleWarning "Disk health check: SMART reports a failing disk:$failing\n   Deploying anyway because FOG_DISK_HEALTH_CHECK is warn (${FUNCNAME[0]})"
 }
 
+# Prints a disk with its size and model, for a person: /dev/sda (465.8G, Model)
+#
+# $1 is the disk
+diskLabel() {
+    local kv=$(lsblk -dPno SIZE,MODEL "$1" 2>/dev/null)
+    local model=$(lsblkValue MODEL "$kv")
+    echo "$1 ($(lsblkValue SIZE "$kv")${model:+, $model})"
+}
+# Decides which disk of the computer gets which disk of an all disks image, before
+# anything is written (ADR-0030). Sets disks, in the order of the image, and hd.
+# It stops when that is not certain, or when a file that a disk needs is missing.
+#
+# Each internal disk is a possible target. In this order:
+#   1. Host Primary Disk names disks: they are the first disks of the image.
+#   2. The sizes to the byte, when they give each disk of the image that is left a disk.
+#   3. The order, when there are as many possible targets as disks in the image. With
+#      fewer, a warning names the disks of the image that are not deployed.
+#   4. With more, it stops: a disk that is not in the image could be erased. So it
+#      also stops when a name is for no disk then, or when a USB disk was meant.
+# A disk that is too small stops the deploy. It never helps to choose: the disk that is
+# large enough can be the one with the data of the user.
+checkImageDisks() {
+    local count=$(ls "$imagePath" 2>/dev/null | sed -n 's/^d\([0-9]\+\)[.p].*/\1/p' | sort -n | tail -n 1)
+    local pool="" open="" possible="" internal="" named=0
+    local target=() size=() need=() same=() i="" d=""
+    [[ -z $count ]] && handleError "The image $img has no files of a disk in $imagePath. No change was made to any disk. (${FUNCNAME[0]})"
+    for ((i = 1; i <= count; i++)); do
+        size[i]=$(awk -F: '{gsub(/[[:space:]]/, "", $2); print $2}' "$imagePath/d$i.size" 2>/dev/null)
+        need[i]=$(imageDiskNeed "$i")
+        open="$open $i"
+    done
+    # The boot areas of an eMMC are not disks. A capture skips them too.
+    for d in $disks; do
+        [[ $d =~ mmcblk[0-9]+boot[0-9]+ ]] || pool="$pool $d"
+    done
+    # A USB or removable disk is a target only by name, or when there is no other
+    # disk. getHardDisk has the same rule for one disk.
+    for d in $pool; do
+        isRemovableDisk "$d" || internal="$internal $d"
+    done
+    possible="${internal:-$pool}"
+    if [[ -n $fdrive ]]; then
+        # A named disk is a target too, also a USB disk. Each disk counts once
+        [[ -n $missingSpecs && $(printf '%s\n' $possible $matchedDisks | sort -u | wc -l) -gt $count ]] && handleError "The Host Primary Disk field of the host names ${missingSpecs# }, but this computer has no such disk. It has more disks than the image $img, so FOS could erase a disk that is not in the image. No change was made to any disk. Correct the field, or empty it. (${FUNCNAME[0]})"
+        # With no more disks than the image, each of them is written in any case
+        warnDiskNames
+        for d in $matchedDisks; do
+            named=$((named + 1))
+            [[ $named -gt $count ]] && break
+            giveDisk "$named" "$d"
+        done
+    fi
+    if allSameSize; then
+        giveDisksBySize
+    elif [[ $(wc -w <<< "$possible") -le $(wc -w <<< "$open") ]] && ! usbIsMeant; then
+        for i in $open; do
+            read -r d _ <<< "$possible"
+            [[ -n $d ]] && giveDisk "$i" "$d"
+        done
+    else
+        # Only for the list in the error
+        giveDisksBySize
+        imageDisksError
+    fi
+    [[ ${#target[@]} -eq 0 ]] && imageDisksError
+    for ((i = 1; i <= ${#target[@]}; i++)); do
+        diskFits "$i" "${target[i]}" || imageDisksError
+    done
+    checkImageDiskFiles
+    # Each disk gets this check again at its own erase. For the second disk that is
+    # too late: the first one is erased by then. Without a new table it does not count.
+    for ((i = 1; i <= ${#target[@]}; i++)); do
+        [[ $nombr -eq 1 ]] || validateImageSectorSize "${target[i]}" "$i" "$imagePath" check
+    done
+    [[ -n ${open// } ]] && fewerDisksWarning
+    # For verifyImageDisks
+    imageDiskIds=()
+    for d in "${target[@]}"; do
+        imageDiskIds[${#imageDiskIds[@]}]="$(diskIdentity "$d") $(blockdev --getsize64 "$d" 2>/dev/null)"
+    done
+    # For getHardDisk, also in a script that a post-download script starts
+    export imageDisks="${target[*]}"
+    [[ $disks == "$imageDisks" ]] && return 0
+    disks="$imageDisks"
+    hd="${target[1]}"
+    echo " * Using Hard Disks: $disks"
+}
+# Confirms, just before the first write, that each disk that checkImageDisks chose
+# is still the same one. A device path can move when a disk drops out.
+verifyImageDisks() {
+    local d=""
+    local i=0
+    for d in $disks; do
+        [[ "$(diskIdentity "$d") $(blockdev --getsize64 "$d" 2>/dev/null)" == "${imageDiskIds[i]}" ]] || handleError "The disk $d changed or disappeared before the deploy: expected ${imageDiskIds[i]% *}\n   No change was made to any disk. Deploy again. (${FUNCNAME[0]})"
+        i=$((i + 1))
+    done
+}
+isRemovableDisk() {
+    [[ $(lsblk -dPno TRAN,RM "$1" 2>/dev/null) == @(*'TRAN="usb"'*|*'RM="1"'*) ]]
+}
+# The next functions share the variables of checkImageDisks
+#
+# Gives each disk of the image a possible target of the same size, when the image
+# and the computer have the same number of disks of that size. The order decides
+# within one size.
+giveDisksBySize() {
+    local i=""
+    for i in $open; do
+        findSameSize "$i" && giveDisk "$i" "${same[0]}"
+    done
+}
+# Whether giveDisksBySize would give each disk of the image that is left a disk
+allSameSize() {
+    local i=""
+    for i in $open; do
+        findSameSize "$i" || return 1
+    done
+}
+# Sets same to the possible targets with the size of a disk of the image. Returns 1
+# when there are not as many as disks of that size are left in the image.
+#
+# $1 is the disk number
+findSameSize() {
+    local other=""
+    local group=0
+    same=($(disksOfSize "$1" "$possible"))
+    for other in $open; do
+        [[ ${size[other]} == "${size[$1]}" ]] && group=$((group + 1))
+    done
+    [[ ${#same[@]} -eq $group ]]
+}
+# Prints the disks of a list that have the size of a disk of the image
+#
+# $1 is the disk number
+# $2 is the list
+disksOfSize() {
+    local d=""
+    for d in $2; do
+        [[ -n ${size[$1]} && $(blockdev --getsize64 "$d" 2>/dev/null) == "${size[$1]}" ]] && echo "$d"
+    done
+}
+# Whether an internal disk would get, by order, a disk of the image that was meant for
+# a USB disk: the image can be of that USB disk, and the internal disk full of data.
+usbIsMeant() {
+    local i="" d="" rest="$possible" seen="" fewer=""
+    if [[ $(wc -w <<< "$possible") -lt $(wc -w <<< "$open") ]]; then
+        # Here FOS always went by order, unless each disk of the image had just one
+        # match by size, USB disks included
+        [[ -n $fdrive ]] && return 1
+        for i in $open; do
+            [[ $(disksOfSize "$i" "$pool" | wc -l) -eq 1 && " $seen " != *" ${size[i]} "* ]] || return 1
+            seen="$seen ${size[i]}"
+        done
+        fewer=1
+    fi
+    for i in $open; do
+        read -r d rest <<< "$rest"
+        [[ -z $d ]] && return 1
+        [[ -n $(disksOfSize "$i" "$d") ]] && continue
+        [[ -n $fewer ]] && return 0
+        for d in $(disksOfSize "$i" "$pool"); do
+            [[ " $possible " == *" $d "* ]] || return 0
+        done
+    done
+    return 1
+}
+# diskFits <disk number of the image> <disk of the computer>. A size that cannot be
+# read is no reason to refuse.
+diskFits() {
+    local bytes=$(blockdev --getsize64 "$2" 2>/dev/null)
+    [[ -z $bytes || $bytes == "${size[$1]}" || $bytes -ge ${need[$1]} ]]
+}
+# giveDisk <disk number of the image> <disk of the computer>
+giveDisk() {
+    target[$1]="$2"
+    open=$(dropWord "$1" "$open")
+    pool=$(dropWord "$2" "$pool")
+    possible=$(dropWord "$2" "$possible")
+}
+# Says which disks of the image are not deployed. The deploy goes on.
+fewerDisksWarning() {
+    local text="This computer has fewer disks than the image $img. Not deployed:"
+    local usb=""
+    for i in $open; do
+        text="$text disk $i ($(imageDiskSize "$i")),"
+    done
+    text="${text%,}."
+    for d in $pool; do
+        usb="$usb $(diskLabel "$d"),"
+    done
+    [[ -n $usb ]] && text="$text FOS does not write to a USB or removable disk by itself:${usb%,}. To deploy to it, name the disks in the Host Primary Disk field of the host, in the order of the image and with commas between them."
+    echo " * Warning: $text"
+    reportToServer warning "$text"
+}
+# $1 is the disk number of the image
+imageDiskSize() {
+    numfmt --to=iec --round=nearest --format=%.1f "${size[$1]}" 2>/dev/null || echo "size not known"
+}
+# Prints a list of words without one of them
+#
+# $1 is the word
+# $2 is the list
+dropWord() {
+    local word=""
+    for word in $2; do
+        [[ $word == "$1" ]] || echo -n "$word "
+    done
+}
+# Prints how many bytes a disk must have so that a disk of the image can go to it.
+# With less, the deploy always fails, or loses a partition. 0 when that is not known.
+#   GPT  sgdisk refuses a table when the last partition ends behind the last usable
+#        sector, which it sets to the size of the disk less first-lba. It does not
+#        check that on a disk of the old size, so see diskFits.
+#   MBR  the kernel cuts a partition at the end of the disk, and what is on it can
+#        still fit. A partition that starts behind the end does not exist.
+#
+# $1 is the disk number
+imageDiskNeed() {
+    local sfdiskoriginalpartitionfilename=""
+    local files=""
+    sfdiskPartitionFileName "$imagePath" "$1"
+    # Without a new table, the partitions on the disk decide. Without its own MBR
+    # file, the disk gets the default one of FOS.
+    if [[ $nombr -eq 1 || ! -r $sfdiskoriginalpartitionfilename || ! -f $imagePath/d$1.mbr ]]; then
+        echo 0
+        return
+    fi
+    [[ $imgPartitionType == mbr ]] || files=$(ls "$imagePath" | sed -n "s/^d$1p\([0-9]\+\)\.\(img\|lvm\).*/\1/p" | xargs)
+    awk -F'[=, ]+' -v files=" $files " -v known="${size[$1]}" '
+        /^sector-size:/ { sector = $2 }
+        /^first-lba:/ { first = $2 }
+        /^label: gpt/ { gpt = 1 }
+        /start=/ {
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size" && start + $(i + 1) > end) end = start + $(i + 1)
+            }
+            if (index(files, " " part " ") && start + 1 > last) last = start + 1
+        }
+        END {
+            if (gpt) last = end + (known && first ? first - 1 : 0)
+            printf "%.0f\n", last * (sector ? sector : 512)
+        }
+    ' "$sfdiskoriginalpartitionfilename"
+}
+# Whether the image has a file with a partition for the deploy to restore
+#
+# $1 is the disk number
+hasImageFile() {
+    local parts="*"
+    local lvmfilename=""
+    [[ $imgPartitionType != all ]] && parts="$imgPartitionType"
+    lvmFileName "$imagePath" "$1" "$parts"
+    ls "$imagePath"/d$1p$parts.img* "$imagePath"/${lvmfilename##*/} 2>/dev/null | grep -q .
+}
+# Whether the image has a swap area for the deploy to make again. It has no file with
+# the partition, only the UUID.
+#
+# $1 is the disk number
+hasImageSwap() {
+    local swapuuidfilename=""
+    swapUUIDFileName "$imagePath" "$1"
+    awk -v part="$imgPartitionType" 'part == "all" || $1 == part { found = 1 } END { exit !found }' "$swapuuidfilename" 2>/dev/null
+}
+# Stops when the image has nothing for a disk that the deploy would erase
+checkImageDiskFiles() {
+    local number=""
+    local mbr=""
+    local found=""
+    for ((number = 1; number <= ${#target[@]}; number++)); do
+        # It stops when there is no file and FOS has no default MBR
+        [[ $nombr -eq 1 ]] || MBRFileName "$imagePath" "$number" mbr
+        [[ $imgPartitionType == mbr ]] && continue
+        if hasImageFile "$number"; then
+            found=1
+        elif hasImageSwap "$number"; then
+            continue
+        elif [[ $imgPartitionType == all ]]; then
+            handleError "The image $img has no file with any partition of disk $number. No change was made to any disk. Capture the image again. (${FUNCNAME[0]})"
+        else
+            echo " * Disk $number of the image has no partition $imgPartitionType. FOS writes nothing to ${target[number]}."
+        fi
+    done
+    [[ -n $found || $imgPartitionType == mbr ]] && return 0
+    [[ $imgPartitionType == all ]] && found="a partition" || found="partition $imgPartitionType"
+    handleError "The image $img has no file with $found for the disks of this computer. No change was made to any disk. (${FUNCNAME[0]})"
+}
+# Stops the deploy, with a list of the disks and what to do. handleError prints about
+# 14 more lines, so only four disks: the first line stays on a console of 25 lines.
+# The disks that are the reason come first.
+imageDisksError() {
+    local text="FOS cannot tell which disk is for which disk of the image $img."
+    local help="Disconnect the disks that are not in the image. Or name"
+    local list="" state="" word="\n   Image:" reasons=() others=()
+    for ((i = 1; i <= count && i <= 4; i++)); do
+        list="$list$word disk $i $(imageDiskSize "$i") (${target[i]:-no match})"
+        word=","
+    done
+    [[ $count -gt 4 ]] && list="$list, and $((count - 4)) more"
+    for d in $disks; do
+        [[ $d =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+        state="no match"
+        [[ -n $internal ]] && isRemovableDisk "$d" && state="USB or removable, not used"
+        for ((i = 1; i <= count; i++)); do
+            [[ $state == USB* && -n $(disksOfSize "$i" "$d") ]] && state="USB or removable, the same size as disk $i"
+            [[ ${target[i]} == "$d" ]] || continue
+            state="for disk $i"
+            diskFits "$i" "$d" && continue
+            state="too small for disk $i"
+            text="A disk of this computer is too small for its disk of the image $img."
+            help="Connect a larger disk. Or name"
+        done
+        if [[ $state == @("no match"|"too small"*|*"the same size"*) ]]; then
+            reasons[${#reasons[@]}]="$(diskLabel "$d"): $state"
+        else
+            others[${#others[@]}]="$(diskLabel "$d"): $state"
+        fi
+    done
+    reasons=("${reasons[@]}" "${others[@]}")
+    list="$list$(printf '\\n   %s' "${reasons[@]:0:4}")"
+    [[ ${#reasons[@]} -gt 4 ]] && list="$list\n   and $((${#reasons[@]} - 4)) more"
+    handleError "$text No change was made to any disk.$list\n   $help the right disks in order, with commas, in the Host Primary Disk field of the host."
+}
 # Finds the hard drive info and set's up the type
 findHDDInfo() {
     dots "Looking for Hard Disk(s)"
@@ -6897,10 +7406,12 @@ imageSectorSize() {
 # $1 is the disk (e.g. /dev/sda)
 # $2 is the disk number
 # $3 is the image path
+# $4 is "check" to write nothing: an NVMe drive that can be reformatted passes
 validateImageSectorSize() {
     local disk="$1"
     local disk_number="$2"
     local imagePath="$3"
+    local check="$4"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -6913,10 +7424,14 @@ validateImageSectorSize() {
     local imagesectorsize=$(imageSectorSize "$imagePath" "$disk_number")
     [[ -z $imagesectorsize ]] && return 0
     if [[ $imagesectorsize -ne $targetsectorsize ]]; then
-        nvmeReformatToSectorSize "$disk" "$imagesectorsize" && return 0
+        if [[ $check == check ]]; then
+            [[ -n $(nvmeMatchingLbaf "$disk" "$imagesectorsize") ]] && return 0
+        else
+            nvmeReformatToSectorSize "$disk" "$imagesectorsize" && return 0
+        fi
         local hint=$(sectorSizeMismatchHint "$disk" "$imagesectorsize" "$targetsectorsize")
         [[ -n $hint ]] && hint="\n   ${hint}"
-        handleError "Sector size mismatch (${FUNCNAME[0]})\n   Image was captured on a disk with ${imagesectorsize}-byte logical sectors, but $disk uses ${targetsectorsize}-byte logical sectors.\n   Partition-table and filesystem geometry cannot be translated between logical sector sizes, so this image cannot be deployed to this disk.${hint}\n   Deploy this image only to a disk with ${imagesectorsize}-byte logical sectors, or capture a new image on a disk with ${targetsectorsize}-byte logical sectors."
+        handleError "Sector size mismatch (${FUNCNAME[0]})\n   Image was captured on a disk with ${imagesectorsize}-byte logical sectors, but $disk uses ${targetsectorsize}-byte logical sectors.\n   Partition-table and filesystem geometry cannot be translated between logical sector sizes, so this image cannot be deployed to this disk.${hint}\n   Deploy this image only to a disk with ${imagesectorsize}-byte logical sectors, or capture a new image on a disk with ${targetsectorsize}-byte logical sectors.${check:+ No change was made to any disk.}"
     fi
 }
 # Restores the partition tables and boot loaders
@@ -7378,7 +7893,16 @@ performRestore() {
         sfdiskoriginalpartitionfilename=""
         sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
         getValidRestorePartitions "$disk" "$disk_number" "$imagePath" "$restoreparts"
-        [[ -z $restoreparts ]] && handleError "No image file(s) found that would match the partition(s) to be restored (${FUNCNAME[0]})\n   Args Passed: $*"
+        if [[ -z $restoreparts && $imgType == mpa ]] && ! hasImageFile "$disk_number"; then
+            # See checkImageDiskFiles: the disk does not have the chosen partition.
+            # Or it has only swap, which is made below.
+            if ! hasImageSwap "$disk_number"; then
+                disk_number=$((disk_number + 1))
+                continue
+            fi
+        elif [[ -z $restoreparts ]]; then
+            handleError "No image file(s) found that would match the partition(s) to be restored (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
         for restorepart in $restoreparts; do
             getPartitionNumber "$restorepart"
             [[ $imgType =~ [Nn] ]] && tmpEBRFileName "$disk_number" "$part_number"
@@ -7535,7 +8059,8 @@ probeLVMPartition() {
         lvm_unsupported="no volume group found on the physical volume"
     elif [[ $pvcount -ne 1 ]]; then
         lvm_unsupported="volume group $lvm_vggroup spans $pvcount physical volumes"
-    elif lvs --noheadings -o lv_layout "$lvm_vggroup" 2>/dev/null | grep -qv '^[[:space:]]*linear[[:space:]]*$'; then
+    # The layout of a snapshot and of its origin is linear too, only the role differs
+    elif lvs --noheadings -o lv_layout,lv_role "$lvm_vggroup" 2>/dev/null | awk '$1 != "linear" || $2 ~ /snapshot|origin/' | grep -q .; then
         lvm_unsupported="volume group $lvm_vggroup contains non-linear volumes (thin/RAID/cache/snapshot)"
     fi
 }

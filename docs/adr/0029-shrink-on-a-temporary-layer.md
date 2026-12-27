@@ -5,7 +5,7 @@
 Implemented for a BitLocker partition with a clear key in a resizable capture
 (image type `n`): `storeOnLayer()`, `saveLayeredTables()` and `closeLayer()` in
 `funcs.sh`, and `bin/fog.upload`. It changes ADR-0028, where such a partition
-always kept its size. Tested off target only. "Checks on a real machine" lists
+always kept its size. Tested in a VM (Windows 11). "Checks on a real machine" lists
 what is open.
 
 ## Context
@@ -73,6 +73,7 @@ partition, not the whole disk.
 | The partition table and its MBR | No, when no partition of the disk was shrunk or moved on the disk. Otherwise FOS writes it and puts the original back. A hybrid MBR is made protective and put back |
 | The boot code in sector 0, for OS id 2 (Vista) | No. `correctVistaMBR` does not run for such a disk |
 | An ordinary NTFS, the recovery partition included | Yes, as in every resizable capture: FOS mounts it with write access and may remove the page file. One that is not fixed in size is also shrunk, gets `ntfsfix`, and is grown back |
+| A Linux file system | Yes, as in every resizable capture: FOS finishes open writes of its journal (ADR-0031). An ext file system that is not fixed in size is also shrunk and grown back |
 
 `layermax=<MiB>` on the kernel line makes the layer smaller. It is for tests.
 Under 256 MiB there is no layer.

@@ -84,7 +84,8 @@ echo "lvs $*" >> "$CALLS"
 prev=""; field=""
 for a in "$@"; do [[ $prev == "-o" ]] && field="$a"; prev="$a"; done
 case $field in
-    lv_layout) printf '%s\n' "$FAKE_LAYOUTS" ;;
+    lv_layout) awk '{print "  " $1}' <<< "$FAKE_LAYOUTS" ;;
+    lv_layout,lv_role) printf '%s\n' "$FAKE_LAYOUTS" ;;
     lv_name,lv_uuid,lv_size) printf '%s\n' "$FAKE_LVS" ;;
     lv_name,lv_size) printf '%s\n' "$FAKE_LVS" | awk '{print "  "$1" "$3}' ;;
     lv_name) printf '%s\n' "$FAKE_LVS" | awk '{print "  "$1}' ;;
@@ -425,6 +426,24 @@ run 'saveLVMPartition /dev/sdb3 1 "$IMGDIR"'
 assert_out "non-linear capture falls back" "non-linear"
 assert_file "non-linear fallback writes raw blob" "$IMGDIR/d1p3.img"
 assert_no_file "non-linear fallback writes no sidecar" "$IMGDIR/d1p3.lvm"
+
+# 6b. A thick snapshot and its origin: the layout is linear, only the role differs.
+# The names are those of _lv_layout_and_role_thick_origin_snapshot() in LVM 2.03.31.
+# The raw way never activates the group, in the shrink, the capture and the expand.
+for role in origin,thickorigin origin,thickorigin,multithickorigin snapshot,thicksnapshot; do
+    new_case 6b
+    FAKE_LAYOUTS=$'  linear     public\n  linear     public,'$role
+    echo "/dev/sdb3 LVM2_member" > "$SANDBOX/blkid.map"
+    echo "1:2" > "$IMGDIR/d1.fixed_size_partitions"
+    run 'imagePath="$IMGDIR"; shrinkLVMPartition /dev/sdb3; saveLVMPartition /dev/sdb3 1 "$IMGDIR"; expandPartition /dev/sdb3 ""'
+    assert_out "$role: captured raw" "LVM layout is not supported for per-LV capture: volume group fakevg contains non-linear volumes (thin/RAID/cache/snapshot)"
+    assert_out "$role: not expanded" "Not expanding (/dev/sdb3)"
+    assert_call "$role: the PV is captured raw" "partclone.imager" "/dev/sdb3"
+    assert_no_file "$role: no sidecar" "$IMGDIR/d1p3.lvm"
+    [[ $(cat "$IMGDIR/d1.fixed_size_partitions") == "1:2:3" ]] && ok "$role: fixed size" || ko "$role: not on the fixed-size list"
+    assert_no_call "$role: the group is not activated" "vgchange"
+    assert_no_call "$role: no volume is activated" "lvchange"
+done
 
 # 7. A PV nested inside an LV is captured raw per-LV (imager), not recursed into.
 new_case 7

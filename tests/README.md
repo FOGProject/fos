@@ -198,6 +198,46 @@ tests/checks/capture-layer.sh
                               # an image file; the NTFS tools and partclone too
                               # where the host has them. dmsetup, losetup and
                               # mount are doubles
+tests/checks/hibernated-linux.sh
+                              # a Linux that is hibernated (a swap area with a
+                              # resume image, in LVM too) stops the n, mps and
+                              # mpa captures before the first write, on all
+                              # disks. For n and mps the other disks count only
+                              # when the captured disk has a Linux; ordinary swap
+                              # and a raw capture go on. mkswap makes the swap
+                              # areas. Needs ntfs-3g
+tests/checks/linux-journal.sh
+                              # a file system with changes that are only in its
+                              # journal (a power cut) is replayed before
+                              # partclone reads it, in LVM too; a clean one is
+                              # not written to; a replay that fails stops the
+                              # capture; nothing is replayed next to a
+                              # hibernated Linux. Real ext4, XFS and btrfs file
+                              # systems in files. mount is a double, so a VM
+                              # must prove the replay of XFS and btrfs. Needs
+                              # xfsprogs and btrfs-progs
+tests/checks/all-disks-image.sh
+                              # the All Disks type (mpa), through the real
+                              # getHardDisk() and the end of fog.download: one
+                              # case for each layout that deploys (same sizes,
+                              # same number, USB stick, eMMC, RAID, Host Primary
+                              # Disk, fewer disks with a warning) and for each
+                              # that stops before the first erase (extra disk,
+                              # disk too small, another sector size, a Host
+                              # Primary Disk name for no disk, missing file, a
+                              # disk that changed). The
+                              # limit for GPT is compared with the real sgdisk. A
+                              # capture names the disk that has no partitions, on
+                              # the screen and in the task log
+tests/checks/all-disks-rules.sh
+                              # the choice of the disks for the All Disks type on
+                              # 300 random layouts with a fixed seed: each result
+                              # is compared with an independent model of the
+                              # rules, and FOS writes to no disk that no name, no
+                              # size and no number of disks chose. Also compared
+                              # with the choice before ADR-0030: a deploy that
+                              # worked writes no other disk now, and stops only
+                              # for a USB disk. SEED=<n> and LAYOUTS=<n> try others
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
@@ -1069,6 +1109,10 @@ a kernel without the feature.
 
 Sourced by the scripts in `checks/`, never run on their own.
 
+- `capture-source.sh` — runs the real `beginUpload()` of `bin/fog.upload` on
+  image files that stand for the partitions and the LVM volumes of a Linux
+  computer, with no root and no disk. `hibernated-linux.sh`,
+  `linux-journal.sh` and `all-disks-image.sh` use it.
 - `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
   the tail of a curl reply from the `-w` string the caller really passed.
   `FAKE_NEXT` sets the `X-FOG-Next` value. The

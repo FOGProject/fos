@@ -225,6 +225,8 @@ EOF
     cat > "$S/doubles.sh" <<'EOF'
 say() { echo "$*" >> "$S/calls"; }
 findHDDInfo() { :; }
+checkImageDisks() { :; }
+verifyImageDisks() { say SAMEDISKS; }
 diskHealthCheck() { :; }
 verifySelectedDisk() { say VERIFY; }
 mcConnectFirst() { say MCJOIN; }
@@ -482,13 +484,13 @@ t_callers() {
 /dev/sdb1 part /dev/sdb $OTHER"
     deploy "${mpa[@]}" mc=yes
     check "mpa, multicast: each disk is in the snapshot, before the join" "$(events | sed 's/ RESTORE.*//')" \
-        "VERIFY SFDISK before -J /dev/sda SFDISK before -J /dev/sdc MCJOIN PREPARE"
+        "VERIFY SFDISK before -J /dev/sda SFDISK before -J /dev/sdc MCJOIN SAMEDISKS PREPARE"
     check "mpa, multicast: the second disk counts" "$(gone)" "0001 0003 000E"
     # The entries are back, on the same disks.
     entries
     deploy "${mpa[@]}"
     check "mpa, unicast: each disk is in the snapshot, before the first write" "$(events | sed 's/ RESTORE.*//')" \
-        "VERIFY SFDISK before -J /dev/sda SFDISK before -J /dev/sdc PREPARE"
+        "VERIFY SFDISK before -J /dev/sda SFDISK before -J /dev/sdc SAMEDISKS PREPARE"
     check "mpa, unicast: the second disk counts" "$(gone)" "0001 0003 000E"
 
     fresh

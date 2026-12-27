@@ -51,6 +51,13 @@ beginUpload() {
             for part in $parts; do
                 checkCaptureBitlocker "$part"
             done
+            for part in $parts; do
+                checkHibernatedLinux "$part"
+            done
+            checkHibernatedOtherDisks
+            for part in $parts; do
+                replaySourceJournal "$part"
+            done
             dots "Checking for fixed partitions"
             part_number=0
             for part in $parts; do
@@ -238,6 +245,13 @@ beginUpload() {
             for part in $parts; do
                 checkCaptureBitlocker "$part"
             done
+            for part in $parts; do
+                checkHibernatedLinux "$part"
+            done
+            checkHibernatedOtherDisks
+            for part in $parts; do
+                replaySourceJournal "$part"
+            done
             savePartitionTablesAndBootLoaders "$hd" 1 "$imagePath" "$osid" "$imgPartitionType"
             getPartitions "$hd"
             for part in $parts; do
@@ -245,12 +259,28 @@ beginUpload() {
             done
             ;;
         mpa)
+            warnDiskNames
             # Every disk first, so a refusal comes before anything is stored
+            withparts=""
+            for disk in $disks; do
+                [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+                getPartitions "$disk"
+                withparts="$withparts$parts"
+                for part in $parts; do
+                    checkCaptureBitlocker "$part"
+                done
+                # Swap can also fill a disk that has no partitions
+                for part in ${parts:-$disk}; do
+                    checkHibernatedLinux "$part"
+                done
+            done
+            [[ -z $withparts ]] && handleError "No disk of this computer has partitions, so an All Disks image would be empty. FOS stored nothing. To capture one disk as it is, use an image of the type Raw Image. ($0)\n   Args Passed: $*"
+            # The first write to a disk. No disk may have a hibernated Linux
             for disk in $disks; do
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
                 getPartitions "$disk"
                 for part in $parts; do
-                    checkCaptureBitlocker "$part"
+                    replaySourceJournal "$part"
                 done
             done
             disk_number=1
@@ -258,7 +288,14 @@ beginUpload() {
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
                 parts=""
                 getPartitions "$disk"
-                [[ ${#parts} -lt 1 ]] && continue
+                if [[ ${#parts} -lt 1 ]]; then
+                    # A disk with only a file system or an LVM volume has none either
+                    skipped="$(diskLabel "$disk") has no partitions, so it is not in the image."
+                    echo " * $skipped"
+                    reportToServer warning "$skipped"
+                    debugPause
+                    continue
+                fi
                 debugPause
                 echo " * Processing Hard Disk: $disk"
                 debugPause
