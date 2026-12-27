@@ -243,8 +243,10 @@ function buildFilesystem() {
     # rsync never deletes, so a reused fssource tree keeps files FOS no longer
     # ships. The udpcast IPv6 patches 0002-0004 moved into the FOGProject/udpcast
     # release (#212); left in the tree, they apply twice and the build fails.
-    # Remove one only when this checkout does not ship it.
-    for retired in package/udpcast/000[234]-*.patch; do
+    # The Partclone patch is gone too (#323): it would change the line that the
+    # hook in partclone.mk looks for. Remove one only when this checkout does
+    # not ship it.
+    for retired in package/udpcast/000[234]-*.patch package/partclone/partclone-*.patch; do
         if [[ -e $retired && ! -e ../Buildroot/$retired ]]; then
             rm -f "$retired"
         fi

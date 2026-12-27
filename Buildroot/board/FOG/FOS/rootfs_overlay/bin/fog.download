@@ -4,6 +4,9 @@
 # its session (fogproject#3147): a host that joined cannot reboot for a capsule
 # and join again. Such a deploy has fwfirst=mc, which an older FOS ignores.
 fwStep=""
+fwVerifyPhase=prepare
+fwVerifyRequired=0
+fwContentAdmission=0
 if [[ $fwfirst == mc ]]; then
     . /usr/share/fog/lib/fwupd-funcs.sh
     fwStageCheckIn && fwStep=1
@@ -11,6 +14,14 @@ else
     . /bin/fog.checkin
     # fog.checkin sets fwfirst=0 when the server took the step away.
     [[ $fwfirst == 1 ]] && fwStep=1
+fi
+# A raw image has no partitions to choose from, and restorePartition() skips it.
+# Here, because the firmware step below can write the ESP. The quoted words are
+# those of the image page.
+if [[ $imgType == dd && $imgPartitionType =~ ^([0-9]+|mbr)$ ]]; then
+    rawChoice="Partition $imgPartitionType only"
+    [[ $imgPartitionType == mbr ]] && rawChoice="Partition Table and MBR only"
+    handleError "A Raw Image can only be deployed as a whole, and Image Partition is \"$rawChoice\". Set Image Partition to \"Everything\" on the image. This deploy wrote nothing to the disk ($0)\n   Args Passed: $*"
 fi
 # A deploy with fwfirst=1 runs the approved firmware updates first, on this
 # check-in (fogproject#2457 phase 4). It returns with the ESP unmounted, before
@@ -30,7 +41,25 @@ if [[ $fwStep == 1 ]]; then
     [[ -n $fwCapsuleStaged ]] && fwReboot "Boot from PXE again to continue deployment."
     [[ -n $fwEspBusy ]] && handleError "Could not unmount the EFI system partition after the firmware updates, so the deploy does not write the disk ($0)\n   Args Passed: $*"
 fi
-[[ $fwfirst == mc ]] && . /bin/fog.checkin
+# Multicast normally checks in after the optional firmware stage. Skip that
+# check-in when the stage already prepared the required verification.
+[[ $fwfirst == mc && $fwVerifyRequired != 1 ]] && . /bin/fog.checkin
+if [[ $fwVerifyRequired == 1 ]]; then
+    # A conflict can mean that the first report was stored and a retry saw a
+    # different dock or USB device. Only the server can decide admission.
+    if ! firmwareVerificationPost && [[ $serverStatus != 409 ]]; then
+        handleError "Could not record the final firmware observation: ${serverReason:-${fwScanWhy:-verification failed}}"
+    fi
+    fwVerifyPhase=admit
+    . /bin/fog.checkin
+    if [[ -f /tmp/fogcontent.vars ]]; then
+        fwContentAdmission=1
+        contentResult=0
+        contentRefetch || contentResult=$?
+        [[ $contentResult == 0 || $contentResult == 2 ]] || handleError "Could not refresh image access after firmware verification"
+    fi
+fi
+unset fwVerifyPhase fwVerifyRequired
 . /bin/fog.checkimgvar
 hd=""
 disks=""
@@ -362,11 +391,18 @@ if [[ $mc == yes && $imgPartitionType != mbr && $isdebug != @([Yy][Ee][Ss]|[Yy])
     mcConnectFirst "$imagePath"
 fi
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
+# restorePartition() adds each partition it wrote. Set here, so a kernel argument
+# of that name does not count.
+restoredParts=""
 if [[ $imgPartitionType != mbr ]]; then
     putDataBack
 else
     echo " * Skipping partition restore (MBR Only)"
     restoreHybridMBROnly
+fi
+# Without this, a deploy that restored nothing finishes as a success.
+if [[ $imgPartitionType != mbr && -z $restoredParts ]]; then
+    handleError "This deploy restored no partition. The image $img has no data for the partitions that it had to restore ($0)\n   Args Passed: $*"
 fi
 # completeTasking sources the post-download scripts in this shell. They must not
 # see the token, the ct* variables or the mirror, and they read imagePath.

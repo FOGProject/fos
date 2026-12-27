@@ -151,6 +151,42 @@ displayBanner() {
     echo "   Version: $version"
     echo "   Init Version: $initversion"
     echo "   Kernel Version: $(uname -r)"
+    printClientAddresses
+}
+# Prints the global addresses of one interface, or of all of them, with commas
+# and without the prefix length.
+interfaceAddresses() {
+    ip -o addr show ${1:+dev} ${1:+"$1"} 2>/dev/null | awk '
+        ($3 == "inet" || $3 == "inet6") && / scope global / {
+            split($4, a, "/")
+            if (a[1] !~ /^(127\.|169\.254\.|fe80:|::1$)/) list = list (list == "" ? "" : ", ") a[1]
+        }
+        END {if (list != "") print list}' || :
+}
+# Prints the addresses a technician can read to somebody on the phone
+# (fogproject#4012): those of the interface that reaches the server, else of
+# every interface. No address prints nothing. It runs on the error screens, so
+# no failed command may end the script, also with "set -e".
+# Only a numeric web= host picks the interface. A host name needs a DNS lookup,
+# and that can block.
+clientAddresses() {
+    local server="${web-}" iface="" found=""
+    server=${server#*://}
+    server=${server%%/*}
+    if [[ $server =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})(:[0-9]+)?$ || $server =~ ^\[([0-9A-Fa-f:.]+)\](:[0-9]+)?$ ]]; then
+        iface=$(ip -o route get "${BASH_REMATCH[1]}" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}') || :
+        [[ -z $iface ]] || found=$(interfaceAddresses "$iface") || :
+    fi
+    # A client that has the server's own address by mistake gets "dev lo" here.
+    # That is when a technician needs the address most, so list them all.
+    [[ -n $found ]] || found=$(interfaceAddresses) || :
+    [[ -z $found ]] || echo "$found"
+}
+# The screen line for clientAddresses(). No address, no line.
+printClientAddresses() {
+    local addresses=""
+    addresses=$(clientAddresses) || :
+    [[ -z $addresses ]] || echo "   IP Address: $addresses"
 }
 # Gets all system mac addresses except for loopback
 #getMACAddresses() {
@@ -416,6 +452,11 @@ expandPartition() {
         debugPause
         return
     fi
+    if isClearKeyPart "$part"; then
+        echo " * Not expanding ($part) BitLocker partition, read only"
+        debugPause
+        return
+    fi
     local fstype=""
     fsTypeSetting $part
     case $fstype in
@@ -547,10 +588,110 @@ expandPartition() {
 isBitlockedPartition() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    local is_bitlocked=$(dd if=$part bs=512 count=1 2>&1 | grep -ie '-FVE-FS-')
-    if [[ -n $is_bitlocked ]]; then
+    if hasBitlockerSignature "$part"; then
         handleError "Found bitlocker signature in partition $part header. Please disable BITLOCKER before capturing an image. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
+}
+# Succeeds when sector 0 of the partition has the bitlocker signature. Stops when
+# the read fails: "no signature" would let a raw copy of an encrypted partition
+# into the image.
+#
+# $1 is the partition
+hasBitlockerSignature() {
+    dd if=$1 bs=512 count=1 2>/tmp/sector0.txt >/tmp/sector0.bin || handleError "Could not read the first sector of $1, so FOS cannot tell if BitLocker is on it. Check the disk. (${FUNCNAME[0]})\n   Info: $(cat /tmp/sector0.txt)\n   Args Passed: $*"
+    grep -qie '-FVE-FS-' /tmp/sector0.bin
+}
+# Clear key BitLocker partitions (fogproject#3764). Windows leaves the key of a
+# prepared or suspended BitLocker volume on the disk, unprotected. A capture
+# reads such a partition through a read-only mapping and never writes to it.
+#
+# clearKeyParts: the partitions checkCaptureBitlocker accepted
+# clearKeyOpen:  the name of the mapping that is open now, empty for none
+clearKeyParts=""
+clearKeyOpen=""
+# Succeeds when the capture reads the partition through a clear key mapping
+#
+# $1 is the partition
+isClearKeyPart() {
+    [[ " $clearKeyParts " == *" $1 "* ]]
+}
+# Opens the read-only mapping of a partition and sets clearKeyMap to its device.
+# Asks for no key: stdin is empty, so cryptsetup fails without a clear key. Its
+# messages go to /tmp/cryptsetup.txt.
+# The mapping keeps the disk busy. Close it before the partition table changes.
+#
+# $1 is the partition
+openClearKeyPart() {
+    local name="fogbitlk-${1##*/}"
+    clearKeyMap="/dev/mapper/$name"
+    # Left over from an earlier try
+    [[ -e $clearKeyMap ]] && cryptsetup close "$name" >/dev/null 2>&1
+    cryptsetup open --type bitlk --readonly "$1" "$name" </dev/null >/tmp/cryptsetup.txt 2>&1 || return 1
+    clearKeyOpen="$name"
+}
+# Closes the open mapping, if any. It also runs from handleError, so it must not
+# call handleError.
+closeClearKeyPart() {
+    [[ -z $clearKeyOpen ]] && return 0
+    cryptsetup close "$clearKeyOpen" >/tmp/cryptsetup.txt 2>&1 || return 1
+    clearKeyOpen=""
+}
+# Closes every mapping that an earlier capture left open, for example after
+# Ctrl-C in a debug task. It must run before the first runPartprobe, which fails
+# while the disk is busy.
+closeStaleClearKeyParts() {
+    local map=""
+    for map in /dev/mapper/fogbitlk-*; do
+        [[ -e $map ]] || continue
+        cryptsetup close "${map##*/}" >/tmp/cryptsetup.txt 2>&1 || handleError "Could not close ${map##*/}, which an earlier capture left open (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    done
+}
+# Capture only. Lets a partition with no BitLocker pass, accepts one that opens
+# with its clear key, and stops the capture for any other.
+#
+# $1 is the partition
+checkCaptureBitlocker() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    hasBitlockerSignature "$part" || return 0
+    local found="Found bitlocker signature in partition $part header."
+    local reason=""
+    if ! openClearKeyPart "$part"; then
+        reason=$(cat /tmp/cryptsetup.txt)
+        case $reason in
+            *dm-zero*)
+                reason="This FOS kernel has no dm-zero support, which FOS needs to read the partition. Update the FOS kernel, or turn BitLocker off in Windows."
+                ;;
+            *"cannot be activated"*)
+                reason="Windows is still encrypting or decrypting it. Wait until Windows is done, then capture again."
+                ;;
+            *"Nothing to read on input"*)
+                reason="BitLocker is active. Please disable BITLOCKER, or suspend it, before capturing an image."
+                ;;
+            *)
+                reason="FOS cannot open it. Please disable BITLOCKER before capturing an image.\n   Info: $reason"
+                ;;
+        esac
+        handleError "$found $reason (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    local fstype=""
+    fsTypeSetting "$clearKeyMap"
+    [[ $fstype != ntfs ]] && handleError "$found It opens without a key, but it holds no NTFS. Please disable BITLOCKER before capturing an image. (${FUNCNAME[0]})\n   Args Passed: $*"
+    # A read-only mount does not check for hibernation. ntfscat reads the volume
+    # without a mount, and refuses one that is marked dirty, as partclone does.
+    # A hibernation file in use starts with "hibr" or "HIBR", or is shorter than
+    # its 4096 byte header on a non-system partition (as ntfs-3g.probe decides).
+    local hibernated=$(ntfscat "$clearKeyMap" hiberfil.sys 2>/tmp/ntfscat.txt | head -c 4096 | od -An -v -tx1 | tr -d ' \n')
+    if [[ -z $hibernated ]]; then
+        grep -q "Couldn't open inode: No such file" /tmp/ntfscat.txt || handleError "$found FOS cannot check that Windows on it is shut down. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/ntfscat.txt)\n   Args Passed: $*"
+    elif [[ $hibernated == @(68696272|48494252)* || ${#hibernated} -lt 8192 ]]; then
+        handleError "$found Windows on it is hibernated or used Fast Startup. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    closeClearKeyPart || handleError "$found FOS could not close it again (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    clearKeyParts="$clearKeyParts $part"
+    echo " * BitLocker is not active on $part. FOS captures it without a key. The image is not encrypted."
+    [[ $imgType == [Nn] ]] && echo " * $part keeps its size in this capture."
+    debugPause
 }
 # Gets the filesystem type of the partition passed
 #
@@ -558,6 +699,11 @@ isBitlockedPartition() {
 fsTypeSetting() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # The image of a clear key partition holds the plain NTFS
+    if isClearKeyPart "$part"; then
+        fstype="ntfs"
+        return
+    fi
     local blk_fs=$(blkid -po udev $part | awk -F= '/FS_TYPE=/{print $2}')
     case $blk_fs in
         apfs)
@@ -741,6 +887,9 @@ movePartition() {
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
     # Skip if we don't know about the previous partition, e.g. call on the very first partition
     [[ -z $prevPart ]] && return
+    # Its table entry never moves: an error or a power loss before the table is
+    # put back would leave Windows unable to find the volume (ADR-0028).
+    isClearKeyPart "$part" && return
     local disk=""
     getDiskFromPartition "$part"
     local tmp_file1="/tmp/move1.$$"
@@ -807,6 +956,11 @@ shrinkPartition() {
     local fstype=""
     fsTypeSetting "$part"
     echo "$part $fstype" >> $fstypefile
+    if isClearKeyPart "$part"; then
+        echo " * Not shrinking ($part) BitLocker partition, read only"
+        debugPause
+        return
+    fi
     local size=0
     local tmpoutput=""
     local sizentfsresize=0
@@ -1037,6 +1191,7 @@ shrinkPartition() {
 resetFlag() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    isClearKeyPart "$part" && return
     local fstype=""
     fsTypeSetting "$part"
     case $fstype in
@@ -1510,8 +1665,10 @@ readContentValues() {
     local reUrl='^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?/([A-Za-z0-9._~-]+/)*service/content\.php$'
     local rePin='^[A-Za-z0-9+/]{43}=$'
     local reHex='^[0-9a-f]{64}$'
-    local line="" name="" val="" n="" q="'"
-    local url="" pin="" token="" digest=""
+    local name="" n="" q="'"
+    # +x: see contentRefetch().
+    local +x line="" val="" token=""
+    local url="" pin="" digest=""
     local nurl=0 npin=0 ntoken=0 ndigest=0 nempty=0 bad=0 present=0
     local expectedDigest=$(($# - 3))
     local shellError="The shell cannot hold the server's HTTPS upload values, and the server may hold an upload token. The capture stops."
@@ -1949,9 +2106,13 @@ contentIsStream() {
 # the values are set but not usable (fail closed: only four empty values mean
 # NFS).
 contentRefetch() {
+    # +x: a kernel-line variable of this name is exported, and a local keeps
+    # that. This one holds the token.
+    local +x firmwareContent=""
+    [[ $fwContentAdmission == 1 ]] && firmwareContent="&firmwarecontent=1$(reportTokenField)"
     rm -f /tmp/fogcontent.vars /tmp/fogcontent.hdr
     clearContentVars
-    if ! fetchHostInfo strict "&taskinfo=1&content=1"; then
+    if ! fetchHostInfo strict "&taskinfo=1&content=1$firmwareContent"; then
         rm -f /tmp/hinfo.txt
         return 1
     fi
@@ -2449,12 +2610,12 @@ writeImage()  {
         5|6)
             # ZSTD Compressed image.
             echo " * Imaging using Partclone (zstd)"
-            zstdmt -dc </tmp/pigz1 | partclone.restore -n "Storage Location $storage, Image name $img" --ignore_crc -O ${target} -Nf 1
+            zstdmt -dc </tmp/pigz1 | partclone.restore --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" --ignore_crc -O ${target} -Nf 1
             ;;
         3|4)
             # Uncompressed partclone
             echo " * Imaging using Partclone (uncompressed)"
-            cat </tmp/pigz1 | partclone.restore -n "Storage Location $storage, Image name $img" --ignore_crc -O ${target} -Nf 1
+            cat </tmp/pigz1 | partclone.restore --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" --ignore_crc -O ${target} -Nf 1
             # If this fails, try from compressed form.
             #[[ ! $? -eq 0 ]] && zstdmt -dc </tmp/pigz1 | partclone.restore --ignore_crc -O ${target} -N -f 1 || true
             ;;
@@ -2468,17 +2629,15 @@ writeImage()  {
             # GZIP Compressed partclone
             echo " * Imaging using Partclone (gzip)"
             #zstdmt -dc </tmp/pigz1 | partclone.restore -n "Storage Location $storage, Image name $img" --ignore_crc -O ${target} -N -f 1
-            pigz -dc </tmp/pigz1 | partclone.restore -n "Storage Location $storage, Image name $img" --ignore_crc -O ${target} -N -f 1
+            pigz -dc </tmp/pigz1 | partclone.restore --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" --ignore_crc -O ${target} -N -f 1
             # If this fails, try uncompressed form.
             #[[ ! $? -eq 0 ]] && cat </tmp/pigz1 | partclone.restore -O ${target} --ignore_crc -N -f 1 || true
             ;;
         *)
-            # No reader opened the FIFO, so the HTTPS writer is blocked on its
-            # open and a wait would hang the task forever. End it and fail.
-            if [[ -n $ctWriter ]]; then
-                kill "$ctWriter" 2>/dev/null
-                handleError "Unknown image format $format (${FUNCNAME[0]})\n   Args Passed: $*"
-            fi
+            # No reader opened the FIFO, so nothing was written, and the HTTPS
+            # writer is blocked on its open: a wait would hang the task forever.
+            [[ -n $ctWriter ]] && kill "$ctWriter" 2>/dev/null
+            handleError "Unknown image format $format (${FUNCNAME[0]})\n   Args Passed: $*"
             ;;
     esac
     exitcode=$?
@@ -2609,84 +2768,283 @@ makeAllSwapSystems() {
 }
 # Changes the hostname on windows systems
 #
+# The image is on the disk already. So a failure here is a line on the console
+# and in the task log, and the deploy goes on.
+#
 # $1 = Partition
 changeHostname() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $hostname || $hostearly -eq 0 ]] && return
-    local reg_hostname_keys=(
-        "\ControlSet001\Services\Tcpip\Parameters\NV Hostname"
-        "\ControlSet001\Services\Tcpip\Parameters\Hostname"
-        "\ControlSet001\Services\Tcpip\Parameters\NV HostName"
-        "\ControlSet001\Services\Tcpip\Parameters\HostName"
-        "\ControlSet001\Control\ComputerName\ActiveComputerName\ComputerName"
-        "\ControlSet001\Control\ComputerName\ComputerName\ComputerName"
-        "\ControlSet001\services\Tcpip\Parameters\NV Hostname"
-        "\ControlSet001\services\Tcpip\Parameters\Hostname"
-        "\ControlSet001\services\Tcpip\Parameters\NV HostName"
-        "\ControlSet001\services\Tcpip\Parameters\HostName"
-        "\CurrentControlSet\Services\Tcpip\Parameters\NV Hostname"
-        "\CurrentControlSet\Services\Tcpip\Parameters\Hostname"
-        "\CurrentControlSet\Services\Tcpip\Parameters\NV HostName"
-        "\CurrentControlSet\Services\Tcpip\Parameters\HostName"
-        "\CurrentControlSet\Control\ComputerName\ActiveComputerName\ComputerName"
-        "\CurrentControlSet\Control\ComputerName\ComputerName\ComputerName"
-        "\CurrentControlSet\services\Tcpip\Parameters\NV Hostname"
-        "\CurrentControlSet\services\Tcpip\Parameters\Hostname"
-        "\CurrentControlSet\services\Tcpip\Parameters\NV HostName"
-        "\CurrentControlSet\services\Tcpip\Parameters\HostName"
-    )
+    local regfile="" failed=""
     dots "Mounting directory"
-    if [[ ! -d /ntfs ]]; then
-        mkdir -p /ntfs >/dev/null 2>&1
-        if [[ ! $? -eq 0 ]]; then
-            echo "Failed"
-            debugPause
-            handleError " * Could not create mount location (${FUNCNAME[0]})\n    Args Passed: $*"
-        fi
-    fi
+    mkdir -p /ntfs >/dev/null 2>&1
     umount /ntfs >/dev/null 2>&1
-    ntfs-3g -o remove_hiberfile,rw $part /ntfs >/tmp/ntfs-mount-output 2>&1
-    checkStatus $? "done-pause" " * Could not mount $part (${FUNCNAME[0]})\n    Args Passed: $*\n    Reason: $(cat /tmp/ntfs-mount-output | tr -d \\0)"
-    if [[ ! -f /usr/share/fog/lib/EOFREG ]]; then
-        case $osClass in
-            xp)
-                regfile="$REG_LOCAL_MACHINE_XP"
-                ;;
-            vista|winother|win7|winmodern)
-                regfile="$REG_LOCAL_MACHINE_7"
-                ;;
-        esac
-        local regkey
-        {
-            for regkey in "${reg_hostname_keys[@]}"; do
-                echo "ed $regkey"
-                echo "$hostname"
-            done
-            echo "q"
-            echo "y"
-            echo
-        } >/usr/share/fog/lib/EOFREG
+    if ! ntfs-3g -o remove_hiberfile,rw "$part" /ntfs >/tmp/ntfs-mount-output 2>&1; then
+        echo "Failed"
+        debugPause
+        failed="Could not mount $part: $(tr -d '\0' < /tmp/ntfs-mount-output)"
+        echo " * Failed to change hostname. $failed"
+        reportToServer warning "Failed to change hostname. ${failed//\\/\\\\}"
+        return 0
     fi
+    echo "Done"
+    debugPause
+    case $osClass in
+        xp)
+            regfile="$REG_LOCAL_MACHINE_XP"
+            ;;
+        vista|winother|win7|winmodern)
+            regfile="$REG_LOCAL_MACHINE_7"
+            ;;
+    esac
     if [[ -e $regfile ]]; then
         dots "Changing hostname"
-        reged -e $regfile < /usr/share/fog/lib/EOFREG >/dev/null 2>&1
-        case $? in
-            [0-2])
-                echo "Done"
-                debugPause
-                ;;
-            *)
-                echo "Failed"
-                debugPause
-                umount /ntfs >/dev/null 2>&1
-                echo " * Failed to change hostname"
-                return
-                ;;
-        esac
+        if setHostnameInHive "$regfile" "$hostname"; then
+            echo "Done"
+        else
+            echo "Failed"
+            failed=1
+        fi
+        debugPause
     fi
-    rm -rf /usr/share/fog/lib/EOFREG
     umount /ntfs >/dev/null 2>&1
+    if [[ -n $failed ]]; then
+        echo " * Failed to change hostname"
+        reportToServer warning "Failed to change hostname on $part"
+    fi
+    return 0
+}
+# Runs reged commands on a registry hive.
+#
+# Sets regOut to the text that reged printed. Returns the exit status of reged:
+# 2 when it wrote the hive, 0 when it wrote nothing, 1 when it could not open
+# the hive. Another status is a run that did not end by itself.
+#
+# The commands must hold a q. At the end of its input reged runs the last
+# command again, without end. The limits on the time and on the output are for
+# a hive that makes it loop all the same.
+#
+# $1 is the hive, the rest are the commands
+regedRun() {
+    local hive="$1"
+    shift
+    regOut=$(
+        printf '%s\n' "$@" 2>/dev/null | timeout -k 2 30 reged -e "$hive" 2>/dev/null | head -c 65536
+        exit "${PIPESTATUS[1]}"
+    )
+}
+# Reads a DWORD from regOut, where the reged command "hex <name>" printed it.
+# Not "cat <name>": it prints only the low 16 bits.
+#
+# Sets regValue to the number, or to nothing when there is no such DWORD.
+#
+# $1 is the name of the value
+regedDword() {
+    local re="Value <$1> of type REG_DWORD \(4\), data length 4 \[0x4\]"$'\n'":00000  ([0-9A-F]{2}) ([0-9A-F]{2}) ([0-9A-F]{2}) ([0-9A-F]{2}) "
+    regValue=""
+    [[ $regOut =~ $re ]] && regValue=$((16#${BASH_REMATCH[4]}${BASH_REMATCH[3]}${BASH_REMATCH[2]}${BASH_REMATCH[1]}))
+    return 0
+}
+# Reads a string value from regOut, where the reged command "hex <name>" printed
+# it.
+#
+# Sets regValue to its bytes as hex, with no blanks, and returns 0. An empty
+# value has no bytes. Returns 1 when there is no such value, and 2 when it is
+# not a string.
+#
+# $1 is the name of the value
+regedString() {
+    local line="" on=0
+    regValue=""
+    [[ $regOut == *"No such value <$1>"* ]] && return 1
+    [[ $regOut == *"Value <$1> has zero length"* ]] && return 0
+    [[ $regOut == *"Value <$1> of type REG_SZ (1),"* || $regOut == *"Value <$1> of type REG_EXPAND_SZ (2),"* ]] || return 2
+    while IFS= read -r line; do
+        if [[ $line == *"Value <$1> of type"* ]]; then
+            on=1
+        elif [[ $on -eq 1 && $line == :* ]]; then
+            # ":00000  " and 16 bytes of 3 characters, then the same as text
+            line="${line:8:48}"
+            regValue+="${line// /}"
+        else
+            on=0
+        fi
+    done <<< "$regOut"
+}
+# Returns 0 when "cd <key>" from the root key reached that key.
+#
+# Test it before a write. After a cd that fails, reged stays in the key where it
+# was, and a write goes there. The prompt names the current key. cd also takes
+# the start of a name, so the whole name counts. In a long path the prompt shows
+# "(...)" for the first name.
+#
+# $1 is the key, from the root
+regedAt() {
+    [[ $regOut == *$'\n'"$1> "* || $regOut == *$'\n'"(...)\\${1#\\*\\}> "* ]]
+}
+# Sets controlSet to the control set that this Windows starts with, such as
+# ControlSet001. It is 001 when the hive does not say. Returns 1 when reged
+# cannot read the hive.
+#
+# $1 is the hive
+regedControlSet() {
+    regedRun "$1" 'cd \Select' 'hex Current' q || return 1
+    regedDword Current
+    printf -v controlSet 'ControlSet%03d' "${regValue:-1}"
+}
+# Sets the host name in a SYSTEM hive, in the control set that this Windows
+# starts with and in ControlSet001.
+#
+# It changes only a value that is there. Returns 0 only when each of them reads
+# back as the new name, and the first of the two sets has at least one. Names that
+# are right already need no write.
+#
+# $1 is the hive, $2 the host name
+setHostnameInHive() {
+    local hive="$1" name="$2"
+    local regOut="" regValue="" controlSet="" want=""
+    local hostnameEdits=() hostnameFound=0
+    # A string in a hive is UTF-16 with a zero at the end.
+    want=$(printf '%s\0' "$name" | od -An -v -tx1 | tr -d ' \n' | sed 's/../&00/g')
+    regedControlSet "$hive" || return 1
+    hostnameReadHive "$hive" "$name" "${want^^}" || return 1
+    if [[ ${#hostnameEdits[@]} -gt 0 ]]; then
+        regedRun "$hive" "${hostnameEdits[@]}" q y
+        [[ $? -eq 2 ]] || return 1
+        hostnameReadHive "$hive" "$name" "${want^^}" || return 1
+    fi
+    [[ $hostnameFound -gt 0 && ${#hostnameEdits[@]} -eq 0 ]]
+}
+# Compares the host name values of a SYSTEM hive with the new name.
+#
+# Sets hostnameFound to the number of values in the control set that this Windows
+# starts with, and hostnameEdits to the reged commands for the values that
+# differ, in both sets. Returns 1 when it cannot tell.
+#
+# $1 is the hive, $2 the host name, $3 the bytes of its value as hex
+hostnameReadHive() {
+    local hive="$1" name="$2" want="$3"
+    local set="" key="" value="" keyEdits=() values=()
+    hostnameEdits=()
+    hostnameFound=0
+    for set in $(printf '%s\n' "$controlSet" ControlSet001 | uniq); do
+        # Key names in reged are case sensitive, and Windows has used both.
+        for key in 'Services\Tcpip\Parameters' 'services\Tcpip\Parameters' \
+            'Control\ComputerName\ActiveComputerName' 'Control\ComputerName\ComputerName'; do
+            key="\\$set\\$key"
+            values=(ComputerName)
+            [[ $key == *Parameters ]] && values=('NV Hostname' Hostname 'NV HostName' HostName)
+            regedRun "$hive" "cd $key" "${values[@]/#/hex }" q || return 1
+            regedAt "$key" || continue
+            keyEdits=()
+            for value in "${values[@]}"; do
+                regedString "$value"
+                case $? in
+                    1)
+                        continue
+                        ;;
+                    2)
+                        # ed asks other questions for another type.
+                        return 1
+                        ;;
+                esac
+                [[ $set == "$controlSet" ]] && hostnameFound=$((hostnameFound + 1))
+                [[ $regValue == "$want" ]] || keyEdits+=("ed $value" "$name")
+            done
+            # ed takes the next line as the new string only when the value is
+            # there. Without the value, the host name is the next command.
+            [[ ${#keyEdits[@]} -gt 0 ]] && hostnameEdits+=("cd $key" "${keyEdits[@]}")
+        done
+    done
+    return 0
+}
+# Sets HiberbootEnabled to 0 in a SYSTEM hive.
+#
+# Returns 0 only when the value reads back as 0. A value that is 0 already
+# needs no write.
+#
+# $1 is the hive
+setHiberbootOff() {
+    local hive="$1"
+    local key="" regOut="" regValue="" controlSet=""
+    regedControlSet "$hive" || return 1
+    key="\\$controlSet\\Control\\Session Manager\\Power"
+    regedRun "$hive" "cd $key" 'hex HiberbootEnabled' q || return 1
+    regedAt "$key" || return 1
+    regedDword HiberbootEnabled
+    [[ $regValue == 0 ]] && return 0
+    # A value of another type: ed asks other questions for it.
+    [[ -z $regValue && $regOut != *"No such value <HiberbootEnabled>"* ]] && return 1
+    # nv makes the value. When it is there, nv only says so.
+    regedRun "$hive" "cd $key" 'nv 4 HiberbootEnabled' 'ed HiberbootEnabled' 0 q y
+    [[ $? -eq 2 ]] || return 1
+    regedRun "$hive" "cd $key" 'hex HiberbootEnabled' q || return 1
+    regedDword HiberbootEnabled
+    [[ $regValue == 0 ]]
+}
+# Sets parts to the partitions that this deploy wrote. After an MBR only deploy
+# there are none.
+#
+# A step after the restore mounts only these. The mount removes a hibernation
+# file, and another partition can hold a Windows that this deploy did not write.
+# A raw image is the whole of $hd, so restoredParts names the disk. $disks can
+# name more disks than that.
+deployedPartitions() {
+    parts=""
+    if [[ $imgType != dd ]]; then
+        parts="$restoredParts"
+    elif [[ -n $hd && " $restoredParts " == *" $hd "* ]]; then
+        getPartitions "$hd"
+    fi
+    return 0
+}
+# Turns off Fast Startup in the Windows that this deploy wrote, so that its
+# shutdown is a full shutdown. Only with faststartupoff=1. The WinPE script does
+# the same for a WIM image (fogproject#3790).
+#
+# Nothing here calls checkStatus, handleError or handleWarning: a failure is a
+# line on the console and in the task log, never a failed or a held deploy.
+turnOffFastStartup() {
+    [[ $faststartupoff == 1 ]] || return 0
+    [[ $osClass == @(vista|winother|win7|winmodern) ]] || return 0
+    [[ $imgPartitionType == mbr ]] && return 0
+    local parts="" part="" fstype=""
+    local found=0 failed="" unmounted=""
+    deployedPartitions
+    mkdir -p /ntfs >/dev/null 2>&1
+    for part in $parts; do
+        fsTypeSetting "$part"
+        [[ $fstype == ntfs ]] || continue
+        umount /ntfs >/dev/null 2>&1
+        if ! ntfs-3g -o remove_hiberfile,rw "$part" /ntfs >/dev/null 2>&1; then
+            unmounted="$unmounted $part"
+            continue
+        fi
+        if [[ -f $REG_LOCAL_MACHINE_7 ]]; then
+            found=1
+            dots "Turning off Fast Startup ($part)"
+            if setHiberbootOff "$REG_LOCAL_MACHINE_7"; then
+                echo "Done"
+            else
+                echo "Failed"
+                failed="$failed $part"
+            fi
+            debugPause
+        fi
+        umount /ntfs >/dev/null 2>&1
+    done
+    [[ -n $failed ]] && fastStartupWarn "The registry could not be changed:$failed"
+    [[ $found -eq 0 ]] && fastStartupWarn "No Windows found on the deployed partitions${unmounted:+. Could not mount:$unmounted}"
+    return 0
+}
+# Says that Fast Startup was not turned off, on the console and in the task log.
+#
+# $1 is the reason
+fastStartupWarn() {
+    local str="Fast Startup was not turned off. $1"
+    echo " * $str"
+    reportToServer warning "$str"
 }
 # Fixes windows 7/8 boot, though may need
 #    to be updated to only impact windows 7
@@ -2747,6 +3105,7 @@ fixWin7boot() {
 clearMountedDevices() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    isClearKeyPart "$part" && return
     if [[ ! -d /ntfs ]]; then
         mkdir -p /ntfs >/dev/null 2>&1
         case $? in
@@ -2781,9 +3140,19 @@ clearMountedDevices() {
                         umount /ntfs >/dev/null 2>&1
                         return
                     fi
+                    # reged exits 2 when it wrote the hive, 0 when it wrote nothing,
+                    # and 1 when it could not open the hive. Today it always
+                    # writes nothing: its command is delallv, not dellallv. This
+                    # is the source computer, so the right name would delete its
+                    # drive letters. That needs a decision, not a typo fix.
                     reged -e $REG_LOCAL_MACHINE_7 </usr/share/fog/lib/EOFMOUNT >/dev/null 2>&1
                     case $? in
-                        [0-2])
+                        0)
+                            echo "Nothing changed"
+                            debugPause
+                            umount /ntfs >/dev/null 2>&1
+                            ;;
+                        2)
                             echo "Done"
                             debugPause
                             umount /ntfs >/dev/null 2>&1
@@ -2807,6 +3176,7 @@ clearMountedDevices() {
 removePageFile() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    isClearKeyPart "$part" && return
     local fstype=""
     fsTypeSetting "$part"
     [[ ! $ignorepg -eq 1 ]] && return
@@ -2858,6 +3228,15 @@ removePageFile() {
             esac
             ;;
     esac
+}
+# Prints what to do when ntfs-3g refused a partition because Windows still has
+# changes for it in its cache. remove_hiberfile does not help there. Prints
+# nothing for any other error.
+#
+# $1 is the file with the messages of ntfs-3g
+windowsCacheHelp() {
+    grep -qi "kept in Windows cache" "$1" 2>/dev/null || return 0
+    printf '%s' '\n\n   Windows was shut down with Fast Startup, is hibernated, or did not shut down cleanly.\n   Start Windows, then restart it or run "shutdown /s /t 0", and capture again.\n   To avoid this, turn off Fast Startup in Windows.'
 }
 # Sets OS mbr, as needed, and returns the Name
 #    based on the OS id passed.
@@ -3730,7 +4109,38 @@ firmwareScanPost() {
 # twice with the same token. Prints Done, or Skipped and one reason line; a post
 # that fails never ends the task. A 403 (no valid token) takes the same line.
 firmwareSend() {
+    if _firmwarePost "$1"; then
+        echo "Done"
+    else
+        echo "Skipped"
+        echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
+    fi
+    debugPause
+}
+# Report a fresh read-only scan after Core prepared the deployment and FOS
+# finished any firmware update or reboot. The caller still needs admission. When
+# it returns 1, serverReason or else fwScanWhy says why.
+firmwareVerificationPost() {
+    local fw
+    serverStatus=000
+    # An earlier call can have left one, and it would hide the scan's reason.
+    serverReason=""
+    firmwareScan || return 1
+    if ! fw=$(printf '%s' "$fwScan" | jq -ce 'del(.Devices[].Releases) | select(.Devices | length > 0)'); then
+        fwScanWhy="fwupd found no device with firmware"
+        return 1
+    fi
+    _firmwarePost "$fw" final && return 0
+    fwScanWhy="the server's reply was \"${serverBody:0:60}\""
+    return 1
+}
+# Post either the advisory inventory or a final deployment observation.
+_firmwarePost() {
     local fwpost=/tmp/fog.firmware.post
+    local expected='##'
+    if [[ ${2:-} == final ]]; then
+        expected='##@OBSERVED'
+    fi
     # The body goes through a file, never an argument. Linux caps one
     # argument at 128 KB, and a host with many devices (a dock, Thunderbolt)
     # can pass that. urlEncode hands its value to jq as an argument, and
@@ -3745,17 +4155,14 @@ firmwareSend() {
         else
             reportTokenField
         fi
+        if [[ ${2:-} == final ]]; then
+            printf '&firmware_verification=final'
+        fi
     } > "$fwpost"
     # One attempt, no retry: callServer returns non-zero on a 404 (a server
     # without service/firmware.php) and on a network error, and neither stops
     # the task.
-    if callServer "${web}service/firmware.php" "@$fwpost" && [[ $serverBody == "##" ]]; then
-        echo "Done"
-    else
-        echo "Skipped"
-        echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
-    fi
-    debugPause
+    callServer "${web}service/firmware.php" "@$fwpost" && [[ $serverBody == "$expected" ]]
 }
 # Sends the releases that fwupd offers, from the scan in $fwScan, before any
 # install (fogproject#2457 phase 3). Each device keeps its fields and carries a
@@ -3958,7 +4365,9 @@ diskSelfTest() {
 # (passed, hot, failing, unknown), $4 the self-test result, when there is one
 reportDiskHealth() {
     local disk="$1" source="$2" verdict="$3" selftest="${4-}"
-    local have_detail="" body="" tries=0 maxtries=3 maxtime=10 raw="" status="" reply="" why=""
+    # +x: see contentRefetch().
+    local +x body=""
+    local have_detail="" tries=0 maxtries=3 maxtime=10 raw="" status="" reply="" why=""
     [[ -z $web ]] && return 0
     [[ $source == deploy || $source == capture ]] && { maxtries=1; maxtime=5; }
     [[ ${dh_disk-} == "$disk" ]] && have_detail=1
@@ -4139,6 +4548,9 @@ completeTasking() {
             # it still has to complete there. Without a token there is nothing
             # to complete against.
             if [[ $hostless -eq 1 ]]; then
+                # After the post-download scripts, and before the completion
+                # post: the server drops a report with no active task.
+                turnOffFastStartup || :
                 # Dead UEFI boot entries (fogproject#3567). fog.download loads
                 # the function only with cleanbootentries=1. It comes before the
                 # completion post: the server drops a report with no active task.
@@ -4152,15 +4564,14 @@ completeTasking() {
             # remove_hiberfile (it removes hiberfil.sys). Osid 51 shares the
             # linux class with 50 and loses that mount. See ADR-0022.
             if [[ $osClass == @(xp|vista|winother|win7|winmodern|other) ]]; then
-                for disk in $disks; do
-                    getPartitions "$disk"
-                    for part in $parts; do
-                        fsTypeSetting "$part"
-                        [[ $fstype == ntfs ]] && changeHostname "$part"
-                    done
+                deployedPartitions
+                for part in $parts; do
+                    fsTypeSetting "$part"
+                    [[ $fstype == ntfs ]] && changeHostname "$part"
                 done
             fi
             # As in the hostless arm above.
+            turnOffFastStartup || :
             declare -F beCleanBootEntries >/dev/null && { beCleanBootEntries || :; }
             . /bin/fog.imgcomplete
             ;;
@@ -4172,11 +4583,16 @@ completeTasking() {
 correctVistaMBR() {
     local disk="$1"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # The correction is for the partition entry of an MBR disk. On a GPT disk
+    # that entry is the protective one (type ee) and must stay as it is.
+    [[ $(xxd -s 450 -l 1 -p "$disk" 2>/dev/null) == ee ]] && return 0
     dots "Correcting Vista MBR"
     dd if=$disk of=/tmp.mbr count=1 bs=512 >/dev/null 2>&1
     checkStatus $? "silent" "Could not create backup (${FUNCNAME[0]})\n   Args Passed: $*"
-    xxd /tmp.mbr /tmp.mbr.txt >/dev/null 2>&1
-    checkStatus $? "silent" "xxd command failed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # fogmbrfix counts characters and expects 7 digits before the colon. xxd
+    # prints 8 since vim 8, which moved every change to the wrong byte.
+    xxd /tmp.mbr 2>/dev/null | sed 's/^0\([0-9a-f]\{7\}:\)/\1/' > /tmp.mbr.txt
+    checkStatus "${PIPESTATUS[0]}" "silent" "xxd command failed (${FUNCNAME[0]})\n   Args Passed: $*"
     rm /tmp.mbr >/dev/null 2>&1
     checkStatus $? "silent" "Couldn't remove /tmp.mbr file (${FUNCNAME[0]})\n   Args Passed: $*"
     fogmbrfix /tmp.mbr.txt /tmp.mbr.fix.txt >/dev/null 2>&1
@@ -4262,6 +4678,7 @@ reportToServer() {
 #   serverBody    the response body, empty if there was none
 #   serverStatus  the HTTP status, 000 when curl never connected
 #   serverReason  a human-readable description, empty only on return 0
+#   serverCurlRc  the exit code of curl
 #   serverShutdown  0 or 1 from the X-FOG-Shutdown response header, "" when the
 #                   header is absent or not 0/1 (fogproject#2286)
 #   serverNext    "firmware" from the X-FOG-Next response header, "" when the
@@ -4280,12 +4697,15 @@ reportToServer() {
 # $4 "stdin" keeps sensitive POST data out of curl argv
 callServer() {
     local url="$1"
-    local data="${2-}"
+    # +x and export -n: see contentRefetch(). The data and the reply can hold a
+    # token or a password.
+    local +x data="${2-}"
     local -a limits=()
     [[ -z ${3-} ]] || limits=(--max-time "$3")
-    local raw=""
+    local +x raw=""
     local rc=0
     [[ -z $url ]] && handleError "No url passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    export -n serverBody
     serverBody=""
     serverStatus="000"
     serverReason=""
@@ -4310,6 +4730,7 @@ callServer() {
         raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
+    serverCurlRc=$rc
     if [[ $rc -eq 90 ]]; then
         # fog.curl's pinned mode: the server answered with a different key.
         serverReason="the TLS key of $url does not match fogpin= on the kernel command line (curl exit 90)"
@@ -4674,7 +5095,8 @@ reportTokenField() {
     local LC_ALL=C
     local file="/tmp/fogreport.vars"
     local re="^export fogreporttoken='[0-9a-f]{64}'\$"
-    local line="" val="" n=0
+    local +x line="" val=""
+    local n=0
     [[ -f $file && ! -L $file ]] || return 0
     while IFS= read -r line || [[ -n $line ]]; do
         n=$((n + 1))
@@ -4887,52 +5309,103 @@ installDebugSshKeys() {
 # because it can hold the AD join password; an older file is removed first so it
 # cannot keep a looser mode.
 #
+# With "&firmwarecontent=1" in $2 (a deploy whose firmware the server has just
+# verified) the post carries the report token of this boot, and only a reply
+# replaces it. So /tmp/fogreport.vars stays until a complete one arrives, and a
+# request with no complete reply is made again, four times in all: a reply that
+# was cut off counts as none. Every complete reply is final, also an HTTP error:
+# 409 is the server's refusal. That body goes in on stdin, so the token is in no
+# argument list.
+#
 # $1 is "strict" or empty
 # $2 is extra post data for hostinfo.php, starting with "&" (optional)
 fetchHostInfo() {
-    local key=""
+    # +x: see contentRefetch(). The key is the host's token.
+    local +x key="" lastkey=""
     local keyrc=0
+    local up="" tries=1 try=0 rc=0 admission=0
+    [[ $2 == *'&firmwarecontent=1'* ]] && admission=1 tries=4
     hostInfoMac=$(getMACAddresses)
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
-    callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)"
-    keyrc=$?
-    key="$serverBody"
-    # Said nothing at all when the key could not be fetched. The next call then
-    # posts an empty hosttoken, and whatever comes back is written to
-    # /tmp/hinfo.txt and SOURCED -- so a failure here surfaced much later, as
-    # missing kernel arguments rather than as a failed request.
-    [[ -z $key && $1 != strict ]] && echo " * Could not get this host's key: ${serverReason:-the server returned no key}"
-    [[ $1 == strict && ( $keyrc -ne 0 || ! $key =~ ^[0-9a-f]{128}$ ) ]] && return 1
-    rm -f /tmp/hinfo.txt /tmp/fogreport.vars
-    # Left as a raw curl deliberately: -o writes a file rather than returning a
-    # body, which is not what callServer is for.
-    # report=1 asks for the report token (fogproject#2549). Every call sends
-    # it: each hostinfo.php call replaces the task's token on the server.
-    # moveReportToken() takes it out of the reply before any caller reads it.
-    # The call that asks for an upload token (contentup=1) has its token taken
-    # out of the reply by moveReportToken(), into /tmp/fogcontentup.vars.
-    local up=""
-    if [[ $2 == *"&contentup=1"* ]]; then
-        up="up"
-        rm -f /tmp/fogcontentup.vars
-        # Set before the post: from here on the server may mint a token.
-        # loadTaskInfo() removes it once the reply is read; fog.upload stops
-        # the task while it is left (readContentUpVars()).
-        : > /tmp/fogcontentup.asked
-    fi
-    (
-        umask 077
-        fog.curl -Ls -o /tmp/hinfo.txt --data "sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1" "${web}service/hostinfo.php" -A ''
+    while [[ $try -lt $tries ]]; do
+        try=$((try + 1))
+        [[ $try -gt 1 ]] && usleep 2000000
+        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)"
+        keyrc=$?
+        key="$serverBody"
+        if [[ $admission -eq 1 ]]; then
+            hostInfoReplied "$serverCurlRc" || continue
+            # A key that reached no hostinfo.php is still locked, and the server
+            # gives no second one. So the key of the failed try is still good.
+            if [[ $key =~ ^[0-9a-f]{128}$ ]]; then
+                lastkey="$key"
+            elif [[ -n $lastkey ]]; then
+                key="$lastkey"
+                keyrc=0
+            fi
+        fi
+        # Said nothing at all when the key could not be fetched. The next call then
+        # posts an empty hosttoken, and whatever comes back is written to
+        # /tmp/hinfo.txt and SOURCED -- so a failure here surfaced much later, as
+        # missing kernel arguments rather than as a failed request.
+        [[ -z $key && $1 != strict ]] && echo " * Could not get this host's key: ${serverReason:-the server returned no key}"
+        [[ $1 == strict && ( $keyrc -ne 0 || ! $key =~ ^[0-9a-f]{128}$ ) ]] && return 1
+        rm -f /tmp/hinfo.txt
+        [[ $admission -eq 1 ]] || rm -f /tmp/fogreport.vars
+        # Left as a raw curl deliberately: -o writes a file rather than returning a
+        # body, which is not what callServer is for.
+        # report=1 asks for the report token (fogproject#2549). Every call sends
+        # it: each hostinfo.php call replaces the task's token on the server,
+        # except the image offer after a firmware check, which keeps it.
+        # moveReportToken() takes it out of the reply before any caller reads it.
+        # The call that asks for an upload token (contentup=1) has its token taken
+        # out of the reply by moveReportToken(), into /tmp/fogcontentup.vars.
+        if [[ $2 == *"&contentup=1"* ]]; then
+            up="up"
+            rm -f /tmp/fogcontentup.vars
+            # Set before the post: from here on the server may mint a token.
+            # loadTaskInfo() removes it once the reply is read; fog.upload stops
+            # the task while it is left (readContentUpVars()).
+            : > /tmp/fogcontentup.asked
+        fi
+        (
+            umask 077
+            # +x: a kernel-line variable of this name is exported, and a local
+            # keeps that. This one can hold the token.
+            local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
+            local flags=-Ls
+            local -a body=(--data "$post")
+            if [[ $admission -eq 1 ]]; then
+                flags=-fLs
+                body=(--data-binary @-)
+            fi
+            fog.curl "$flags" -o /tmp/hinfo.txt "${body[@]}" "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
+            rc=$?
+            if [[ $admission -eq 1 ]]; then
+                hostInfoReplied $rc || exit $rc
+                rm -f /tmp/fogreport.vars
+            fi
+            moveReportToken $up
+            exit $rc
+        )
         rc=$?
-        moveReportToken $up
-        exit $rc
-    )
-    # With "strict", a transfer that curl reports as failed is a failure even
-    # when it left a file: a reply cut off mid-stream can still carry the mac
-    # line and end inside a value.
-    [[ $? -ne 0 && $1 == strict ]] && return 1
-    [[ -f /tmp/hinfo.txt ]]
+        [[ $admission -eq 1 ]] && ! hostInfoReplied $rc && continue
+        # With "strict", a transfer that curl reports as failed is a failure even
+        # when it left a file: a reply cut off mid-stream can still carry the mac
+        # line and end inside a value.
+        [[ $rc -ne 0 && $1 == strict ]] && return 1
+        [[ -f /tmp/hinfo.txt ]]
+        return
+    done
+    rm -f /tmp/hinfo.txt
+    return 1
+}
+# True when curl's exit code $1 means that another try changes nothing: a
+# complete reply (0, or 22 for an HTTP error with -f), or 90 (fog.curl: not the
+# pinned TLS key).
+hostInfoReplied() {
+    [[ $1 -eq 0 || $1 -eq 22 || $1 -eq 90 ]]
 }
 # Fetches the secrets of the post-init and post-download scripts
 # (fogproject#2607). One POST to service/fossecrets.php, once per task, before
@@ -4949,7 +5422,9 @@ fetchHostInfo() {
 # check in setFosSecrets().
 fosSecretNameRe='[A-Z][A-Z0-9_]{0,63}'
 fetchFosSecrets() {
-    local body="" tok="" code="" m="${hostInfoMac:-${mac-}}"
+    # +x: see contentRefetch().
+    local +x body="" tok=""
+    local code="" m="${hostInfoMac:-${mac-}}"
     rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
     [[ -n ${web-} && -n $m ]] || return 0
     # HTTPS only: over http:// the token and every secret would cross the
@@ -4989,7 +5464,9 @@ fetchFosSecrets() {
 # sentinel keeps $(...) from stripping them); bash cannot hold a NUL byte, so
 # one is dropped. A value is never printed.
 setFosSecrets() {
-    local line="" name="" val=""
+    # +x: see contentRefetch().
+    local +x line="" val=""
+    local name=""
     fosSecretNames=()
     [[ -f /tmp/fogsecrets.vars && ! -L /tmp/fogsecrets.vars ]] || return 0
     while IFS= read -r line || [[ -n $line ]]; do
@@ -5028,6 +5505,10 @@ handleError() {
     local part=""
     # A dots() line is still open: close it so the banner starts on its own line.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
+    # An open clear key mapping keeps the disk busy
+    closeClearKeyPart
+    # Before the hybrid MBR: sfdisk writes the MBR of a GPT disk too.
+    restoreSourceTableOnError
     # fos#283: put back a hybrid MBR that a resizable capture made protective
     restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
@@ -5064,6 +5545,8 @@ handleError() {
                 ;;
         esac
     fi
+    # Last, so it is still on the screen while the computer waits (fogproject#4012).
+    printClientAddresses
     if [[ -z $isdebug ]]; then
         echo "##############################################################################"
         echo "#                                                                            #"
@@ -5091,6 +5574,8 @@ handleWarning() {
     echo "##############################################################################"
     echo -e "$str"
     reportToServer warning "$str"
+    # For the screen only, so it is not part of the report (fogproject#4012).
+    printClientAddresses
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                          Will continue in 1 minute                         #"
@@ -6210,6 +6695,11 @@ savePartition() {
         touch "$ebrfilename"
         return
     fi
+    local src="$part"
+    if isClearKeyPart "$part"; then
+        openClearKeyPart "$part" || handleError "Could not open the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+        src="$clearKeyMap"
+    fi
     case $fstype in
         swap)
             echo " * Saving swap partition UUID"
@@ -6224,7 +6714,7 @@ savePartition() {
             debugPause
             imgpart="$imagePath/d${disk_number}p${part_number}.img"
             uploadFormat "$fifoname" "$imgpart" bare
-            partclone.$fstype -n "Storage Location $storage, Image name $img" -cs $part -O $fifoname -Nf 1
+            partclone.$fstype --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" -cs $src -O $fifoname -Nf 1
             exitcode=$?
             wait $formatPID 2>/dev/null
             formatexit=$?
@@ -6248,7 +6738,7 @@ savePartition() {
             debugPause
             imgpart="$imagePath/d${disk_number}p${part_number}.img"
             uploadFormat "$fifoname" "$imgpart" bare
-            partclone.$fstype -n "Storage Location $storage, Image name $img" -cs $part -O $fifoname -Nf 1 -a0
+            partclone.$fstype --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" -cs $src -O $fifoname -Nf 1 -a0
             exitcode=$?
             wait $formatPID 2>/dev/null
             formatexit=$?
@@ -6269,6 +6759,7 @@ savePartition() {
             ;;
     esac
     rm -rf $fifoname >/dev/null 2>&1
+    closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
 }
 restorePartition() {
     local part="$1"
@@ -6378,17 +6869,23 @@ restorePartition() {
     [[ -d $imagePath ]] && lvmFileName "$imagePath" "$disk_number" "$part_number"
     if [[ -n $lvmfilename && -r $lvmfilename ]]; then
         restoreLVMPartition "$part" "$disk_number" "$imagePath" "$mc"
+        restoredParts="$restoredParts $part"
         runPartprobe "$disk"
         return
     fi
     ls $imgpart >/dev/null 2>&1
     if [[ ! $? -eq 0 ]]; then
+        # With one partition chosen, there is nothing else to restore.
+        [[ $imgPartitionType =~ ^[0-9]+$ ]] && handleError "The image has no file for the chosen partition $part_number ($part): $imgpart (${FUNCNAME[0]})\n   Args Passed: $*"
         EBRFileName "$imagePath" "$disk_number" "$part_number"
         [[ -e $ebrfilename ]] && echo " * Not deploying content of extended partition" || echo " * Partition File Missing: $imgpart"
         runPartprobe "$disk"
         return
     fi
     writeImage "$imgpart" "$part" "$mc"
+    # What this deploy wrote, for deployedPartitions() and for the check in
+    # fog.download that something was written. fog.download empties it first.
+    restoredParts="$restoredParts $part"
     runPartprobe "$disk"
     resetFlag "$part"
 }
@@ -6407,7 +6904,13 @@ runFixparts() {
         # fos#283 follow-up: repairing the source disk during a capture is the
         # default again, as it was before fos#284. The FOG server setting
         # FOG_CAPTURE_AUTO_REPAIR sends captureautorepair=0 to turn it off. An
-        # older FOG server sends no argument, so FOS repairs.
+        # older FOG server sends no argument, so FOS repairs. A disk with a clear
+        # key BitLocker partition is never repaired (ADR-0028).
+        local keyparts=$(tr ' ' '\n' <<< "$clearKeyParts" | grep -xE "${disk}p?[0-9]+" | tr '\n' ' ')
+        if [[ -n $keyparts ]]; then
+            handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair it, because the disk has a BitLocker partition ($(trim "$keyparts")) that FOS only reads. Repair the table with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or turn BitLocker off in Windows, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+            return 1
+        fi
         if ! captureAutoRepairEnabled; then
             handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
             return 1
@@ -6607,7 +7110,7 @@ savePartclone() {
     echo " * Using partclone.$pctype"
     debugPause
     uploadFormat "$fifoname" "$imgfile" bare
-    partclone.$pctype -n "Storage Location $storage, Image name $img" -cs $src -O $fifoname -Nf 1 $checksum
+    partclone.$pctype --json-status=/tmp/partclone.json -n "Storage Location $storage, Image name $img" -cs $src -O $fifoname -Nf 1 $checksum
     exitcode=$?
     wait $formatPID 2>/dev/null
     formatexit=$?
