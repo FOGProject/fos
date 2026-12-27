@@ -51,6 +51,7 @@ beginUpload() {
             for part in $parts; do
                 checkCaptureBitlocker "$part"
             done
+            checkSourceLuks $parts
             for part in $parts; do
                 checkHibernatedLinux "$part"
             done
@@ -245,6 +246,7 @@ beginUpload() {
             for part in $parts; do
                 checkCaptureBitlocker "$part"
             done
+            checkSourceLuks $parts
             for part in $parts; do
                 checkHibernatedLinux "$part"
             done
@@ -265,7 +267,7 @@ beginUpload() {
             for disk in $disks; do
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
                 getPartitions "$disk"
-                withparts="$withparts$parts"
+                withparts="$withparts${parts:+ $parts}"
                 for part in $parts; do
                     checkCaptureBitlocker "$part"
                 done
@@ -275,6 +277,7 @@ beginUpload() {
                 done
             done
             [[ -z $withparts ]] && handleError "No disk of this computer has partitions, so an All Disks image would be empty. FOS stored nothing. To capture one disk as it is, use an image of the type Raw Image. ($0)\n   Args Passed: $*"
+            checkSourceLuks $withparts
             # The first write to a disk. No disk may have a hibernated Linux
             for disk in $disks; do
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
@@ -333,6 +336,7 @@ beginUpload() {
 # The layer first: it keeps a clear key mapping open
 closeStaleLayer
 closeStaleClearKeyParts
+closeStaleLuks
 findHDDInfo
 # Record the SMART health of the disks this capture reads. Never warns or stops a capture (#2354)
 if [[ $imgType == mpa ]]; then
@@ -343,6 +347,7 @@ fi
 echo " * Now FOG will attempt to capture the image using Partclone"
 debugPause
 beginUpload
+forgetLuksPass
 # Send the small files the capture staged locally (d1.mbr, d1.partitions, ...).
 if contentUpOn; then
     echo " * Sending the image information files to the storage node"
