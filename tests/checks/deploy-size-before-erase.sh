@@ -174,15 +174,17 @@ restoreEBR() {
     [[ ! -s $2 ]] || dd if="$2" of="$DISK" bs="$(cat "$S/sector")" seek="$start" count=1 2>/dev/null
 }
 putDataBack() {
-    local number start length type file bytes split=""
+    local number start length type file full bytes split=""
     [[ $imgFormat == [246] ]] && split="*"
     restoredParts=""
     while builtin read -r number start length type; do
         [[ $type == [5f] ]] && continue
         length=$((length * $(cat "$S/sector")))
         if [[ -f $imagePath/d1p$number.lvm ]]; then
-            builtin read -r _ _ _ _ bytes < <(grep '^PV' "$imagePath/d1p$number.lvm")
-            [[ $length -ge $((bytes * 512)) ]] || handleError "LVM: partition $number is too small"
+            # LVM restores its metadata only when pe_start and all extents fit. With less, FOS
+            # makes the volume group again, if the image has a smaller size for it
+            builtin read -r _ _ _ full bytes < <(grep '^PV' "$imagePath/d1p$number.lvm")
+            [[ $length -ge $(((full + ${PE_START:-2048}) * 512)) || -n $bytes && $bytes -lt $full && $length -ge $((bytes * 512)) ]] || handleError "LVM: partition $number is too small"
         else
             file=$(ls "$imagePath/d1p$number.img"$split 2>/dev/null | head -n 1)
             [[ -n $file ]] || continue
@@ -644,6 +646,13 @@ deploy $((LOW * MIB)) "osid=50; osClass=linux"
 stopped "LVM: the partition is smaller than the smallest size in the sidecar"
 deploy $((141 * MIB)) "osid=50; osClass=linux"
 goes "LVM: just large enough"
+# A volume group that cannot get smaller also needs the 1 MiB before its first extent
+sed -i 's/696320/245760/' "$S/image/d1p2.lvm"
+deploy $((141 * MIB)) "osid=50; osClass=linux"
+stopped "LVM that cannot get smaller, MBR: no room for pe_start"
+check "   the need" "$(needed)" 142
+deploy $((142 * MIB)) "osid=50; osClass=linux"
+check "   a disk of the need works" "$RC" 0
 
 echo "=== 4. It goes on as before"
 for name in "dos last" "gpt windows"; do
@@ -759,7 +768,9 @@ lvm() {
     mbr gpt "$3"
     echo 1 > "$S/image/d1.fixed_size_partitions"
     content 1 20480
-    printf 'LVMFORMAT 2\nPV x /dev/sda2 %s %s\n' $(($1 * 2048)) $(($2 * 2048)) > "$S/image/d1p2.lvm"
+    # Without the 2048 sectors before the first extent, as pvs has it
+    printf 'LVMFORMAT 2\nPV x /dev/sda2 %s %s\n' $(($1 * 2048 - 2048)) $(($2 * 2048)) > "$S/image/d1p2.lvm"
+    printf '\t\t\tpe_start = 2048\n' > "$S/image/d1p2.lvm.vgcfg"
 }
 # entries <file>: the ID of the disk, and each partition without its place
 entries() { sed -n 's/^label-id/&/p; s/^[^ ]*\([0-9]\) : .*size= *[0-9]*,/\1/p' "$1"; }
@@ -811,6 +822,25 @@ stopped "the volume group needs 150 MiB, and the minimum table has 120"
 need=$(needed)
 deploy $((${need:-0} * MIB)) "$SETUP"
 check "   a disk of the need works, 1 MiB more than the volume group and the ESP" "$need $RC" "172 0"
+# full <name> <pe_start> <MiB>: 94 extents of 4 MiB, all in use. The need, and that it is right
+full() {
+    deploy $(($3 * MIB - MIB)) "$SETUP; PE_START=$2"
+    stopped "a full volume group, $1: 1 MiB less than the need"
+    check "   the need" "$(needed)" "$3"
+    deploy $(($3 * MIB)) "$SETUP; PE_START=$2"
+    check "   a disk of the need works" "$RC" 0
+}
+lvm 378 376 512
+sed -i 's/^PV .*/PV x \/dev\/sda2 770048 770048/' "$S/image/d1p2.lvm"
+full "pe_start 2048" 2048 399
+sed -i 's/^PV .*/PV x \/dev\/sda2 770048/; 1s/2/1/' "$S/image/d1p2.lvm"
+deploy $((398 * MIB)) "$SETUP"
+stopped "   and in format 1"
+sed -i 's/^PV .*/PV x \/dev\/sda2 770048 770048/; 1s/1/2/' "$S/image/d1p2.lvm"
+echo "# no pe_start" > "$S/image/d1p2.lvm.vgcfg"
+full "unreadable pe_start" 2048 399
+echo "pe_start = 4096" > "$S/image/d1p2.lvm.vgcfg"
+full "pe_start 4096" 4096 400
 lvm 378 120 512
 deploy $((200 * MIB)) "$SETUP; imgType=mps"
 stopped "not resizable: the LVM partition keeps its size"

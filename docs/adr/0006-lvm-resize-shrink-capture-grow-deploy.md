@@ -62,7 +62,8 @@ EFI + PV now satisfies imgType `n` (`skiplvm=1` still yields fstype
 The fill engine sizes the PV partition somewhere between the recorded
 minimum and proportional-fill of the target disk. `restoreLVMPartition`
 compares the actual partition (`blockdev --getsz`, 512-byte sectors — the
-same unit `pvs`/`lvs --units s` report) against the recorded PV size:
+same unit `pvs`/`lvs --units s` report) against the recorded PV size plus
+`pe_start`, the space before the first extent, which `pv_size` leaves out:
 
 - **Equal** — byte-for-byte the Phase 1 path: `pvcreate --uuid
   --restorefile` + `vgcfgrestore`. Every UUID preserved.

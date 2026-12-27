@@ -260,7 +260,8 @@ lvmlines=("PV $PVID $S/mapper/fogluks-sda3 47104 47104" "VG vg0 $PVID 8192" "LV 
 image "${lvmlines[@]}"
 sed "s#/dev/\${vggroup}/#$S/vg/#; s#\"/dev/\$vggroup#\"$S/vg#" "$S/lib/funcs.sh" > "$S/lib/new" && mv "$S/lib/new" "$S/lib/funcs.sh"
 mkdir -p "$S/vg" && touch "$S/vg/root" "$S/vg/swap_1"
-PART=47104 deploy "" "${NEW[@]}"
+# 47104, and 2048 before the first extent
+PART=49152 deploy "" "${NEW[@]}"
 check "LVM of the same size: the metadata comes back" "$(grep -vE 'luksDump|luksFormat|^(REREAD|REPORT|VERIFY|PREPARE|CLEANUP|COMPLETE|END)' <<< "$CALLS")" "$open
 vgchange -an
 wipefs -a mapper/fogluks-sda3
@@ -483,7 +484,7 @@ deploy ""
 check "a raw LUKS image: as before, no question" "$RC $(grep 'cryptsetup\|WRITE' <<< "$CALLS") $(grep -c assphrase <<< "$SCREEN")" "0 WRITE image/d1p3.img /dev/sda3 [] 0"
 image "$FS"
 printf '%s\n' "LVMFORMAT 2" "${lvmlines[@]/$S\/mapper\/fogluks-/\/dev\/}" > "$S/image/d1p3.lvm"
-PART=47104 deploy ""
+PART=49152 deploy ""
 check "an LVM image: as before, no question" "$RC $(grep -c 'cryptsetup' <<< "$CALLS") $(grep -c assphrase <<< "$SCREEN") $(grep pvcreate <<< "$CALLS")" "0 0 0 pvcreate -ff -y --uuid $PVID --restorefile image/d1p3.lvm.vgcfg /dev/sda3"
 
 echo "----"

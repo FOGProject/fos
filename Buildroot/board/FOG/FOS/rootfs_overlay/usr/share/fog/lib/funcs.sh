@@ -10082,12 +10082,22 @@ rebuildLVMPartition() {
     udevadm settle >/dev/null 2>&1
     debugPause
 }
+# Prints the smallest partition on which the captured metadata of an LVM image can be
+# restored, in sectors of 512 bytes. The sidecar has only the size of the extents. The
+# space before them (pe_start) is in the metadata backup beside it, normally 2048.
+#
+# $1 is the sidecar
+lvmFullSectors() {
+    local pestart=$(awk '$1 == "pe_start" && $3 ~ /^[0-9]+$/ { print $3; exit }' "$1.vgcfg" 2>/dev/null)
+    awk -v pestart="${pestart:-2048}" '$1 == "PV" && $4 != "" { printf "%.0f\n", $4 + pestart; exit }' "$1"
+}
 # Prints the smallest partition that an LVM image can go to, in sectors of 512 bytes:
-# the recorded minimum, or in format 1, which has none, the captured size.
+# the recorded minimum. Without one (format 1), or when the capture could not make the
+# volume group smaller, it is the size of lvmFullSectors.
 #
 # $1 is the sidecar
 lvmMinSectors() {
-    awk '$1 == "PV" { print ($5 == "" ? $4 : $5); exit }' "$1"
+    awk -v full="$(lvmFullSectors "$1")" '$1 == "PV" { print ($5 == "" || $5 + 0 >= $4 + 0 ? full : $5); exit }' "$1"
 }
 # Recreates and restores an LVM2 stack captured by saveLVMPartition,
 # dispatching on the target partition's size. Same size or larger runs
@@ -10148,6 +10158,7 @@ restoreLVMPartition() {
     esac
     local pvuuid=$(awk '$1=="PV"{print $2; exit}' "$lvmfilename")
     local pvsize=$(awk '$1=="PV"{print $4; exit}' "$lvmfilename")
+    local pvfullsize=$(lvmFullSectors "$lvmfilename")
     local pvminsize=$(lvmMinSectors "$lvmfilename")
     local vggroup=$(awk '$1=="VG"{print $2; exit}' "$lvmfilename")
     local extentsize=$(awk '$1=="VG"{print $4; exit}' "$lvmfilename")
@@ -10155,7 +10166,7 @@ restoreLVMPartition() {
     local targetsize=$(blockdev --getsz "$part" 2>/dev/null)
     [[ -z $targetsize || $targetsize -lt 1 ]] && handleError "Could not read the size of $part (${FUNCNAME[0]})\n   Args Passed: $*"
     # Refuse before the target is touched.
-    if [[ $targetsize -lt $pvsize ]]; then
+    if [[ $targetsize -lt $pvfullsize ]]; then
         [[ $lvmformat == "LVMFORMAT 1" ]] && handleError "Target partition $part is smaller than the original physical volume and the image records no LVM minimum sizes; recapture with a current FOS or deploy to a same-size-or-larger disk (${FUNCNAME[0]})\n   Args Passed: $*"
         [[ $targetsize -lt $pvminsize ]] && handleError "Target partition $part ($targetsize sectors) is smaller than the minimum this image can shrink to ($pvminsize sectors) (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -10169,7 +10180,7 @@ restoreLVMPartition() {
     # stale device mappings would collide with the names being restored.
     vgchange -an >/dev/null 2>&1
     wipefs -a "$part" >/dev/null 2>&1
-    if [[ $targetsize -ge $pvsize ]]; then
+    if [[ $targetsize -ge $pvfullsize ]]; then
         dots "Recreating physical volume"
         pvcreate -ff -y --uuid "$pvuuid" --restorefile "$lvmvgcfgfilename" "$part" >/dev/null 2>&1
         checkStatus $? "done" "Could not recreate physical volume on $part (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -10185,7 +10196,7 @@ restoreLVMPartition() {
         debugPause
         # format 1 recorded no per-LV originals to distribute by; its extra
         # space stays unallocated in the VG, exactly as Phase 1 left it
-        if [[ $targetsize -gt $pvsize && $lvmformat == "LVMFORMAT 2" ]]; then
+        if [[ $targetsize -gt $pvfullsize && $lvmformat == "LVMFORMAT 2" ]]; then
             growLVMPartition "$part" "$vggroup" "$lvmfilename"
         fi
     else
