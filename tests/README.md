@@ -95,9 +95,8 @@ tests/checks/sfdisk-quoted-commas.sh
                               # name with a comma): resize and filldisk keep it
                               # intact, the table is accepted by sfdisk
                               # --no-act, and the corrupted-name case still
-                              # yields its attrs. A failed table write grows
-                              # the shrunk filesystem back before the error
-                              # (applySfdiskPartitions third argument)
+                              # yields its attrs. A failed table write raises
+                              # the error and expands nothing before it
 tests/checks/dots-line-closed-on-error.sh
                               # a dots() line still open when handleError or
                               # handleWarning prints its banner: the line is
@@ -105,7 +104,9 @@ tests/checks/dots-line-closed-on-error.sh
                               # and the banner starts on the next line; a line
                               # a caller already closed with echo (a word or a
                               # value, in any branch) gets no second Failed;
-                              # echo -n keeps it open
+                              # echo -n keeps it open. Also: both put the modes
+                              # of the terminal back that a dead partclone left
+                              # off (python3 opens a real pty)
 tests/checks/move-partition.sh
                               # movePartition(), which closes the gap a capture-
                               # time shrink leaves on a GPT disk: each partition
@@ -120,7 +121,21 @@ tests/checks/restore-moved-table.sh
                               # expands a partition. A restore that
                               # fails prints the table. A read of the disk
                               # decides if a write worked, and an empty or cut
-                              # copy on the share does no harm
+                              # copy on the share does no harm to the source.
+                              # The shrunken file systems grow back after the
+                              # report. An image file that cannot be written
+                              # stops the capture: sgdisk -b exits 0 then
+tests/checks/source-file-systems-back.sh
+                              # the same with the real ntfsresize, resize2fs,
+                              # sfdisk and sgdisk on image files: after an error
+                              # of a resizable capture (partclone, a half
+                              # shrink, the table, the last expand, a second
+                              # try) NTFS and ext4 fill their partitions again,
+                              # or one line says what to do. The boot loader
+                              # file of the image keeps the sectors after the
+                              # GPT. Needs the packages ntfs-3g, e2fsprogs,
+                              # gdisk, fdisk, util-linux, bc and gawk (Debian
+                              # names), else it fails
 tests/checks/overlap-and-tiny-partitions.sh
                               # two-way overlap test in procsfdisk.awk
                               # check_overlap, 1-sector partitions kept by

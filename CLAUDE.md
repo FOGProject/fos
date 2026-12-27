@@ -189,7 +189,8 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refusal/reformat behav
 tests/checks/fill-engine.sh   # sfdisk fill engine: 4Kn rescaling, GPT clamp, abort-on-unusable-table
 tests/checks/resize-engine.sh # capture-time shrink: 4Kn units, last-lba passthrough, round-up (ADR-0016)
 tests/checks/move-partition.sh # capture-time gap close: exact device-name lookup, sda1 vs sda14 (fos#189)
-tests/checks/restore-moved-table.sh # an error while a capture has the partitions shrunk or moved: handleError puts the original table back once, from a local copy (GPT and MBR)
+tests/checks/restore-moved-table.sh # an error while a capture has the partitions shrunk or moved: handleError puts the original table back once, from a local copy (GPT and MBR), and grows the shrunken file systems back after the report; an image file that cannot be written stops the capture (sgdisk -b exits 0 then)
+tests/checks/source-file-systems-back.sh # the same with real NTFS and ext4 file systems on image files: after any error of a resizable capture they fill their partitions again, or one line says what to do; the boot loader file of the image keeps the sectors after the GPT; needs ntfs-3g, e2fsprogs, gdisk, fdisk, util-linux, bc and gawk (Debian names), else it fails
 tests/checks/overlap-and-tiny-partitions.sh # two-way overlap test, 1-sector partitions in filldisk, refused move kept in place (fos#286)
 tests/checks/mbr-extended.sh  # MBR extended/logical layouts: emission order, EBR gaps, container sizing
 tests/checks/hybrid-mbr.sh    # GPT hybrid MBR: capture records d<N>.hybrid, d<N>.mbr stays protective, a resizable capture puts the source table back; deploy rebuild (fos#283)
