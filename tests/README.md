@@ -216,6 +216,24 @@ tests/checks/linux-journal.sh
                               # systems in files. mount is a double, so a VM
                               # must prove the replay of XFS and btrfs. Needs
                               # xfsprogs and btrfs-progs
+tests/checks/luks-prompt.sh   # the passphrase prompt (askLuksPass) on a pseudo
+                              # terminal: each key, both limits, the end of the
+                              # input, Ctrl-C and an error in the prompt. Checks
+                              # the screen, the terminal modes after it and what
+                              # the next reader gets
+tests/checks/luks-deploy.sh   # the deploy of a LUKS image, from the first step of
+                              # fog.download: every bad field, size, passphrase
+                              # and multicast stop before the first write. One
+                              # case makes a real container with 1 GiB of memory;
+                              # in the others cryptsetup is a double. A raw LUKS
+                              # image deploys as before
+tests/checks/luks-capture.sh  # the capture of a LUKS2 partition through the real
+                              # beginUpload(): what is stored, what is copied
+                              # whole and why, and what stops. The real cryptsetup
+                              # reads real containers in files; the mapping is a
+                              # copy of a file, so a VM must prove that a clone
+                              # starts. Each case compares the disks before and
+                              # after, and searches for the passphrase
 tests/checks/all-disks-image.sh
                               # the All Disks type (mpa), through the real
                               # getHardDisk() and the end of fog.download: one
@@ -814,6 +832,9 @@ tests/checks/capture-layer-config.sh
                               # configs/kernel*.config build in the loop devices
                               # and the dm-snapshot target that the temporary
                               # layer of a capture needs (ADR-0029)
+tests/checks/luks-config.sh   # configs/fs*.config and configs/kernel*.config have
+                              # cryptsetup, argon2id with threads, jq, dm-crypt and
+                              # the file systems for LUKS (ADR-0032)
 tests/checks/bios-settings.sh
                               # bin/fog.biossettings on a fake /sys tree
                               # (fogproject#3137)
@@ -1120,6 +1141,10 @@ Sourced by the scripts in `checks/`, never run on their own.
   changes what every double prints. A write-out variable it does not know makes
   the double exit 99, which callServer reports as a transport failure, so the
   test fails instead of passing on a literal.
+- `pty-type.py` — a script that the `luks-*.sh` checks run with `python3`. It
+  runs a command on a pseudo terminal, waits for a text and then types keys,
+  and writes the screen to a file. A pipe is not enough there: the echo and
+  the limits of the prompt need a terminal.
 - `disk-doubles.sh` — `write_disk_doubles <bin dir>` writes `lsblk`, `blkid`,
   `dd`, `mount` and `umount` doubles that model a host's disks in
   `$SANDBOX/devs`, and `disk` and `part` add a device. `firmware-update.sh` and

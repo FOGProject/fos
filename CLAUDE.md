@@ -203,6 +203,9 @@ tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is 
 tests/checks/capture-layer.sh # a resizable capture shrinks a clear key partition on a dm-snapshot in memory: sizes in d1.minimum.partitions and d1.mbr, each reason to keep the full size, errors, leftovers; the disk is the same before and after (ADR-0029)
 tests/checks/hibernated-linux.sh # a hibernated Linux (a resume image in a swap partition or volume) stops n, mps and mpa before the first write, on all disks; for n and mps the other disks count only next to a Linux; a raw capture goes on; needs mkswap (util-linux), mke2fs, mkntfs, python3 (ADR-0031)
 tests/checks/linux-journal.sh # changes that are only in the journal of a source file system are written before partclone reads it, a clean one is not touched, a failed replay stops the capture (ext3/4, XFS, btrfs); needs e2fsprogs, xfsprogs, btrfs-progs, mkswap, python3 (ADR-0031)
+tests/checks/luks-prompt.sh   # the passphrase prompt on a pseudo terminal: keys, limits, Ctrl-C, terminal modes, what the next reader gets, no trace, export or argument with it; needs python3 (ADR-0032)
+tests/checks/luks-deploy.sh   # a LUKS image: each check stops before the first write, the new container (real cryptsetup), its flags and what goes into it; a raw LUKS image deploys as before; needs cryptsetup, jq, python3 (ADR-0032)
+tests/checks/luks-capture.sh  # a LUKS2 partition is stored by what is inside, copied whole with a reason, or stops the capture; it is never written to; crypttab; needs cryptsetup, jq, mke2fs, xfsprogs, btrfs-progs, mkfs.vfat, python3 (ADR-0032)
 tests/checks/all-disks-image.sh # mpa: which disk gets which disk of the image, decided before the first erase; stops when that is not certain, a disk is too small or has another sector size, a Host Primary Disk name is for no disk and there are more disks than in the image, a USB disk was meant, or a file is missing; a capture names a disk that it leaves out; needs sfdisk (fdisk), sgdisk (gdisk), mke2fs (ADR-0030)
 tests/checks/all-disks-rules.sh # mpa: the choice of the disks on 300 random layouts (fixed seed) against an independent model of the rules; no disk is written that nothing chose, or that the old choice left alone in a deploy that worked; needs python3 (ADR-0030)
 tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK staging, Setup Mode db writes
@@ -224,6 +227,7 @@ tests/checks/pcie-aspm-config.sh    # kernel configs can control PCIe ASPM (ADR-
 tests/checks/acpi-battery-config.sh # kernel configs build in ACPI AC/battery; x64/x86 keep PM, suspend, hibernation, intel_idle off (fogproject#2802)
 tests/checks/bios-settings-config.sh # x64 builds in think-lmi, dell-wmi-sysman and hp-bioscfg, x86 all but the Dell one, and none of the laptop drivers their menus default to; linux.patch starts the class before the drivers and silences the non-Dell/non-HP lines (fogproject#3137)
 tests/checks/capture-layer-config.sh # all three kernel configs build in loop devices and the dm-snapshot target, for the temporary layer of a capture (ADR-0029)
+tests/checks/luks-config.sh   # all three architectures build in cryptsetup with argon2, jq, dm-crypt and the ciphers and file systems for LUKS (ADR-0032)
 tests/checks/bios-settings.sh       # fog.biossettings on a fake /sys: values, choices, password state, no serial number or password in the output (fogproject#3137)
 tests/checks/initrd-format.sh       # each arch's kernel can unpack the init build.sh ships
 tests/checks/arm64-platform-config.sh  # arm64 kernel describes a real ARM platform (ADR-0015)
@@ -687,6 +691,16 @@ and add a new ADR for any similarly hard-to-reverse decision:
   A new step that writes to the source must run after `checkHibernatedLinux()`.
   Guarded by `tests/checks/hibernated-linux.sh` and
   `tests/checks/linux-journal.sh`.
+- **0032 — With the passphrase, a LUKS partition is stored by what is inside.**
+  Never write to the LUKS partition of the source: each cryptsetup call on it
+  needs `--disable-locks` (without it, also `luksDump` and `close` repair the
+  header), and LVM on it is activated with `setLvmReadOnly`. The passphrase is
+  only in `luksPass` and `luksTyped`: never in an argument, a file, a
+  here-string or an export, and xtrace stays off until `forgetLuksPass`. A
+  deploy must find each problem in `prepareLuksDeploy`, before the first write.
+  Nobody at the computer means a raw capture and a stopped deploy. Guarded by
+  `tests/checks/luks-prompt.sh`, `luks-deploy.sh`, `luks-capture.sh` and
+  `luks-config.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 
