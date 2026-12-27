@@ -121,6 +121,13 @@ EOF
 double fog.curl <<'EOF'
 echo "$*" >> "$S/requests"
 [[ -d $S/node ]] || exit 28
+if [[ -n $SLOW ]]; then
+    max="$*"
+    max="${max##*--max-time }"
+    max="${max%% *}"
+    [[ $max -ge $SLOW ]] || { sleep "$max"; exit 28; }
+    sleep "$SLOW"
+fi
 trap '' PIPE
 cat "$S/node/${@: -1}" 2>/dev/null
 timeout 30 cat /dev/zero 2>/dev/null || touch "$S/closed"
@@ -219,9 +226,12 @@ stopped() {
 # goes <name>: the check did not stop it. The rest of the deploy can fail, as before
 goes() { check "$1" "$(grep -c 'No disk was erased' <<< "$OUT") $(grep -c HEALTH "$S/calls")" "0 1"; }
 needed() { sed -n 's/.*the image needs \([0-9]*\) MiB.*/\1/p' <<< "$OUT"; }
-# warned <name> <partitions>: it deployed, and named the partitions that the disk does not have
+# warned <name> <partitions> [partitions]: it deployed, and named the partitions that the disk
+# does not have, and those that it perhaps does not have
 warned() {
-    local text="The disk $DISK is too small for all partitions of the image Lab. These will not exist on it: $2."
+    local text="The disk $DISK is too small for all partitions of the image Lab."
+    [[ -n $2 ]] && text="$text These will not exist on it: $2."
+    [[ -n $3 ]] && text="$text These may not exist on it: $3."
     check "$1" "$RC $(grep -c 'No disk was erased' <<< "$OUT")|$(grep 'Warning\|REPORT' <<< "$OUT")" "0 0| * Warning: $text
 REPORT warning $text"
 }
@@ -521,7 +531,43 @@ warned "an extended partition behind the end of the disk, with a file of 1 KiB" 
 printf -v end '%s ' $((460 * MIB + 512)) $((470 * MIB)) $((479 * MIB)) $((485 * MIB)) $((498 * MIB)) $((499 * MIB))
 same "   disks that cut the extended partition or one in it" $end
 deploy $((485 * MIB)) "$SETUP"
-warned "   only the first logical partition is left" "partition 6"
+warned "   the first logical partition is left, and the next one depends on the old disk" "" "partition 6"
+empty "imgType=mps; osid=50; osClass=linux"
+table "$S/image/d1.partitions" dos 512 500 1,100,83 101,300,5 420,60,83 0,0 102,50,83 153,50,83 204,190,83
+mbr dos
+content 1 102400; content 5 51200; content 6 51200; content 7 1024
+dd if="$S/source" of="$S/image/d1p2.ebr" skip=$((101 * 2048)) count=1 2>/dev/null
+deploy $((300 * MIB)) "$SETUP"
+warned "a primary partition is lost, and logical partitions perhaps" "partition 3" "partition 6, partition 7"
+deploy $((419 * MIB)) "$SETUP"
+warned "   also those that end before the end of the disk" "partition 3" "partition 6, partition 7"
+# No partition with a file is left, so the deploy would restore nothing
+empty "imgType=mps"
+table "$S/image/d1.partitions" dos 512 500 1,20,7 400,90,7
+mbr dos
+content 2 92160
+deploy $((300 * MIB)) "$SETUP"
+stopped "the only partition with a file is behind the end of the disk"
+check "   the need" "$(needed)" 490
+same "   sizes near it" $((400 * MIB)) $((400 * MIB + 512)) $((490 * MIB - 512)) $((490 * MIB))
+deploy $((300 * MIB)) "$SETUP; imgPartitionType=mbr"
+warned "   only the table: no file has to fit" "partition 2"
+empty "imgType=mps; osid=50; osClass=linux"
+table "$S/image/d1.partitions" dos 512 500 1,20,82 200,290,5 0,0 0,0 400,80,83
+mbr dos
+content 2 1; content 5 81920
+dd if="$S/source" of="$S/image/d1p2.ebr" skip=$((200 * 2048)) count=1 2>/dev/null
+deploy $((300 * MIB)) "$SETUP"
+stopped "only an extended partition with a file of 1 KiB is on the disk"
+rm "$S/image/d1p2.ebr"
+deploy $((300 * MIB)) "$SETUP"
+goes "   without its EBR file, the disk can have a logical partition from before"
+empty "imgType=mps"
+table "$S/image/d1.partitions" dos 512 500 100,390,7
+mbr dos
+content 1 1024
+deploy $((90 * MIB)) "$SETUP"
+stopped "the only partition is behind the end of the disk"
 # The type of the image was Resizable at the capture
 for name in "gpt windows" "dos windows" "dos last"; do
     image "$name"
@@ -638,6 +684,17 @@ check "   the requests" "$(cat "$S/requests")" "$(printf -- '--node-pin pin -sf 
 check "   FOS closed the connection" "$(ls "$S/closed")" "$S/closed"
 deploy $((141 * MIB)) "$HTTPS"
 goes "   a disk that is large enough"
+# Three partitions, and a node that needs 6 seconds for each
+image "gpt windows"
+SETUP="$HTTPS"
+mv "$S"/image/d1p?.img "$S/node/"
+: > "$S/image/d1p1.img"; : > "$S/image/d1p2.img"; : > "$S/image/d1p3.img"
+begin=$SECONDS
+SLOW=6 deploy $((300 * MIB)) "$HTTPS"
+goes "HTTPS: a slow node"
+check "   10 seconds for all partitions together" "$(wc -l < "$S/requests") $((SECONDS - begin < 17))" "2 1"
+image "dos last"
+: > "$S/image/d1p1.img"; : > "$S/image/d1p2.img"
 rm -rf "$S/node"
 deploy $((LOW * MIB)) "$HTTPS"
 goes "HTTPS: the node does not answer, so the size of the partition is not known"
@@ -709,17 +766,19 @@ if PATH="$HOSTPATH" type partclone.imager partclone.restore partclone.extfs mke2
         check "   the check has this size" "$(PATH="$S/bin:$PATH" bash -c '. "$S/lib/funcs.sh"; partcloneSize' < "$S/image/d1p2.img")" "$2"
     }
     limit "ext" $((90 * MIB))
-    # The old version 1 of the image: 256 blocks of 4096 bytes. partclone counts the blocks,
-    # and not the size of the device, which is a sector larger here
-    {
-        printf 'partclone-image%s\0\0\0\0\0\0\0\0\0\0\0%s\0\0' NTFS 0001
-        number 4096 4; number $((MIB + 512)) 8; number 256 8; number 1 8
-        head -c 4096 /dev/zero
-        printf '\1'; head -c 255 /dev/zero
-        printf BiTmAgIc
-        head -c 4100 /dev/zero
-    } > "$S/image/d1p2.img"
-    limit "version 1" $MIB
+    # The old version 1 of the image: 256 blocks of 4096 bytes. The device has a size of its
+    # own: larger, or smaller when the last block is not whole
+    for size in $((MIB + 512)) $((MIB - 2048)); do
+        {
+            printf 'partclone-image%s\0\0\0\0\0\0\0\0\0\0\0%s\0\0' NTFS 0001
+            number 4096 4; number $size 8; number 256 8; number 1 8
+            head -c 4096 /dev/zero
+            printf '\1'; head -c 255 /dev/zero
+            printf BiTmAgIc
+            head -c 4100 /dev/zero
+        } > "$S/image/d1p2.img"
+        limit "version 1, a device of $size bytes" $((size < MIB ? size : MIB))
+    done
     if PATH="$HOSTPATH" type partclone.ntfs mkfs.ntfs >/dev/null 2>&1; then
         rm "$S/fs"
         truncate -s $((40961 * 512)) "$S/fs"
