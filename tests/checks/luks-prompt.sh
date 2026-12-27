@@ -120,10 +120,39 @@ run "" 'startLuksPass; startLuksPrompt; echo READY; sleep 0.5; ask 5 5; echo REA
     "READY" 'marker\n' "ASK: " 'x\n' "READY" 'marker' "ASK: " 'y\n' "READY" 'marker\n'
 check "from startLuksPrompt to endLuksPrompt no key shows, between two prompts too" "$RESULT|$(tr '\n' ' ' <<< "$SCREEN")|$MODES" "status=0 typed=78 status=0 typed=79 next= exit=0 |READY ASK:  READY ASK:  READY |same"
 
+# A word typed key by key, too early. Half of it must not count, and its Enter alone would
+# be a raw copy. typed <seconds between keys> <word>: sets KEYS, with Enter at the end
+typed() {
+    local i
+    KEYS=()
+    for ((i = 0; i < ${#2}; i++)); do
+        KEYS+=("$1" "${2:i:1}")
+    done
+    KEYS+=("$1" '\n')
+}
+for speed in 0.09 0.3; do
+    typed $speed earlymarker
+    run "" 'startLuksPass; startLuksPrompt; echo READY; sleep 0.5; ask 5 5' "READY" "" "${KEYS[@]}" "ASK: " 'x\n'
+    check "a word before the first prompt, $speed s for each key" "$RESULT" "status=0 typed=78 exit=0 "
+    run "" 'startLuksPass; ask 5 5; echo READY; sleep 0.5; ask 5 5' "ASK: " 'wrong\n' "READY" "" "${KEYS[@]}" "ASK: " 'x\n'
+    check "   while FOS checks a wrong passphrase" "$RESULT" "status=0 typed=$(hexof wrong) status=0 typed=78 exit=0 "
+    run "" 'startLuksPass; ask 5 5; ask 5 5' "ASK: " 'x\ne' "${KEYS[@]:2}" "ASK: " 'x\n'
+    check "   between the two prompts of a deploy" "$RESULT" "status=0 typed=78 status=0 typed=78 exit=0 "
+done
+# After 1 second without a key the prompt is on the screen, so what comes then counts
+run "" 'startLuksPass; startLuksPrompt; echo READY; sleep 0.3; ask 5 5' "READY" 'ear' "ASK: " 'ly\n'
+check "a pause in the early word: the rest is a passphrase, and a wrong one" "$RESULT" "status=0 typed=$(hexof ly) exit=0 "
+run "" 'startLuksPass; startLuksPrompt; echo READY; sleep 0.3; ask 5 5' "READY" 'early' "ASK: " '\n'
+check "   and only its Enter is Enter alone, as after each prompt" "$RESULT" "status=1 typed= exit=0 "
+run "" 'startLuksPass; startLuksPrompt; echo READY; sleep 0.3; ask 0.6 5' "READY" 'early\n' "ASK: " "" 0.3 'x\n'
+check "the limit of the first key starts at the prompt, not at the early word" "$RESULT" "status=0 typed=78 exit=0 "
+run "" 'startLuksPass; now=${EPOCHREALTIME/[.,]/}; startLuksPrompt; for i in {1..5}; do drainLuksKeys; done; endLuksPrompt; [[ $((${EPOCHREALTIME/[.,]/} - now)) -lt 900000 ]] || echo slow >> "$S/result"'
+check "nothing typed: no wait" "$RESULT" "exit=0 "
+
 # A stuck key. The sleep lets the first keys come before the prompt
 slow='stty() { command stty "$@"; [[ $1 != -echo ]] || { echo READY; sleep 0.3; }; }; SECONDS=0'
-run "" "$slow; startLuksPass; ask 5 5; [[ \$SECONDS -lt 8 ]] || echo slow >> \"\$S/result\"" "" 'hold:a'
-check "a key that is stuck before the prompt" "$RESULT" "status=4 typed= exit=0 "
+run "" "$slow; startLuksPass; ask 5 5; [[ \$SECONDS -ge 19 && \$SECONDS -lt 26 ]] || echo \"seconds=\$SECONDS\" >> \"\$S/result\"" "" 'hold:a'
+check "a key that is stuck before the prompt, for 20 seconds" "$RESULT" "status=4 typed= exit=0 "
 run "" 'startLuksPass; ask 5 5' "ASK: " "$(printf 'a%.0s' {1..512})\n"
 check "512 characters" "$RESULT" "status=0 typed=$(printf '61%.0s' {1..512}) exit=0 "
 run "" 'startLuksPass; ask 5 5' "ASK: " "$(printf 'a%.0s' {1..513})\n"

@@ -9,10 +9,9 @@ Accepted. fogproject#4023.
 FOS cannot read a LUKS partition, so it copies all of it: the image is as large as the
 partition. Each clone then has the same volume key and the same passphrases as the source.
 
-An installed Linux finds its LUKS partition by the UUID in the header. A new container
-with the same UUID starts, with another volume key and another passphrase. The proof in
-the VM showed this for Debian (LVM in LUKS2) and Fedora (btrfs in LUKS2), and that a copy
-with another UUID does not start.
+An installed Linux finds its LUKS partition by the UUID in the header. A new container with
+the same UUID starts, with another volume key and another passphrase, and one with another
+UUID does not. A VM showed this for Debian (LVM in LUKS2) and Fedora (btrfs in LUKS2).
 
 ## Decision
 
@@ -33,8 +32,9 @@ raw copy that nobody asked for.
 - An open journal stops the capture: ADR-0031 writes it back, and here that is a write.
 
 **The passphrase is only in shell variables of FOS**, never in an argument (`handleError`
-prints those), a file or a here-string. xtrace and `set -a` are off while it is known. The
-screen shows no key from the first text about it until its last check.
+prints those), a file or a here-string. xtrace and `set -a` are off while it is known. No key
+shows from the first text about it until its last check, but keys typed before FOS finds the
+partition do. FOS drops what is typed before a prompt, until no key comes for 1 second.
 
 **A deploy finds each problem before the first write.** `prepareLuksDeploy` checks the
 sidecar, the size and the passphrase, and makes a trial container in memory. Nobody there,

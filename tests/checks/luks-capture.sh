@@ -32,7 +32,7 @@ REALCRYPT="$(PATH="${PATH#"$STUBBIN:"}" command -v cryptsetup)"
 export REALCRYPT
 mkdir -p "$SANDBOX/mapper"
 # The limits of the prompt come from the case, but only when they are the expected ones
-sed -e "s#/dev/mapper/#$SANDBOX/mapper/#g" -e 's/ 60 300$/ ${T1:-60} ${T2:-300}/' -e 's/ 300 300$/ ${T2:-300} ${T2:-300}/' "$SANDBOX/lib/funcs.sh" > "$SANDBOX/new" && mv "$SANDBOX/new" "$SANDBOX/lib/funcs.sh"
+sed -e "s#/dev/mapper/#$SANDBOX/mapper/#g" -e 's/ 60 300$/ ${T1:-60} ${T2:-300}/' -e 's/ 300 300$/ ${T2:-300} ${T2:-300}/' -e 's/ + 20000000))/ + 2000000))/' "$SANDBOX/lib/funcs.sh" > "$SANDBOX/new" && mv "$SANDBOX/new" "$SANDBOX/lib/funcs.sh"
 
 # Notes the arguments and the environment of a call, then runs the double or a tool
 cat > "$SANDBOX/note" <<'STUB'
