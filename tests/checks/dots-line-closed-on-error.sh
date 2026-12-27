@@ -166,6 +166,49 @@ else
     fail "child holds the capture open" "the capture only returned after the child ended; output: $OUT"
 fi
 
+# 11. partclone turns off onlcr, icanon and echo, and leaves them off when a
+#     broken pipe ends it (exit 141, seen in a VM). Then a
+#     newline does not return to the first column, and the lines of the banner
+#     are scattered. A real terminal: python3 opens a pty and turns the three
+#     off, handleError or handleWarning runs on it, and python3 reads them back.
+cat > "$SANDBOX/modes.py" <<'PY'
+import os, pty, subprocess, sys, termios, threading
+master, slave = pty.openpty()
+seen = []
+def drain():
+    try:
+        while True:
+            data = os.read(master, 4096)
+            if not data:
+                return
+            seen.append(data)
+    except OSError:
+        pass
+threading.Thread(target=drain, daemon=True).start()
+mode = termios.tcgetattr(slave)
+mode[1] &= ~termios.ONLCR
+mode[3] &= ~(termios.ICANON | termios.ECHO)
+termios.tcsetattr(slave, termios.TCSANOW, mode)
+subprocess.run(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave)
+mode = termios.tcgetattr(slave)
+print("onlcr=%d icanon=%d echo=%d" % (bool(mode[1] & termios.ONLCR), bool(mode[3] & termios.ICANON), bool(mode[3] & termios.ECHO)))
+PY
+for f in handleError handleWarning; do
+    got="$(PATH="$STUBBIN:$PATH" python3 -I "$SANDBOX/modes.py" bash -c ". '$SANDBOX/funcs.sh' >/dev/null 2>&1; web=''; isdebug=''; $f stop")"
+    if [[ $got == "onlcr=1 icanon=1 echo=1" ]]; then
+        pass "$f puts the terminal back in its normal modes"
+    else
+        fail "$f puts the terminal back in its normal modes" "$got"
+    fi
+    # With no terminal it prints nothing about it, and set -e does not end it.
+    got="$(PATH="$STUBBIN:$PATH" bash -c ". '$SANDBOX/funcs.sh' >/dev/null 2>&1; web=''; isdebug=''; reportToServer() { echo REACHED; }; set -e; $f stop" </dev/null 2>&1)"
+    if [[ $got == *REACHED* && $got != *stty* && $got != *"/dev/console"* && $(head -1 <<< "$got") == "####"* ]]; then
+        pass "$f without a terminal prints nothing about it"
+    else
+        fail "$f without a terminal prints nothing about it" "$(head -3 <<< "$got" | tr '\n' '|')"
+    fi
+done
+
 echo "----"
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]] || exit 1

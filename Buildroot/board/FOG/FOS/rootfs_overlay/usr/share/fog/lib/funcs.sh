@@ -5346,6 +5346,14 @@ removeFosSecrets() {
     rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
     return 0
 }
+# Puts the terminal back in its normal modes. partclone turns off onlcr, icanon
+# and echo, and leaves them off when a broken pipe ends it. The lines of the
+# error screen then start where the line before them ended. stdin can be a pipe
+# (the loops over logical volumes), so the console gets it too. No terminal is
+# not an error.
+resetTerminal() {
+    { stty sane; stty sane </dev/console; } >/dev/null 2>&1 || :
+}
 # Prints an error with visible information
 #
 # $1 is the string to inform what went wrong
@@ -5353,6 +5361,7 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    resetTerminal
     # A dots() line is still open: close it so the banner starts on its own line.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
     # Before the hybrid MBR: sfdisk writes the MBR of a GPT disk too.
@@ -5412,6 +5421,7 @@ handleError() {
 # $1 The string to inform the user what the problem is
 handleWarning() {
     local str="$1"
+    resetTerminal
     # A dots() line is still open: close it so the banner starts on its own line.
     # The task goes on after a warning, so the line reads Warning, not Failed.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Warning"
