@@ -1246,6 +1246,9 @@ checkSourceLuks() {
     # A crypttab in one partition can name another one, so this comes last
     for part in $luksParts; do
         checkLuksCrypttab "$part"
+    done
+    # Only when no partition stops the capture
+    for part in $luksParts; do
         luksNote "FOS stores the files of the encrypted partition $part. The image is NOT encrypted on the server."
         contentUpOn || luksNote "The files also cross the network to the storage node without encryption (NFS)."
     done
@@ -1432,8 +1435,6 @@ checkLuksCrypttab() {
     local uuid=$(blkid -p -s UUID -o value "$part")
     local label=$(blkid -p -s LABEL -o value "$part")
     local partuuid=$(blkid -p -s PART_ENTRY_UUID -o value "$part")
-    # With only a key file and the key set to none, the admin would be locked out
-    local first="First check that a passphrase opens it (cryptsetup open --test-passphrase $part), and add one if not (cryptsetup luksAddKey $part, with --key-file if only a key file opens it)."
     local again="rebuild the initramfs (update-initramfs -u -k all or dracut -f --regenerate-all) and capture again, or $(luksRawHint "$part")."
     # Not on stdin: the pause of handleError in a debug task reads the keyboard
     while read -r -u 3 name source key options _; do
@@ -1460,12 +1461,12 @@ checkLuksCrypttab() {
         esac
         state="ok"
         options=",$options,"
-        [[ $options == *,fixate-volume-key=* ]] && handleError "Linux opens $part only with its present key (fixate-volume-key= in /etc/crypttab), so a clone would not start. $first Then remove that option from /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        [[ $options == *,fixate-volume-key=* ]] && handleError "Linux opens $part only with its present key (fixate-volume-key= in /etc/crypttab), so a clone would not start. Remove that option from /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
         # systemd writes key-slot=, Debian keyslot=
-        [[ $options == *,key?(-)slot=!(0|*,*),* ]] && handleError "Linux opens $part only with one key slot (key-slot= or keyslot= in /etc/crypttab), but a clone has its passphrase in slot 0 and would not start. $first Then remove that option from /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        [[ $options == *,key?(-)slot=!(0|*,*),* ]] && handleError "Linux opens $part only with one key slot (key-slot= or keyslot= in /etc/crypttab), but a clone has its passphrase in slot 0 and would not start. Remove that option from /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
         # decrypt_keyctl asks for the passphrase, and the key is only a name for it
-        [[ $options == *,keyscript=!(?(*/)decrypt_keyctl|*,*),* ]] && handleError "Linux opens $part with a script (keyscript= in /etc/crypttab), so a clone would not start. $first Then remove that option and set the key to none in /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
-        [[ $key == @(""|none|-) || $options == *,keyscript=* ]] || handleError "Linux opens $part with the key file ${key//\\/}, so a clone would not start. $first Then set the key to none in /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        [[ $options == *,keyscript=!(?(*/)decrypt_keyctl|*,*),* ]] && handleError "Linux opens $part with a script (keyscript= in /etc/crypttab), so a clone would not start. Remove that option and set the key to none in /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        [[ $key == @(""|none|-) || $options == *,keyscript=* ]] || handleError "Linux opens $part with the key file ${key//\\/}, so a clone would not start. Set the key to none in /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
     done 3<<< "$luksCrypttabs"
     luksInfo[$part]="${luksInfo[$part]}
 CRYPTTAB $state"

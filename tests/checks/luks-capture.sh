@@ -428,7 +428,7 @@ stopped "was not shut down cleanly ($SANDBOX/dev/vg0/root)."
 note "an open journal in LVM" "$why"
 clean; IMGTYPE=n; luks sda2 one ext4 "root UUID=$U1 /key"
 capture "" "${KEY1[@]}"
-stopped "Linux opens $SANDBOX/dev/sda2 with the key file /key, so a clone would not start. First check that a passphrase opens it (cryptsetup open --test-passphrase $SANDBOX/dev/sda2), and add one if not (cryptsetup luksAddKey $SANDBOX/dev/sda2, with --key-file if only a key file opens it). Then set the key to none in /etc/crypttab,"
+stopped "Linux opens $SANDBOX/dev/sda2 with the key file /key, so a clone would not start. Set the key to none in /etc/crypttab,"
 note "n: a key file stops before the shrink" "$why"
 clean; IMGTYPE=n; luks sda2 one ext4 "$TAB1"
 capture "" "${KEY1[@]}"
@@ -460,17 +460,17 @@ tab() {
 }
 for source in "UUID=$U1" "UUID=\"${U1^^}\"" "/dev/disk/by-uuid/$U1" "LABEL=x" "PARTUUID=abcd-01" "/dev/disk/by-partuuid/abcd-01" "$SANDBOX/dev/sda2"; do
     [[ $source == LABEL=x ]] && { tab unknown "root LABEL=x /etc/key"; continue; }
-    tab "with the key file /etc/key, so a clone would not start. First check" "root $source /etc/key luks"
+    tab "with the key file /etc/key, so a clone would not start. Set the key to none" "root $source /etc/key luks"
 done
 tab ok "root UUID=$U1"
 tab ok "root UUID=$U1 -"
 tab ok "root UUID=$U1 cryptkey luks,keyscript=decrypt_keyctl"
-tab "(fixate-volume-key= in /etc/crypttab), so a clone would not start. First check" "root UUID=$U1 none luks,fixate-volume-key=abc"
-tab "only with one key slot (key-slot= or keyslot= in /etc/crypttab), but a clone has its passphrase in slot 0 and would not start. First check" "root UUID=$U1 none luks,key-slot=1,discard"
+tab "(fixate-volume-key= in /etc/crypttab), so a clone would not start. Remove that option" "root UUID=$U1 none luks,fixate-volume-key=abc"
+tab "only with one key slot (key-slot= or keyslot= in /etc/crypttab), but a clone has its passphrase in slot 0 and would not start. Remove that option" "root UUID=$U1 none luks,key-slot=1,discard"
 tab "only with one key slot" "root UUID=$U1 none keyslot=2"
 tab ok "root UUID=$U1 none luks,keyslot=0,discard"
 tab ok "root UUID=$U1 none luks,key-slot=0"
-tab "with a script (keyscript= in /etc/crypttab), so a clone would not start. First check" "root UUID=$U1 none luks,keyscript=/lib/x,discard"
+tab "with a script (keyscript= in /etc/crypttab), so a clone would not start. Remove that option" "root UUID=$U1 none luks,keyscript=/lib/x,discard"
 tab "with a script" "root UUID=$U1 cryptkey luks,keyscript=/x/not_decrypt_keyctl"
 tab ok "root UUID=$U1 cryptkey luks,keyscript=/lib/cryptsetup/scripts/decrypt_keyctl,discard"
 tab unknown "data UUID=$U2 /etc/key luks"
@@ -491,6 +491,7 @@ note "a file system that does not mount: goes on, unknown" "$why"
 clean; IMGTYPE=mpa DISKS="sda sdb"; luks sda2 one ext4 "$TAB1"$'\n'"data UUID=$U2 /etc/data.key"; luks sdb1 two ext4
 capture "" "$ASK" "$SECRET\n" "$ASK" "$OTHER\n"
 stopped "Linux opens $SANDBOX/dev/sdb1 with the key file /etc/data.key, so a clone would not start."
+[[ $OUT != *"FOS stores the files of"* && $OUT != *"(NFS)"* ]] || add "it says that FOS stores the files"
 note "a crypttab on one disk that has the key file of the other" "$why"
 
 echo "=== 5. The partition is only read"
