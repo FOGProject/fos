@@ -32,6 +32,8 @@
 #      grow back, when the kernel has the original partition sizes again.
 #  10. A small file of the image that cannot be written stops the capture:
 #      sgdisk -b exits 0 then. A read error in the boot loader does not.
+#  11. A disk on which no partition got smaller or moved is not written at all:
+#      sfdisk changes the protective MBR even when it writes the same table.
 #
 # Mechanism: the real beginUpload() of bin/fog.upload and the real libraries in
 # a sandbox, with PATH doubles. The sfdisk double keeps the table in a file and
@@ -200,9 +202,10 @@ cat > "$STUBBIN/dd" <<'STUB'
 [[ $1 == if=$SANDBOX/* ]] && exec "$REAL_DD" "$@"
 exit 0
 STUB
-for t in udevadm usleep ntfs-3g ntfsfix reged partclone.ntfs partclone.imager fdisk; do
+for t in udevadm usleep ntfs-3g ntfsfix reged partclone.ntfs partclone.imager; do
     printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/$t"
 done
+printf '#!/bin/bash\necho FDISK >> "$SANDBOX/calls"\n' > "$STUBBIN/fdisk"
 chmod +x "$STUBBIN"/*
 
 PASS=0
@@ -517,8 +520,28 @@ for LABEL in gpt dos; do
     [[ $(grep -c 'could not be put back' <<< "$OUT") -eq 1 ]] || add "no line about the restore"
     [[ $(grep -c '^/dev/sda[12] : start= .*size= *41943040,' <<< "${OUT#*could not be put back}") -eq 2 ]] || add "the original table is not printed"
     note "$LABEL: two last writes did nothing: the original table is printed" "$why"
+
+    # 11. No partition can get smaller.
+    NO_ROOM='ntfsresize() { command ntfsresize "$@" | sed "s/.*test run ended successfully.*/New size can'"'"'t be bigger than the device size./"; }'
+    defaults
+    run_upload "$NO_ROOM"
+    why=""
+    [[ $RC -eq 0 && $OUT == *"Not resizing filesystem /dev/sda1 (part too small)"* ]] || add "exit $RC"
+    [[ -z $(grep -E '^(WRITE|FDISK)' <<< "$CALLS") ]] || add "writes: $(tr '\n' ';' <<< "$CALLS")"
+    [[ -s $SANDBOX/images/d1.minimum.partitions ]] || add "no minimum table"
+    original
+    note "$LABEL: no partition got smaller or moved: the table is not written" "$why"
 done
 LABEL=gpt
+# Only a move, because of a gap in the original table: every write back stays.
+defaults
+run_upload "$NO_ROOM"'
+    sed "s/size=    41943040, \(.*0001\)/size=    20971520, \1/" "$SANDBOX/orig" > "$SANDBOX/table"; cp "$SANDBOX/table" "$SANDBOX/orig"'
+why=""
+[[ $RC -eq 0 ]] || add "exit $RC"
+[[ $(writes) -eq 4 && $(grep -c "^WRITE $WANT\$" <<< "$CALLS") -eq 2 ]] || add "writes: $(grep '^WRITE' <<< "$CALLS" | tr '\n' ';')"
+original
+note "a move without a shrink is put back" "$why"
 defaults
 run_upload 'mkdir "$SANDBOX/images/d1.partitions"'
 why=""

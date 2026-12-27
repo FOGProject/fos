@@ -164,6 +164,10 @@ beginUpload() {
             # A warning inside saveOriginalPartitions may already have closed the line
             [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
             debugPause
+            # Before the tables are saved: only then is it known which partition keeps its size
+            for part in $parts; do
+                storeOnLayer "$part" 1 "$imagePath" "$fixed_size_partitions"
+            done
             echo " * Shrinking Partitions on disk"
             debugPause
             for part in $parts; do
@@ -171,31 +175,39 @@ beginUpload() {
                 removePageFile "$part"
                 shrinkPartition "$part" "$imagePath/d1.original.fstypes" "$fixed_size_partitions"
             done
-            local hasgpt=0
-            hasGPT "$hd"
-            if [[ $hasgpt -eq 1 ]]; then
-                echo " * Moving Partitions on disk $hd"
+            if [[ -s $layerSizes ]]; then
+                # A partition is stored with a size that this disk does not have
+                echo " * Saving shrunken partition table"
                 debugPause
-                saveSfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
-                local movedtablefile="/tmp/before-move.partitions"
-                saveLocalTableCopy "$hd" "$movedtablefile"
-                prevPart=""
-                for part in $parts; do
-                    movePartition "$part" "$prevPart"
-                    prevPart="$part"
-                done
-            fi
-            echo " * Saving shrunken partition table"
-            debugPause
-            sfdiskminimumpartitionfilename=""
-            sfdiskMinimumPartitionFileName "$imagePath" 1
-            savePartitionTablesAndBootLoaders "$hd" 1 "$imagePath" "$osid" "$imgPartitionType" "$sfdiskminimumpartitionfilename"
-            if [[ $hasgpt -eq 1 ]]; then
-                echo " * Moving Partitions back on disk $hd"
+                saveLayeredTables "$hd" 1 "$imagePath" "$osid" "$imgPartitionType"
+            else
+                local hasgpt=0
+                hasGPT "$hd"
+                if [[ $hasgpt -eq 1 ]]; then
+                    echo " * Moving Partitions on disk $hd"
+                    debugPause
+                    saveSfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
+                    local movedtablefile="/tmp/before-move.partitions"
+                    saveLocalTableCopy "$hd" "$movedtablefile"
+                    prevPart=""
+                    for part in $parts; do
+                        movePartition "$part" "$prevPart"
+                        prevPart="$part"
+                    done
+                fi
+                echo " * Saving shrunken partition table"
                 debugPause
-                # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut
-                applySfdiskPartitions "$hd" "$movedtablefile"
-                sameSfdiskPartitions "$hd" "$movedtablefile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
+                sfdiskminimumpartitionfilename=""
+                sfdiskMinimumPartitionFileName "$imagePath" 1
+                savePartitionTablesAndBootLoaders "$hd" 1 "$imagePath" "$osid" "$imgPartitionType" "$sfdiskminimumpartitionfilename"
+                if [[ $hasgpt -eq 1 ]]; then
+                    echo " * Moving Partitions back on disk $hd"
+                    debugPause
+                    # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut.
+                    # No write when nothing on this disk was resized or moved: sfdisk also changes the protective MBR.
+                    [[ -n $sourceTableWritten ]] && applySfdiskPartitions "$hd" "$movedtablefile"
+                    sameSfdiskPartitions "$hd" "$movedtablefile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
+                fi
             fi
             applyLVMMinimumSizes "$hd" 1 "$imagePath"
             echo " * Processing Hard Disk: $hd"
@@ -207,7 +219,8 @@ beginUpload() {
             runPartprobe "$hd"
             echo "Done"
             debugPause
-            [[ $osClass == vista ]] && correctVistaMBR "$hd"
+            # It rewrites sector 0, and a disk with a clear key partition is only read (ADR-0029)
+            [[ $osClass == vista && -z $clearKeyParts ]] && correctVistaMBR "$hd"
             getPartitions "$hd"
             for part in $parts; do
                 expandPartition "$part" "$fixed_size_partitions"
@@ -280,6 +293,8 @@ beginUpload() {
             ;;
     esac
 }
+# The layer first: it keeps a clear key mapping open
+closeStaleLayer
 closeStaleClearKeyParts
 findHDDInfo
 # Record the SMART health of the disks this capture reads. Never warns or stops a capture (#2354)

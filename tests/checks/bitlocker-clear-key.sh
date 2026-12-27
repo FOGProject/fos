@@ -238,6 +238,9 @@ case $1 in
     --rereadpt) log-table "blockdev $*"; [[ -z $(ls "$SANDBOX/mapper") ]] || exit 1 ;;
 esac
 STUB
+# No layer support: the partition keeps its size here. capture-layer.sh has the
+# captures that shrink it.
+printf '#!/bin/bash\necho "linear           v1.4.0"\n' > "$STUBBIN/dmsetup"
 for t in udevadm umount usleep; do
     printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/$t"
 done
@@ -350,7 +353,7 @@ for t in n mps mpa; do
         [[ -z $(open_maps) ]] || add "mapping left open"
         [[ -e $SANDBOX/images/d1p4.img ]] || add "no d1p4.img"
         [[ $OUT == *"BitLocker is not active on /dev/sda4"*"image is not encrypted"* ]] || add "no notice"
-        [[ $t == n && $OUT != *"/dev/sda4 keeps its size"* ]] && add "no size notice"
+        [[ $t == n && $OUT != *"/dev/sda4 keeps its size in this capture: this FOS kernel has no layer support."* ]] && add "no size notice"
         [[ $t != n && $OUT == *"keeps its size"* ]] && add "size notice in $t"
         note "$t, hiberfil.sys $h: captured through the read-only mapping" "$why"
     done
