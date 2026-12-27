@@ -8,7 +8,8 @@ a deploy of a real Windows disk are not checked yet.
 
 Changed by ADR-0029: a resizable capture shrinks the partition on a layer in
 memory, so its image fits a smaller disk. The source is still only read. What
-this ADR says about the full size and the gap holds when there is no layer.
+this ADR says about the full size and the gap holds when there is no layer. It also
+accepts a Windows that was shut down with Fast Startup there.
 
 ## Context
 

@@ -205,6 +205,8 @@ STUB
 for t in udevadm usleep ntfs-3g ntfsfix reged partclone.ntfs partclone.imager; do
     printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/$t"
 done
+# An empty NTFS journal: Windows is shut down
+printf '#!/bin/bash\n[[ $1 == -f ]] && head -c 8192 /dev/zero\n' > "$STUBBIN/ntfscat"
 printf '#!/bin/bash\necho FDISK >> "$SANDBOX/calls"\n' > "$STUBBIN/fdisk"
 chmod +x "$STUBBIN"/*
 

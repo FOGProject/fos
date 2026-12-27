@@ -8,6 +8,10 @@ Implemented for a BitLocker partition with a clear key in a resizable capture
 always kept its size. Tested in a VM (Windows 11). "Checks on a real machine" lists
 what is open.
 
+Also implemented for a Windows that was shut down with Fast Startup, in the same
+image type: `checkFastStartup()` in `funcs.sh`. See "Fast Startup". The whole
+capture is not tested in a VM yet, only its steps.
+
 ## Context
 
 A resizable capture shrinks each NTFS on the source disk, stores it, and grows
@@ -63,8 +67,9 @@ the original table back in every case, and `sfdisk` then changes the protective
 MBR. It now writes only after a step of the capture wrote the table. The same
 holds for the move back.
 
-**What FOS writes on such a disk, and what not.** This decision protects one
-partition, not the whole disk.
+**What FOS writes on such a disk, and what not.** For a clear key partition, this
+decision protects one partition, not the whole disk. With Fast Startup, FOS writes
+nothing to the disk (see below).
 
 | Part of the disk | Written? |
 |---|---|
@@ -78,6 +83,42 @@ partition, not the whole disk.
 `layermax=<MiB>` on the kernel line makes the layer smaller. It is for tests.
 Under 256 MiB there is no layer.
 
+## Fast Startup
+
+Fast Startup signs every user out and then hibernates Windows. Windows goes on
+from there at its next start, and counts on each NTFS of the disk as it left it.
+`ntfs-3g` refuses to write to such a volume, so a resizable capture stopped.
+
+**FOS writes nothing to such a disk.** It cleans a copy of the volume on a layer:
+`ntfsfix` empties the journal, a mount removes `hiberfil.sys`, and the shrink is
+the one above. `ntfsfix` exits 1 for a hibernated Windows and empties the journal
+all the same (as measured), so the mount after it is the test. This rule holds for
+every partition of the disk, not only for NTFS. An ext file system keeps its size.
+A Linux with an open journal, a table that needs a repair, and a hybrid MBR stop
+the capture, because FOS would have to write.
+
+**The decision is for the whole disk, before anything is stored.** A volume with
+changes in the cache of Windows has a `$LogFile` of version 2.0. No volume with
+that version means that nothing changes, also with an old `hiberfil.sys`.
+
+| `$LogFile` 2.0, and `hiberfil.sys` | FOS |
+|---|---|
+| starts with `HIBR` or `hibr` | captures when `windowsSession()` says that nobody is signed in, else stops |
+| has no such start, and another partition of the disk passed that test | cleans the volume too |
+| has no such start, and no partition passed | stops: its Windows is on another disk, or did not shut down cleanly |
+
+An NTFS of that disk without version 2.0 is shrunk on a layer when it is not fixed
+in size. Its journal is never emptied. A fixed one is read as it is.
+
+**A user who is signed in stops the capture.** The memory of a full hibernation
+holds open files, and the image would lose them. `windowsSession()` alone decides
+it. It looks at a flag in `hiberfil.sys` and at the two sequence numbers of each
+`NTUSER.DAT` under `Users`. When it cannot tell, FOS stops.
+
+**A volume that is not clean is never stored.** When the shrink does not work, FOS
+cleans the volume on a new layer and stores it with its whole size. When there is
+no layer, or the volume check fails, it stops.
+
 ## What it beat
 
 - **A writable mapping.** `ntfsresize` would move data on the only copy of the
@@ -86,6 +127,8 @@ Under 256 MiB there is no layer.
   blocks at their places. A block near the end does not exist on a smaller disk.
 - **The layer on the FOG server or on another disk.** The speed of a network
   share decides then, and an HTTPS capture has no share.
+- **`ntfsfix` and `remove_hiberfile` on the disk itself**, for Fast Startup. The
+  source would lose what Windows left in memory, before anyone has an image.
 
 ## Consequences
 
@@ -109,3 +152,9 @@ Under 256 MiB there is no layer.
 - A layer that runs full while the shrink writes: `dmsetup status` says
   `Invalid`, and the partition is stored at its full size.
 - Ctrl-C in a debug task, then a second capture without a restart.
+- Fast Startup, with a D: that Windows keeps in its cache: the whole disk has the
+  same hash before and after, the source goes on, and `chkdsk` passes on all
+  volumes. The image starts on a disk of the same size and on a smaller one.
+- A deploy of that image with a new computer name and with `faststartupoff=1`. The
+  `SYSTEM` registry file was not closed, so Windows may replay its log files over
+  a change that FOS made (its sequence numbers were 410 and 409 in a VM).

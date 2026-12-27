@@ -200,7 +200,7 @@ tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
 tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
 tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition, and a hibernated Windows, stops the capture (fogproject#3764)
-tests/checks/capture-layer.sh # a resizable capture shrinks a clear key partition on a dm-snapshot in memory: sizes in d1.minimum.partitions and d1.mbr, each reason to keep the full size, errors, leftovers; the disk is the same before and after (ADR-0029)
+tests/checks/capture-layer.sh # a resizable capture shrinks a clear key partition on a dm-snapshot in memory: sizes in d1.minimum.partitions and d1.mbr, each reason to keep the full size, errors, leftovers; Fast Startup: which disks are captured, cleaned on the layer, and which stop; the disk is the same before and after (ADR-0029)
 tests/checks/hibernated-linux.sh # a hibernated Linux (a resume image in a swap partition or volume) stops n, mps and mpa before the first write, on all disks; for n and mps the other disks count only next to a Linux; a raw capture goes on; needs mkswap (util-linux), mke2fs, mkntfs, python3 (ADR-0031)
 tests/checks/linux-journal.sh # changes that are only in the journal of a source file system are written before partclone reads it, a clean one is not touched, a failed replay stops the capture (ext3/4, XFS, btrfs); needs e2fsprogs, xfsprogs, btrfs-progs, mkswap, python3 (ADR-0031)
 tests/checks/luks-prompt.sh   # the passphrase prompt on a pseudo terminal: keys, limits, Ctrl-C, terminal modes, what the next reader gets, no trace, export or argument with it; needs python3 (ADR-0032)
@@ -664,7 +664,7 @@ and add a new ADR for any similarly hard-to-reverse decision:
   whose key is unprotected on the disk, through a read-only mapping
   (`checkCaptureBitlocker()`). The image is plain NTFS and is not encrypted.
   Never write to such a partition and never move its table entry: a new writer
-  on the capture path must skip `isClearKeyPart`. Close the mapping before a
+  on the capture path must skip `isReadOnlyPart`. Close the mapping before a
   table change. Every other BitLocker partition stops the capture. Guarded by
   `tests/checks/bitlocker-clear-key.sh`.
 - **0029 — Shrink on a temporary layer.** A resizable capture shrinks a clear key
@@ -673,8 +673,11 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `layerStatus` after each step that writes to a layer: a full layer loses writes
   without an error. Before partclone starts, a failure falls back to the full
   size; after that it stops the capture. A capture writes the original table back
-  only when a step wrote the table (`sourceTableWritten`). Guarded by
-  `tests/checks/capture-layer.sh`.
+  only when a step wrote the table (`sourceTableWritten`). A Windows that was
+  shut down with Fast Startup is captured the same way: `checkFastStartup()` sets
+  `cachedParts`, and then no step may write to any part of the disk. When it is
+  not sure that nobody is signed in (`windowsSession()`), the capture stops.
+  Guarded by `tests/checks/capture-layer.sh`.
 - **0030 — All disks deploy: the target of each disk is decided first.**
   `checkImageDisks()` runs right after `findHDDInfo` for `mpa`, before every
   step that uses `$disks`. It uses Host Primary Disk, then the sizes to the

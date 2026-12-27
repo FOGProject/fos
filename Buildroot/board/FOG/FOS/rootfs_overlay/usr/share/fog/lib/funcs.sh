@@ -452,6 +452,11 @@ expandPartition() {
         debugPause
         return
     fi
+    if [[ -n $cachedParts ]]; then
+        echo " * Not expanding ($part) Windows used Fast Startup, read only"
+        debugPause
+        return
+    fi
     if isClearKeyPart "$part"; then
         echo " * Not expanding ($part) BitLocker partition, read only"
         debugPause
@@ -781,45 +786,74 @@ closeStaleLayer() {
     done
     closeLayer "$stale" || handleError "Could not close the temporary layer that an earlier capture left open. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
 }
-# Shrinks the NTFS of a clear key partition on a layer, and makes the device that
-# partclone reads. The partition is not changed. Sets layerBytes to the new size,
-# or layerReason when the partition has to keep its size. Then nothing is stored
-# yet, so the caller can still store the whole partition.
+# Shrinks the NTFS of a partition on a layer, and makes the device that partclone
+# reads. One from cachedParts is cleaned first, as after a full shutdown. The
+# partition is not changed. Sets layerBytes to the new size, or layerReason when
+# that does not work. Then nothing is stored yet, so the caller can still store
+# the whole partition.
 #
 # $1 is the partition
 # $2 is the device to read it from
+# $3 is optional: anything, to keep the size
 shrinkOnLayer() {
     local part="$1"
     local origin="$2"
+    local whole="$3"
+    local cached=""
     local file=""
     local needed=0
+    [[ " $cachedParts " == *" $part "* ]] && cached=1
     getLayerRoom
     if [[ $layerRoom -lt 256 ]]; then
         layerReason="not enough memory for a temporary layer (256 MiB needed, $layerRoom MiB free)"
         return 1
     fi
     openLayer "$origin" "$layerRoom" || return 1
-    # ntfsresize does not look at the journal. Changes that only the journal
-    # holds would be lost, so a volume that needs it keeps its size.
-    layerReason="Windows did not shut it down cleanly, or it has errors"
-    ntfs-3g.probe --readwrite "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    if [[ -n $cached ]]; then
+        # Windows wrote its data to the disk before it went off. It empties the
+        # journal, so that ntfs-3g takes the volume. For a hibernated Windows it
+        # exits 1 and does that all the same (as measured). The mount is the test.
+        ntfsfix "$layerSnap" >>/tmp/foglayer.txt 2>&1
+    else
+        # ntfsresize does not look at the journal. Changes that only the journal
+        # holds would be lost, so a volume that needs it keeps its size.
+        layerReason="Windows did not shut it down cleanly, or it has errors"
+        ntfs-3g.probe --readwrite "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    fi
     # Not removePageFile: it stops the capture when the mount fails, and here the
     # partition can still be stored with its whole size.
-    if [[ $ignorepg -eq 1 ]]; then
+    if [[ $ignorepg -eq 1 || -n $cached ]]; then
         layerReason="it could not be mounted"
         mkdir -p /ntfs >/dev/null 2>&1
         umount /ntfs >/dev/null 2>&1
         ntfs-3g -o remove_hiberfile,rw "$layerSnap" /ntfs >>/tmp/foglayer.txt 2>&1 || return 1
         for file in pagefile.sys hiberfil.sys; do
             [[ -f /ntfs/$file ]] || continue
+            [[ $file == pagefile.sys && ! $ignorepg -eq 1 ]] && continue
             rm -f "/ntfs/$file" >/dev/null 2>&1 || echo " * Could not delete $file"
         done
-        layerReason="the shrink failed"
+        # A computer with this image must not go on from the source's memory
+        if [[ -n $cached && -e /ntfs/hiberfil.sys ]]; then
+            layerReason="hiberfil.sys could not be deleted"
+            return 1
+        fi
+        layerReason="it could not be unmounted"
         umount /ntfs >>/tmp/foglayer.txt 2>&1 || return 1
         udevadm settle
     fi
-    layerReason="the shrink failed"
+    layerReason="the temporary layer failed"
+    [[ -n $whole ]] || layerReason="the shrink failed"
     layerStatus || return 1
+    if [[ -n $whole ]]; then
+        # The journal is gone, so nothing but this check shows a damaged volume
+        if ! ntfsresize -fivP "$layerSnap" >>/tmp/foglayer.txt 2>&1; then
+            layerReason="the volume check failed"
+            return 1
+        fi
+        layerBytes=$(blockdev --getsize64 "$layerSnap")
+        cutLayer
+        return
+    fi
     ntfsShrinkTarget "$layerSnap" "$part"
     case $? in
         0) ;;
@@ -854,6 +888,11 @@ shrinkOnLayer() {
         echo "Done"
         debugPause
     fi
+    cutLayer
+}
+# The last step of shrinkOnLayer: clears the flags of the volume and makes the
+# device of layerBytes bytes that partclone reads.
+cutLayer() {
     # As resetFlag does. partclone refuses a volume that is marked for a check.
     ntfsfix -b -d "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
     layerStatus || return 1
@@ -864,9 +903,10 @@ shrinkOnLayer() {
     layerReason=""
     layerDevice="/dev/mapper/foglayer-cut"
 }
-# Resizable capture only. Shrinks a clear key partition on a layer, stores it and
-# notes its new size. When it cannot shrink, it says why and stores nothing: the
-# partition is stored later, with its whole size.
+# Resizable capture only. Shrinks an NTFS that FOS only reads on a layer, stores it
+# and notes its new size. When it cannot shrink, it says why and stores nothing: the
+# partition is stored later, with its whole size. One from cachedParts is stored
+# here in any case, clean and with its whole size, or the capture stops.
 #
 # $1 is the partition
 # $2 is the disk number of the image
@@ -880,33 +920,57 @@ storeOnLayer() {
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    isClearKeyPart "$part" || return 0
+    isReadOnlyPart "$part" || return 0
+    local fstype=""
+    fsTypeSetting "$part"
+    [[ $fstype == ntfs ]] || return 0
     local part_number=0
+    local chosen=1
     getPartitionNumber "$part"
+    [[ $imgPartitionType != all && $imgPartitionType != $part_number ]] && chosen=""
     layerReason=""
     if [[ ":$fixed:" == *":$part_number:"* ]]; then
         layerReason="it is a fixed size partition"
-    elif [[ $imgPartitionType != all && $imgPartitionType != $part_number ]]; then
+    elif [[ -z $chosen ]]; then
         layerReason="it is not part of this capture"
     else
-        openClearKeyPart "$part" || handleError "Could not open the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
-        if shrinkOnLayer "$part" "$clearKeyMap"; then
-            echo " * $part is shrunk on a temporary layer in memory. The disk is not changed."
-            debugPause
-            savePartition "$part" "$disk_number" "$imagePath" "$imgPartitionType"
-            # After a lost write partclone may have read old data
-            layerStatus || handleError "The temporary layer of $part failed while the partition was stored, so the image is not valid (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
-        fi
-        closeLayer || handleError "Could not close the temporary layer of $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
-        closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+        storeFromLayer "$part" "$disk_number" "$imagePath"
     fi
     if [[ -n $layerReason ]]; then
         echo " * $part keeps its size in this capture: $layerReason."
         debugPause
-        return 0
+        [[ -n $chosen && " $cachedParts " == *" $part "* ]] || return 0
+        # A new layer: the first one can be full or half changed
+        storeFromLayer "$part" "$disk_number" "$imagePath" whole
+        [[ -z $layerReason ]] || handleError "FOS could not clean the copy of $part in memory: $layerReason.$(windowsCacheText) (${FUNCNAME[0]})\n   Info: $(tail -n 5 /tmp/foglayer.txt 2>/dev/null)\n   Args Passed: $*"
     fi
     echo "$part $layerBytes" >> "$layerSizes"
     isLayeredPart "$part" || handleError "Could not note the new size of $part (${FUNCNAME[0]})\n   Args Passed: $*"
+}
+# Opens a layer for a partition, stores the partition from it and closes it. When
+# the layer does not work, it sets layerReason and stores nothing.
+#
+# $1 is the partition
+# $2 is the disk number of the image
+# $3 is the path to the image
+# $4 is optional: anything, to keep the size
+storeFromLayer() {
+    local part="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    local dev=""
+    local did="shrunk"
+    [[ -z $4 ]] || did="cleaned"
+    openNtfsVolume "$part"
+    if shrinkOnLayer "$part" "$dev" "$4"; then
+        echo " * $part is $did on a temporary layer in memory. The disk is not changed."
+        debugPause
+        savePartition "$part" "$disk_number" "$imagePath" "$imgPartitionType"
+        # After a lost write partclone may have read old data
+        layerStatus || handleError "The temporary layer of $part failed while the partition was stored, so the image is not valid (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+    fi
+    closeLayer || handleError "Could not close the temporary layer of $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+    closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
 }
 # Capture only. Lets a partition with no BitLocker pass, accepts one that opens
 # with its clear key, and stops the capture for any other.
@@ -946,6 +1010,9 @@ checkCaptureBitlocker() {
     local hibernated=$(ntfscat "$clearKeyMap" hiberfil.sys 2>/tmp/ntfscat.txt | head -c 4096 | od -An -v -tx1 | tr -d ' \n')
     if [[ -z $hibernated ]]; then
         grep -q "Couldn't open inode: No such file" /tmp/ntfscat.txt || handleError "$found FOS cannot check that Windows on it is shut down. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/ntfscat.txt)\n   Args Passed: $*"
+    elif [[ $imgType == [Nn] ]] && isCachedVolume "$clearKeyMap"; then
+        # checkFastStartup decides it for the whole disk
+        :
     elif [[ $hibernated == @(68696272|48494252)* || ${#hibernated} -lt 8192 ]]; then
         handleError "$found Windows on it is hibernated or used Fast Startup. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -953,6 +1020,131 @@ checkCaptureBitlocker() {
     clearKeyParts="$clearKeyParts $part"
     echo " * BitLocker is not active on $part. FOS captures it without a key. The image is not encrypted."
     debugPause
+}
+# A Windows that was shut down with Fast Startup (ADR-0029). It is hibernated with
+# nobody signed in, and goes on from there at its next start. Until then it counts
+# on each NTFS of the disk as it left it, so FOS only reads the disk. The image
+# gets a clean volume: FOS cleans it on a layer in memory.
+#
+# cachedParts: the partitions that have to be cleaned. Not empty means that the
+# Windows on this disk goes on later, and that FOS writes to no part of the disk
+cachedParts=""
+# Succeeds when FOS only reads the partition in this capture
+#
+# $1 is the partition
+isReadOnlyPart() {
+    [[ -n $cachedParts ]] || isClearKeyPart "$1"
+}
+# Returns 0 when Windows keeps changes for an NTFS volume in its cache, 1 when it
+# does not, and 2 when FOS cannot read that. Such a volume has a $LogFile (inode 2)
+# of version 2.0. One of its two restart pages is enough. A page has "RSTR" at its
+# start and the major version at byte 28. A log that a tool emptied has no page.
+#
+# $1 is the device
+isCachedVolume() {
+    local pages=$(ntfscat -f -i 2 "$1" 2>/tmp/ntfscat.txt | head -c 8192 | od -An -v -tx1 | tr -d ' \n')
+    local page=""
+    [[ ${#pages} -eq 16384 ]] || return 2
+    for page in "${pages:0:8192}" "${pages:8192}"; do
+        [[ ${page:0:8} == 52535452 && ${page:56:4} == 0200 ]] && return 0
+    done
+    return 1
+}
+# Decides if a hibernated Windows was shut down with Fast Startup, which signs
+# every user out, or if it holds the session of a user. The open files of a user
+# would be lost in the image. Reads only.
+# Returns 0 for nobody signed in, 1 for a user who is signed in, and 2 when FOS
+# cannot tell.
+#
+# $1 is the folder where the volume is mounted
+windowsSession() {
+    local root="$1"
+    local flags=""
+    local hive=""
+    local seq=""
+    local hives=0
+    # Windows sets the lowest bit of the flags at 0x47C for Fast Startup
+    flags=$(od -An -v -tu1 -j 1148 -N 1 "$root/hiberfil.sys" 2>/dev/null | tr -d ' \n')
+    [[ -n $flags ]] || return 2
+    [[ $((flags & 1)) -eq 1 ]] || return 1
+    # The registry of a user who is signed in is open. Its two sequence numbers, at
+    # bytes 4 and 8, differ then. find does not follow the junctions in Users.
+    while IFS= read -r -u 3 hive; do
+        seq=$(od -An -v -tx1 -N 12 "$hive" 2>/dev/null | tr -d ' \n')
+        [[ ${#seq} -eq 24 && ${seq:0:8} == 72656766 ]] || return 2
+        [[ ${seq:8:8} == "${seq:16:8}" ]] || return 1
+        hives=$((hives + 1))
+    done 3< <(find "$root/Users" -mindepth 2 -maxdepth 2 -type f -iname ntuser.dat 2>/dev/null)
+    [[ $hives -gt 0 ]] || return 2
+}
+# Resizable capture only, and before anything is written or stored. Finds out if
+# Windows on this disk was shut down with Fast Startup. A disk with no changes in
+# the cache of Windows is captured as always. When FOS is not sure that nobody is
+# signed in, it stops.
+#
+# $@ are the partitions of $hd
+checkFastStartup() {
+    local part=""
+    local dev=""
+    local fstype=""
+    local cached=""
+    local windows=""
+    local session=0
+    local table_type=""
+    for part in "$@"; do
+        fsTypeSetting "$part"
+        [[ $fstype == ntfs ]] || continue
+        openNtfsVolume "$part"
+        isCachedVolume "$dev"
+        case $? in
+            0) cached="$cached $part" ;;
+            2) handleError "FOS cannot read the NTFS journal of $part, so it cannot tell if Windows was shut down. Check the disk in Windows (chkdsk), shut Windows down, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/ntfscat.txt)\n   Args Passed: $*" ;;
+        esac
+        closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    done
+    [[ -z $cached ]] && return 0
+    for part in "$@"; do
+        fsTypeSetting "$part"
+        [[ $fstype == ntfs ]] || continue
+        openNtfsVolume "$part"
+        if [[ $(ntfscat -f "$dev" hiberfil.sys 2>/dev/null | head -c 4 | od -An -v -tx1 | tr -d ' \n') == @(68696272|48494252) ]]; then
+            session=2
+            mkdir -p /ntfs >/dev/null 2>&1
+            umount /ntfs >/dev/null 2>&1
+            if ntfs-3g -o ro "$dev" /ntfs >/tmp/ntfs-mount-output 2>&1; then
+                windowsSession /ntfs
+                session=$?
+                umount /ntfs >/dev/null 2>&1 || session=2
+                udevadm settle
+            fi
+            case $session in
+                0) ;;
+                1) handleError "Windows is hibernated with a signed-in user. Start it, sign out or restart, then capture again. (${FUNCNAME[0]})\n   Windows is on: $part\n   Args Passed: $*" ;;
+                *) handleError "FOS cannot tell if a user is signed in to the hibernated Windows on $part.$(windowsCacheText) (${FUNCNAME[0]})\n   Args Passed: $*" ;;
+            esac
+            windows="$windows $part"
+            # Also an older hibernation, whose volume has no other sign
+            [[ " $cached " == *" $part "* ]] || cached="$cached $part"
+        fi
+        closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    done
+    [[ -n $windows ]] || handleError "Windows still has changes for$cached in its cache, and this disk has no Windows that was shut down with Fast Startup.$(windowsCacheText) (${FUNCNAME[0]})\n   Args Passed: $*"
+    cachedParts="$cached"
+    # saveOriginalPartitions would write another MBR to the disk for a while
+    getPartitionTableType "$hd"
+    [[ $table_type != GPT-HYBRID ]] || handleError "Windows was shut down with Fast Startup, and $hd has a hybrid MBR, which FOS cannot capture without a change to the disk.$(windowsCacheText) (${FUNCNAME[0]})\n   Args Passed: $*"
+    echo " * Windows on${windows} was shut down with Fast Startup. FOS only reads this disk, and cleans the copy of Windows in memory."
+    debugPause
+}
+# Sets dev to the device that has the NTFS of a partition: the partition, or its
+# clear key mapping. closeClearKeyPart ends that.
+#
+# $1 is the partition
+openNtfsVolume() {
+    dev="$1"
+    isClearKeyPart "$1" || return 0
+    openClearKeyPart "$1" || handleError "Could not open the BitLocker partition $1 (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    dev="$clearKeyMap"
 }
 # LUKS partitions (fogproject#4023, ADR-0032). With the passphrase, a capture stores
 # what is inside a LUKS2 partition, and a deploy makes a new container with a new
@@ -1907,8 +2099,12 @@ replaySourceJournal() {
     for volume in $sourceVolumes; do
         fsTypeSetting "$volume"
         # A resizable capture runs a full e2fsck on each ext file system
-        [[ $fstype == extfs && $imgType == [Nn] ]] && continue
+        [[ $fstype == extfs && $imgType == [Nn] && -z $cachedParts ]] && continue
         hasOpenJournal "$volume" "$fstype" || continue
+        if [[ -n $cachedParts ]]; then
+            closeSourceVolumes
+            handleError "Linux was not shut down cleanly: it has open changes on $volume. FOS cannot finish them, because Windows on this disk used Fast Startup and FOS only reads the disk. Start Linux, shut it down with: systemctl poweroff, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
         dots "Finishing the last writes on ${volume##*/}"
         if replayJournal "$volume" "$fstype" >/tmp/replay.txt 2>&1; then
             echo "Done"
@@ -2163,7 +2359,7 @@ movePartition() {
     [[ -z $prevPart ]] && return
     # Its table entry never moves: an error or a power loss before the table is
     # put back would leave Windows unable to find the volume (ADR-0028).
-    isClearKeyPart "$part" && return
+    isReadOnlyPart "$part" && return
     local disk=""
     getDiskFromPartition "$part"
     local tmp_file1="/tmp/move1.$$"
@@ -2349,6 +2545,11 @@ shrinkPartition() {
         debugPause
         return
     fi
+    if [[ -n $cachedParts ]]; then
+        echo " * Not shrinking ($part) Windows used Fast Startup, read only"
+        debugPause
+        return
+    fi
     if isClearKeyPart "$part"; then
         echo " * Not shrinking ($part) BitLocker partition, read only"
         debugPause
@@ -2530,7 +2731,7 @@ shrinkPartition() {
 resetFlag() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    isClearKeyPart "$part" && return
+    isReadOnlyPart "$part" && return
     local fstype=""
     fsTypeSetting "$part"
     case $fstype in
@@ -4444,7 +4645,7 @@ fixWin7boot() {
 clearMountedDevices() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    isClearKeyPart "$part" && return
+    isReadOnlyPart "$part" && return
     if [[ ! -d /ntfs ]]; then
         mkdir -p /ntfs >/dev/null 2>&1
         case $? in
@@ -4515,7 +4716,7 @@ clearMountedDevices() {
 removePageFile() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    isClearKeyPart "$part" && return
+    isReadOnlyPart "$part" && return
     local fstype=""
     fsTypeSetting "$part"
     [[ ! $ignorepg -eq 1 ]] && return
@@ -4568,14 +4769,18 @@ removePageFile() {
             ;;
     esac
 }
-# Prints what to do when ntfs-3g refused a partition because Windows still has
-# changes for it in its cache. remove_hiberfile does not help there. Prints
+# Prints what to do in Windows when it still has changes in its cache
+windowsCacheText() {
+    printf '%s' '\n\n   Windows was shut down with Fast Startup, is hibernated, or did not shut down cleanly.\n   Start Windows, then restart it or run "shutdown /s /t 0", and capture again.\n   To avoid this, turn off Fast Startup in Windows.'
+}
+# Prints windowsCacheText when ntfs-3g refused a partition because Windows still
+# has changes for it in its cache. remove_hiberfile does not help there. Prints
 # nothing for any other error.
 #
 # $1 is the file with the messages of ntfs-3g
 windowsCacheHelp() {
     grep -qi "kept in Windows cache" "$1" 2>/dev/null || return 0
-    printf '%s' '\n\n   Windows was shut down with Fast Startup, is hibernated, or did not shut down cleanly.\n   Start Windows, then restart it or run "shutdown /s /t 0", and capture again.\n   To avoid this, turn off Fast Startup in Windows.'
+    windowsCacheText
 }
 # Sets OS mbr, as needed, and returns the Name
 #    based on the OS id passed.
@@ -8634,6 +8839,10 @@ runFixparts() {
         fi
         if ! captureAutoRepairEnabled; then
             handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair the source disk during a capture. Repair it with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or capture with the Raw image type. (${FUNCNAME[0]})\n   Args Passed: $*"
+            return 1
+        fi
+        if [[ -n $cachedParts ]]; then
+            handleError "The partition table on $disk needs a repair ($reason). FOS does not repair it, because Windows on it was shut down with Fast Startup and FOS only reads the disk. Start Windows, restart it or run \"shutdown /s /t 0\", then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
             return 1
         fi
         repairedcapture=1

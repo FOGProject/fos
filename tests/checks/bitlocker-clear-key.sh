@@ -18,7 +18,8 @@
 #      no table change or re-read runs while a mapping is open.
 #   2. Resizable: d1.original.fstypes says ntfs, d1.fixed_size_partitions does
 #      not list the partition, and d1.minimum.partitions keeps its size.
-#   3. A disk with no BitLocker runs neither cryptsetup nor ntfscat, and an
+#   3. A disk with no BitLocker runs no cryptsetup, and ntfscat only for the NTFS
+#      journal of a resizable capture (capture-layer.sh has Fast Startup), and an
 #      ordinary NTFS partition is still mounted and shrunk.
 #   4. Each refusal (active, encrypting, no dm-zero, unknown error, not NTFS,
 #      hibernated, dirty) stops all three types before a table change, before
@@ -148,6 +149,8 @@ STUB
 cat > "$STUBBIN/ntfscat" <<'STUB'
 #!/bin/bash
 log-call "ntfscat $*"
+# The NTFS journal: empty, so Windows has nothing in its cache
+[[ "$1 $2 $3" == "-f -i 2" ]] && { head -c 8192 /dev/zero; exit 0; }
 [[ -e $1 ]] || exit 1
 case $FAKE_HIBER in
     none) echo "ERROR: Couldn't open inode: No such file or directory" >&2; exit 1 ;;
@@ -392,7 +395,8 @@ for t in n mps mpa; do
     run_lib beginUpload
     why=""
     [[ $RC -eq 0 ]] || add "exit $RC: $(tail -5 <<< "$OUT")"
-    grep -qE '^(cryptsetup|ntfscat) ' <<< "$CALLS" && add "ran cryptsetup or ntfscat"
+    # A resizable capture reads the NTFS journal, to find Fast Startup
+    grep -E '^(cryptsetup|ntfscat) ' <<< "$CALLS" | grep -v "^ntfscat -f -i 2 /dev/sda[345]$([[ $t == n ]] || echo not here)$" | grep . >/dev/null && add "ran cryptsetup or ntfscat"
     [[ $(grep -cx 'dd-read /dev/sda4' <<< "$CALLS") -eq 1 ]] || add "sector 0 was not read once"
     grep -qx 'partclone.ntfs /dev/sda4' <<< "$CALLS" || add "partclone did not read the partition"
     [[ $OUT == *BitLocker* ]] && add "BitLocker text"
@@ -404,9 +408,9 @@ for t in n mps mpa; do
     note "$t, no BitLocker: unchanged" "$why"
 done
 
-# 3b. Fast Startup without BitLocker: the resizable capture stops at the first
-# mount, before it changes a table, and says what to do. The first text is from a
-# real disk.
+# 3b. ntfs-3g still says that Windows has changes in its cache, although the
+# journal does not: the resizable capture stops at the first mount, before it
+# changes a table, and says what to do. The first text is from a real disk.
 defaults; parts_with ntfs NTFS
 FAKE_MOUNT_ERROR='The disk contains an unclean file system (0, 0).\nMetadata kept in Windows cache, refused to mount.'
 run_lib beginUpload
