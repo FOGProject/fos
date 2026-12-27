@@ -46,7 +46,7 @@ sums() { (cd "$SANDBOX" && find dev lv -type f -exec sha256sum {} + | sort); }
 # stops <device>: the error names it, nothing is stored, nothing changed
 stops() {
     [[ $RC -eq 1 ]] || add "exit $RC"
-    [[ $OUT == *"Linux on this computer is hibernated (its memory is saved on $SANDBOX/dev/$1)"*"systemctl poweroff"* ]] || add "no error for $1: $(tail -3 <<< "$OUT" | tr '\n' '|')"
+    [[ $OUT == *"Linux on this computer is hibernated (its memory is saved on $SANDBOX/dev/$1)"*"systemctl poweroff"*"sudo swapon DEVICE"* ]] || add "no error for $1: $(tail -3 <<< "$OUT" | tr '\n' '|')"
     grep -qE '^(TABLE|CLONE|SHRINK)' <<< "$CALLS" && add "went on: $(grep -m1 -E '^(TABLE|CLONE|SHRINK)' <<< "$CALLS")"
     [[ -z $(ls "$SANDBOX/images") ]] || add "stored: $(ls "$SANDBOX/images" | tr '\n' ' ')"
     [[ $(sums) == "$before" ]] || add "the source changed"

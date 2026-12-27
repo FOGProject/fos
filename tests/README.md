@@ -208,9 +208,9 @@ tests/checks/all-disks-image.sh
                               # getHardDisk() and the end of fog.download: one
                               # case for each layout that deploys (same sizes,
                               # same number, USB stick, eMMC, RAID, Host Primary
-                              # Disk) and for each that stops before the first
-                              # erase (extra disk, too few disks, missing
-                              # file). A capture names the disk that has no
+                              # Disk, fewer disks with a warning) and for each
+                              # that stops before the first erase (extra disk,
+                              # missing file). A capture names the disk that has no
                               # partitions, on the screen and in the task log
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after

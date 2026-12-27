@@ -13,10 +13,14 @@
 # What this harness locks:
 #
 #   1. Each layout where the target is certain deploys to that disk.
-#   2. Each layout where it is not certain stops, and no disk is written to. The
-#      error lists all disks and says what to do.
-#   3. A file that is missing for one disk stops before the first disk is erased.
-#   4. A capture says on the screen and in the task log which disk is not in it.
+#   2. A computer with fewer disks than the image gets the first disks of the image,
+#      as before. A warning names the others, and a USB disk is not written to.
+#   3. Each layout where the target is not certain stops, and no disk is written to.
+#      The error lists all disks and says what to do.
+#   4. A file that is missing for a disk that is deployed stops before the first
+#      disk is erased.
+#   5. A capture says on the screen and in the task log which disk is not in it, and
+#      stops when that is every disk.
 #
 # Mechanism: the layouts are doubles of lsblk and blockdev. The lines have the
 # format of util-linux 2.41, and the models are of real disks. The tables in the
@@ -111,7 +115,7 @@ deploy() {
         PATH="$DEPLOYBIN:$PATH"
         set +u
         . "$SANDBOX/deployfuncs.sh"
-        reportToServer() { :; }
+        reportToServer() { echo "<$1 reported: $2>"; }
         validateImageSectorSize() { :; }
         clearPartitionTables() { echo "erase ${1#/dev/}" >> "$SANDBOX/calls"; }
         diskHealthCheck() { echo "health $*" >> "$SANDBOX/calls"; }
@@ -141,7 +145,17 @@ to() {
         p=""; [[ $d == *[0-9] ]] && p=p
         want+="write $d${p}1 write $d${p}2 "
     done
+    [[ $OUT == *"has fewer disks than the image"* ]] && add "said that a disk is not deployed"
     [[ $GOT == "${want}complete " ]] || add "did: $GOT, wanted: ${want}complete$(grep -A6 -m1 '^FOS cannot' <<< "$OUT")"
+}
+# fewer <text> <disk>...: like to, and the screen and the task log have the text
+fewer() {
+    local text="This computer has fewer disks than the image Lab. Not deployed: $1"
+    shift
+    [[ $OUT == *" * Warning: $text"* ]] || add "not on the screen: $text"
+    [[ $OUT == *"<warning reported: $text"* ]] || add "not in the task log: $text"
+    OUT="${OUT//has fewer disks than the image/}"
+    to "$@"
 }
 # stops <text>...: nothing was touched, and the error has each text
 stops() {
@@ -153,7 +167,7 @@ stops() {
     done
 }
 TOOMANY="Disconnect the disks that are not in the image and deploy again."
-TOOFEW="This computer has too few disks for the image."
+TOOFEW="This computer does not have enough disks that are large enough for the image."
 NVME256="nvme0n1|$D256|nvme|0|SAMSUNG MZVLB256HBHQ-000L7"
 NVME512="nvme0n1|$D512|nvme|0|PM9A1 NVMe Samsung 512GB"
 SATA500="sda|$D500|sata|0|Samsung SSD 860 EVO 500GB"
@@ -240,7 +254,55 @@ deploy
 to sda sdb
 note "an old image without the sizes, the same number of disks" "$why"
 
-# 2. The target is not certain
+# 2. Fewer disks than the image: the first disks of the image, by order, as FOS
+# always did, and a warning
+USBNOTE="FOS does not write to a USB or removable disk by itself:"
+for osid in 9 50; do
+    os=Windows; [[ $osid == 50 ]] && os=Linux
+    image $D256 $T1
+    for pc in "$NVME512" "$NVME256" "$SATA1T"; do
+        computer "$pc"
+        deploy osid=$osid
+        [[ $OUT == *"$USBNOTE"* ]] && add "named a USB disk"
+        fewer "disk 2 (931.5G)." "${pc%%|*}"
+        note "$os: one disk (${pc##*|}) for an image of two" "$why"
+    done
+    computer "$NVME512" "$STICK"
+    deploy osid=$osid
+    fewer "disk 2 (931.5G). $USBNOTE /dev/sdc (28.7G, Ultra USB 3.0). To deploy to it, name the disks in the Host Primary Disk field" nvme0n1
+    note "$os: one disk and a USB stick for an image of two: the stick is not written to" "$why"
+    image $D256 $D512 $T1
+    computer "$SATA1T" "$NVME256"
+    deploy osid=$osid
+    fewer "disk 3 (931.5G)." sda nvme0n1
+    note "$os: two disks for an image of three: by order, not by size" "$why"
+    computer "$SATA1T" "$NVME256"
+    deploy osid=$osid fdrive=/dev/nvme0n1
+    fewer "disk 3 (931.5G)." nvme0n1 sda
+    note "$os: the same, and Host Primary Disk names the second one" "$why"
+    computer "$NVME512|"
+    deploy osid=$osid imgPartitionType=mbr
+    [[ $GOT == "erase nvme0n1 complete " && $OUT == *"Not deployed: disk 2 (476.9G), disk 3 (931.5G)."* ]] || add "did: $GOT"
+    note "$os: only the partition tables, one disk for an image of three" "$why"
+done
+image $D256 $T1
+computer "$NVME512" "sdc|$T1|usb|0|Elements 25A3"
+deploy
+to nvme0n1 sdc
+note "one disk, and a USB disk with the size of disk 2 of the image" "$why"
+image $D256 30765219840 $T1
+computer "$NVME512" "$STICK"
+deploy
+fewer "disk 2 (28.7G), disk 3 (931.5G). $USBNOTE" nvme0n1
+note "a USB stick with the size of disk 2 does not fill a gap of two" "$why"
+image $D256 $T1
+rm "$SANDBOX/image/d2p"* "$SANDBOX/image/d2.mbr"
+computer "$NVME512"
+deploy osid=50
+fewer "disk 2 (931.5G)." nvme0n1
+note "the files of a disk that is not deployed can be missing" "$why"
+
+# 3. The target is not certain
 for osid in 9 50; do
     os=Windows; [[ $osid == 50 ]] && os=Linux
     image $D256
@@ -249,19 +311,6 @@ for osid in 9 50; do
     stops "which disk of the image Lab" "Disk 1 (238.5G): no match" "/dev/sda (931.5G, ST1000DM010-2EP102): no match" \
         "/dev/nvme0n1 (476.9G, PM9A1 NVMe Samsung 512GB): no match" "$TOOMANY" "Host Primary Disk"
     note "$os: a new system disk of another size and an extra data disk" "$why"
-    image $D256 $T1
-    computer "$NVME512"
-    deploy osid=$osid
-    stops "Disk 2 (931.5G): no match" "$TOOFEW"
-    note "$os: fewer disks than the image" "$why"
-    computer "$NVME256"
-    deploy osid=$osid
-    stops "Disk 1 (238.5G): /dev/nvme0n1" "Disk 2 (931.5G): no match" ": for disk 1 of the image" "$TOOFEW"
-    note "$os: fewer disks, and the first one is the same" "$why"
-    computer "$NVME512" "$STICK"
-    deploy osid=$osid
-    stops "Ultra USB 3.0): USB or removable, so FOS does not choose it" "$TOOFEW"
-    note "$os: one disk and a USB stick, for an image of two disks" "$why"
 done
 image $D500
 computer "$SATA500" "sdb|$D500|sata|0|Samsung SSD 860 EVO 500GB"
@@ -280,7 +329,13 @@ deploy osid=7 imgPartitionType=mbr
 stops "$TOOMANY"
 note "Windows 8.1, Image Partition is Partition Table and MBR only: the same rule" "$why"
 
-# 3. A missing file
+image $D256
+computer "nvme0n1|14403239936|nvme|0|INTEL MEMPEK1J016GAL" "sda|31406948352|sata|0|SATADOM-SL 3ME3"
+deploy
+stops "/dev/sda (29.3G, SATADOM-SL 3ME3): too small for the image" "$TOOFEW"
+note "two disks for an image of one, and both are too small" "$why"
+
+# 4. A missing file
 image $D256 $T1
 computer "$SATA1T" "$NVME256"
 rm "$SANDBOX/image/d2p"*
@@ -309,7 +364,7 @@ deploy imgFormat=2
 to nvme0n1 sda
 note "split files count" "$why"
 
-# 4. The capture
+# 5. The capture
 truncate -s 8M "$SANDBOX/ext4"
 mke2fs -q -t ext4 "$SANDBOX/ext4"
 fresh; IMGTYPE=mpa DISKS="sda sdb sdc"
@@ -322,5 +377,11 @@ text="$SANDBOX/dev/sdb (100G, Disk Model) has no partitions, so it is not in the
 [[ $OUT == *"<warning reported: $text>"* ]] || add "not in the task log"
 [[ -f $SANDBOX/images/d2p1.img && $(grep -c '^TABLE' <<< "$CALLS") -eq 2 ]] || add "sdc is not disk 2 of the image"
 note "capture: a disk without partitions is named, and the others are captured" "$why"
+fresh; IMGTYPE=mpa DISKS="sda sdb"
+cp "$SANDBOX/ext4" "$SANDBOX/dev/sda"
+run_upload withparts=1
+[[ $RC -eq 1 && -z $(ls "$SANDBOX/images") ]] || add "exit $RC, stored: $(ls "$SANDBOX/images")"
+[[ $OUT == *"No disk of this computer has partitions, so an All Disks image would be empty. FOS stored nothing."* ]] || add "no error"
+note "capture: no disk has partitions: stops, and stores nothing" "$why"
 
 finish

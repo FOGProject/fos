@@ -751,7 +751,7 @@ checkHibernatedLinux() {
         blkid -po udev "$volume" 2>/dev/null | grep -q '^ID_FS_TYPE=swsuspend$' && found="$volume"
     done
     closeSourceVolumes
-    [[ -z $found ]] || handleError "Linux on this computer is hibernated (its memory is saved on $found). A capture now can damage this computer, and the image would not start correctly. Start Linux, shut it down with: systemctl poweroff, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $found ]] || handleError "Linux on this computer is hibernated (its memory is saved on $found). A capture now can damage this computer, and the image would not start correctly. Start Linux, shut it down with: systemctl poweroff, then capture again.\n   If this message comes back, the swap area has an old mark that no Linux removes. Only when no Linux on this computer is hibernated: start Linux, find the swap area with: sudo blkid -t TYPE=swsuspend, then remove the mark with: sudo swapon DEVICE. It keeps the UUID and the label. (${FUNCNAME[0]})\n   Args Passed: $*"
 }
 # Whether a file system has changes that are only in its journal, and that the next
 # mount would write. Reads only.
@@ -4619,9 +4619,11 @@ diskLabel() {
 #   3. One disk of the image and one of the computer have the same size to the
 #      byte: they belong together. Then 2 again for the rest, without the disks
 #      that are too small for all that is left.
+#   4. Fewer possible targets than disks in the image: they get the first disks of
+#      the image, by order, and a warning names the disks that are not deployed.
 checkImageDisks() {
     local count=$(ls "$imagePath" 2>/dev/null | sed -n 's/^d\([0-9]\+\)[.p].*/\1/p' | sort -n | tail -n 1)
-    local pool="" open="" possible="" internal="" named=0
+    local pool="" open="" possible="" internal="" named=0 fewer="" before=()
     local target=() size=() why=() i="" d="" n="" match="" need="" least="" bytes=""
     if [[ -z $count ]]; then
         # A deploy of only the MBR can use the default MBR of FOS
@@ -4629,7 +4631,6 @@ checkImageDisks() {
         handleError "The image $img has no files of a disk in $imagePath. No change was made to any disk. (${FUNCNAME[0]})"
     fi
     for ((i = 1; i <= count; i++)); do
-        checkImageDiskFiles "$i"
         size[i]=$(awk -F: '{gsub(/[[:space:]]/, "", $2); print $2}' "$imagePath/d$i.size" 2>/dev/null)
         open="$open $i"
     done
@@ -4655,6 +4656,8 @@ checkImageDisks() {
         done
     fi
     if [[ $(wc -w <<< "$possible") -ne $(wc -w <<< "$open") ]]; then
+        [[ $(wc -w <<< "$possible") -lt $(wc -w <<< "$open") ]] && fewer=1
+        before=("$open" "$pool" "$possible" "${target[@]}")
         for i in $open; do
             match=""
             n=0
@@ -4666,7 +4669,18 @@ checkImageDisks() {
             done
             [[ -n $match && $n -eq 2 ]] && giveDisk "$i" "$match"
         done
-        for i in $open; do
+        if [[ -n $fewer && $(wc -w <<< "$possible") -lt $(wc -w <<< "$open") ]]; then
+            # A USB disk with the right size did not fill the gap: only the order
+            open="${before[0]}"
+            pool="${before[1]}"
+            possible="${before[2]}"
+            target=()
+            for ((i = 3; i < ${#before[@]}; i++)); do
+                target[i - 2]="${before[i]}"
+            done
+        fi
+        # With fewer disks each one is used, as the order says
+        [[ -n $fewer ]] || for i in $open; do
             need=$(imageDiskNeed "$i")
             [[ -z $least || $need -lt $least ]] && least="$need"
         done
@@ -4677,13 +4691,17 @@ checkImageDisks() {
             why[${#why[@]}]="$d too small for the image"
         done
     fi
-    if [[ $(wc -w <<< "$possible") -eq $(wc -w <<< "$open") ]]; then
+    if [[ -n $fewer || $(wc -w <<< "$possible") -eq $(wc -w <<< "$open") ]]; then
         for i in $open; do
             read -r d n <<< "$possible"
-            giveDisk "$i" "$d"
+            [[ -n $d ]] && giveDisk "$i" "$d"
         done
     fi
-    [[ -n ${open// } ]] && imageDisksError
+    [[ ${#target[@]} -eq 0 || ( -n ${open// } && -z $fewer ) ]] && imageDisksError
+    for ((i = 1; i <= ${#target[@]}; i++)); do
+        checkImageDiskFiles "$i"
+    done
+    [[ -n ${open// } ]] && fewerDisksWarning
     [[ $disks == "${target[*]}" ]] && return 0
     disks="${target[*]}"
     hd="${target[1]}"
@@ -4697,6 +4715,25 @@ giveDisk() {
     open=$(dropWord "$1" "$open")
     pool=$(dropWord "$2" "$pool")
     possible=$(dropWord "$2" "$possible")
+}
+# Says which disks of the image are not deployed. The deploy goes on.
+fewerDisksWarning() {
+    local text="This computer has fewer disks than the image $img. Not deployed:"
+    local usb=""
+    for i in $open; do
+        text="$text disk $i ($(imageDiskSize "$i")),"
+    done
+    text="${text%,}."
+    for d in $pool; do
+        usb="$usb $(diskLabel "$d"),"
+    done
+    [[ -n $usb ]] && text="$text FOS does not write to a USB or removable disk by itself:${usb%,}. To deploy to it, name the disks in the Host Primary Disk field of the host, in the order of the image and with commas between them."
+    echo " * Warning: $text"
+    reportToServer warning "$text"
+}
+# $1 is the disk number of the image
+imageDiskSize() {
+    numfmt --to=iec --round=nearest --format=%.1f "${size[$1]}" 2>/dev/null || echo "size not known"
 }
 dropWord() {
     local word=""
@@ -4743,13 +4780,11 @@ imageDisksError() {
     local text="FOS cannot tell which disk of this computer is for which disk of the image $img. No change was made to any disk."
     local help=""
     local state=""
-    local bytes=""
     text="$text\n   Disks of the image:"
     for ((i = 1; i <= count; i++)); do
         state="no match"
         [[ -n ${target[i]} ]] && state="${target[i]}"
-        bytes=$(numfmt --to=iec --round=nearest --format=%.1f "${size[i]}" 2>/dev/null)
-        text="$text\n     Disk $i (${bytes:-size not known}): $state"
+        text="$text\n     Disk $i ($(imageDiskSize "$i")): $state"
     done
     text="$text\n   Disks of this computer:"
     for d in $disks; do
@@ -4766,7 +4801,7 @@ imageDisksError() {
     if [[ $(wc -w <<< "$possible") -gt $(wc -w <<< "$open") ]]; then
         help="Disconnect the disks that are not in the image and deploy again. Or name the right disks in the Host Primary Disk field of the host, in the order of the image and with commas between them. To image only one disk, use a Single Disk image."
     else
-        help="This computer has too few disks for the image. Connect the missing disks and deploy again, or use a Single Disk image. A USB disk is used only when the Host Primary Disk field of the host names it."
+        help="This computer does not have enough disks that are large enough for the image. Connect a larger disk and deploy again. A USB disk is used only when the Host Primary Disk field of the host names it."
     fi
     handleError "$text\n   $help"
 }

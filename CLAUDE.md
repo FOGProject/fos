@@ -664,7 +664,9 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `checkImageDisks()` runs right after `findHDDInfo` for `mpa`, before every
   step that uses `$disks`. It uses Host Primary Disk, the same number of
   possible targets, or the same size, and stops when none of them is certain.
-  Never fall back to the order with another number of disks. Guarded by
+  Never fall back to the order with more possible targets than disks in the
+  image. With fewer, the first disks of the image are deployed by order, with
+  a warning. Guarded by
   `tests/checks/all-disks-image.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
