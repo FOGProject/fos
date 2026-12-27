@@ -118,6 +118,8 @@ report() {
     if [ "$status" = 0 ]; then
         pass=$((pass + 1))
         printf 'ok    %s\n' "$name"
+        # A part that did not run must not read as a pass.
+        printf '%s\n' "$out" | sed -n 's/^ *\(SKIP: \)/      \1/p'
     else
         fail=$((fail + 1))
         failed="$failed $name"
