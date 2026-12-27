@@ -54,6 +54,7 @@ beginUpload() {
             for part in $parts; do
                 checkHibernatedLinux "$part"
             done
+            checkHibernatedOtherDisks
             for part in $parts; do
                 replaySourceJournal "$part"
             done
@@ -234,6 +235,7 @@ beginUpload() {
             for part in $parts; do
                 checkHibernatedLinux "$part"
             done
+            checkHibernatedOtherDisks
             for part in $parts; do
                 replaySourceJournal "$part"
             done

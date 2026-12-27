@@ -715,20 +715,23 @@ openSourceVolumes() {
     sourceVolumes=""
     probeLVMPartition "$part"
     [[ -z $lvm_vggroup ]] && return 0
-    sourceGroup="$lvm_vggroup"
-    lvnames=$(lvs --noheadings -o lv_name,lv_layout "$sourceGroup" 2>/dev/null | awk '$2 == "linear" {print $1}')
+    # By UUID: two disks can have groups of the same name, and then LVM refuses the
+    # name
+    sourceGroup="vg_uuid=\"$(trim "$(pvs --noheadings -o vg_uuid "$part" 2>/dev/null)")\""
+    # The layout of a snapshot and of its origin is linear too, only the role differs
+    lvnames=$(lvs --noheadings -o lv_name,lv_layout,lv_role -S "$sourceGroup" 2>/dev/null | awk '$2 == "linear" && $3 !~ /snapshot|origin/ {print $1}')
     for lvname in $lvnames; do
-        lvchange -ay "$sourceGroup/$lvname" >/dev/null 2>&1
+        lvchange -ay -S "$sourceGroup && lv_name=\"$lvname\"" >/dev/null 2>&1
     done
     udevadm settle >/dev/null 2>&1
     for lvname in $lvnames; do
-        [[ -e /dev/$sourceGroup/$lvname ]] && sourceVolumes="$sourceVolumes /dev/$sourceGroup/$lvname"
+        [[ -e /dev/$lvm_vggroup/$lvname ]] && sourceVolumes="$sourceVolumes /dev/$lvm_vggroup/$lvname"
     done
     return 0
 }
 closeSourceVolumes() {
     [[ -z $sourceGroup ]] && return 0
-    vgchange -an "$sourceGroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $sourceGroup"
+    vgchange -an -S "$sourceGroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $lvm_vggroup"
     sourceGroup=""
 }
 # Capture only. Stops when a Linux is hibernated: its memory is in a swap area,
@@ -753,18 +756,58 @@ checkHibernatedLinux() {
     closeSourceVolumes
     [[ -z $found ]] || handleError "Linux on this computer is hibernated (its memory is saved on $found). A capture now can damage this computer, and the image would not start correctly. Start Linux, shut it down with: systemctl poweroff, then capture again.\n   If this message comes back, the swap area has an old mark that no Linux removes. Only when no Linux on this computer is hibernated: start Linux, find the swap area with: sudo blkid -t TYPE=swsuspend, then remove the mark with: sudo swapon DEVICE. It keeps the UUID and the label. (${FUNCNAME[0]})\n   Args Passed: $*"
 }
+# Capture of one disk only. The swap area of its Linux can be on another disk. A
+# Windows does not use one, so for it the other disks do not count.
+#
+# It reads $parts, $hd and $allDisks
+checkHibernatedOtherDisks() {
+    local disk=""
+    local part=""
+    local linux=""
+    local fstype=""
+    local skiplvm=0
+    for part in $parts; do
+        fsTypeSetting "$part"
+        [[ $fstype == @(extfs|xfs|btrfs|f2fs|lvm) ]] && linux=1
+    done
+    [[ -z $linux ]] && return 0
+    local parts=""
+    for disk in $allDisks; do
+        [[ $disk == "$hd" || $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+        getPartitions "$disk"
+        # Swap can also fill a disk that has no partitions
+        for part in ${parts:-$disk}; do
+            checkHibernatedLinux "$part"
+        done
+    done
+}
 # Whether a file system has changes that are only in its journal, and that the next
-# mount would write. Reads only.
+# mount would write. Reads only. When the tool cannot read it, a warning says so and
+# the capture goes on: partclone decides then, as before.
 #
 # $1 is the device
 # $2 is its type, from fsTypeSetting
 hasOpenJournal() {
     local dev="$1"
     local fstype="$2"
+    local state=""
+    local unknown="FOS cannot read the state of the $fstype file system on $dev. If it was not shut down cleanly, the image can have old files."
     [[ -z $dev ]] && handleError "No device passed (${FUNCNAME[0]})\n   Args Passed: $*"
     case $fstype in
+        extfs|btrfs)
+            if [[ $fstype == extfs ]]; then
+                state=$(dumpe2fs -h "$dev" 2>/dev/null)
+            else
+                state=$(btrfs inspect-internal dump-super "$dev" 2>/dev/null)
+            fi
+            if [[ $? -ne 0 ]]; then
+                echo " * Warning: $unknown"
+                reportToServer warning "$unknown"
+                return 1
+            fi
+            ;;&
         extfs)
-            dumpe2fs -h "$dev" 2>/dev/null | grep -qw needs_recovery
+            grep -qw needs_recovery <<< "$state"
             ;;
         xfs)
             # Not clean, or a log that xfs_logprint cannot read. partclone.xfs
@@ -773,7 +816,7 @@ hasOpenJournal() {
             ;;
         btrfs)
             # The tree of changes that fsync wrote and no commit has yet
-            [[ $(btrfs inspect-internal dump-super "$dev" 2>/dev/null | awk '$1 == "log_root" {print $2}') == *[1-9]* ]]
+            [[ $(awk '$1 == "log_root" {print $2}' <<< "$state") == *[1-9]* ]]
             ;;
         *)
             return 1
@@ -848,11 +891,15 @@ replayJournal() {
         btrfs)
             # For a file system on more than one device
             btrfs device scan
-            mountAndUnmount "$dev" btrfs || return 1
+            # skip_balance: a balance that was interrupted would go on, and move data
+            mountAndUnmount "$dev" btrfs -o skip_balance || return 1
             ;;
     esac
     ! hasOpenJournal "$dev" "$fstype"
 }
+# Mounts a file system and unmounts it, so that the kernel replays its journal.
+# Returns 1 when one of the two fails.
+#
 # $1 is the device
 # $2 is its type for mount
 # $3 and more are other arguments of mount
@@ -3931,6 +3978,8 @@ getHardDisk() {
         fi
     fi
     devs=$(printf '%s%s' "$internal" "$removable")
+    # For checkHibernatedOtherDisks
+    allDisks="$devs"
     local autodevs="$internal"
     [[ -z $autodevs ]] && autodevs="$devs"
 

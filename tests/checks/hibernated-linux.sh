@@ -18,16 +18,19 @@
 #      what to do. No byte of the source changes and nothing is stored.
 #   2. Ordinary swap goes on in all three.
 #   3. mpa: a resume image on the second disk, or on a disk with no partitions,
-#      stops before the first disk is stored.
+#      stops before the first disk is stored. The boot areas of an eMMC do not count.
 #   4. Swap in LVM: found, and the group is deactivated before the error. Also
-#      when FOS would copy the volume group raw. Only linear volumes are activated.
+#      when FOS would copy the volume group raw, and when two groups have one name.
+#      Only linear volumes are activated, and no snapshot or its origin.
 #   5. A raw capture is not checked: it copies everything.
+#   6. n and mps: swap on another disk of the computer counts when the captured disk
+#      has a Linux file system or LVM. Without one it does not.
 #
 # Mechanism: see tests/lib/capture-source.sh. mkswap makes the swap areas, and
 # blkid reads them. lvs and vgchange are doubles.
 
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/capture-source.sh"
-capture_source mkswap mke2fs python3
+capture_source mkswap mke2fs mkntfs python3
 
 truncate -s 8M "$SANDBOX/ext4"
 mke2fs -q -t ext4 "$SANDBOX/ext4"
@@ -93,10 +96,16 @@ for where in sdb1 sdb; do
     stops $where
     note "mpa: a resume image on $where stops before sda is stored" "$why"
 done
+fresh; IMGTYPE=mpa DISKS="mmcblk0 mmcblk0boot0"
+cp "$SANDBOX/ext4" "$SANDBOX/dev/mmcblk0p1"
+hibernated "$SANDBOX/dev/mmcblk0boot0" S1SUSPEND
+run_upload
+[[ $RC -eq 0 ]] || add "exit $RC: $(tail -3 <<< "$OUT" | tr '\n' '|')"
+note "mpa: the boot area of an eMMC is not looked at" "$why"
 
 # 4. LVM
 for t in n mps mpa; do
-    for case in "one PV" "two PVs" "a thin pool" "skiplvm=1"; do
+    for case in "one PV" "two PVs" "a thin pool" "a snapshot" "two groups named vg0" "skiplvm=1"; do
         fresh; IMGTYPE=$t LVM_PART="$SANDBOX/dev/sda1"
         pv "$SANDBOX/dev/sda1"
         LVS=$'  root linear    \n  swap linear    '
@@ -104,11 +113,13 @@ for t in n mps mpa; do
         hibernated "$SANDBOX/lv/swap" S1SUSPEND
         [[ $case == two* ]] && PVCOUNT=2
         [[ $case == "a thin"* ]] && LVS+=$'\n  pool thin,pool \n  data thin,sparse'
+        [[ $case == "a snap"* ]] && LVS+=$'\n  data linear public,origin,thickorigin\n  datasnap linear public,snapshot,thicksnapshot'
+        [[ $case == "two groups"* ]] && VG_TWICE=1
         before=$(sums)
         run_upload "$([[ $case == skiplvm* ]] && echo skiplvm=1)"
         stops vg0/swap
         [[ $(tail -1 <<< "$CALLS") == "LV- vg0" ]] || add "the group is still active"
-        grep -qE '^LV\+ vg0/(pool|data)' <<< "$CALLS" && add "a thin volume was activated"
+        grep -qE '^LV\+ vg0/(pool|data)' <<< "$CALLS" && add "another kind of volume was activated"
         note "$t, swap in LVM, $case: stops, and the group is not active any more" "$why"
     done
 done
@@ -130,5 +141,42 @@ hibernated "$SANDBOX/dev/sda2" S1SUSPEND
 run_upload 'mkfifo() { :; }; clearScreen() { :; }; uploadFormat() { :; }'
 [[ $RC -eq 0 && $OUT != *hibernated* ]] || add "exit $RC: $(tail -3 <<< "$OUT" | tr '\n' '|')"
 note "a raw capture goes on" "$why"
+
+# 6. The other disks
+truncate -s 8M "$SANDBOX/ntfs"
+mkntfs -Q -F -q "$SANDBOX/ntfs" >/dev/null 2>&1
+for t in n mps; do
+    for where in sdb2 sdb; do
+        fresh; IMGTYPE=$t OTHERS=sdb
+        cp "$SANDBOX/ext4" "$SANDBOX/dev/sda1"
+        hibernated "$SANDBOX/dev/$where" S1SUSPEND
+        before=$(sums)
+        run_upload
+        stops $where
+        note "$t: a Linux on sda, a resume image on $where: stops" "$why"
+    done
+    fresh; IMGTYPE=$t OTHERS=sdb LVM_PART="$SANDBOX/dev/sda1" LVS="  root linear    "
+    pv "$SANDBOX/dev/sda1"
+    cp "$SANDBOX/ext4" "$SANDBOX/lv/root"
+    hibernated "$SANDBOX/dev/sdb1" S1SUSPEND
+    before=$(sums)
+    run_upload skiplvm=1
+    stops sdb1
+    note "$t: LVM on sda, copied raw, and a resume image on sdb: stops" "$why"
+    fresh; IMGTYPE=$t OTHERS="sdb mmcblk0boot0"
+    cp "$SANDBOX/ext4" "$SANDBOX/dev/sda1"
+    cp "$SANDBOX/swap" "$SANDBOX/dev/sdb1"
+    hibernated "$SANDBOX/dev/mmcblk0boot0" S1SUSPEND
+    run_upload
+    [[ $RC -eq 0 ]] || add "exit $RC: $(tail -3 <<< "$OUT" | tr '\n' '|')"
+    note "$t: a Linux on sda, ordinary swap on sdb: goes on" "$why"
+    fresh; IMGTYPE=$t OTHERS=sdb
+    cp "$SANDBOX/ntfs" "$SANDBOX/dev/sda1"
+    hibernated "$SANDBOX/dev/sdb1" S1SUSPEND
+    run_upload 'osid=9; determineOS 9 >/dev/null; checkCaptureBitlocker() { :; }; savePartition() { echo "CLONE $1" >> "$SANDBOX/calls"; }'
+    [[ $RC -eq 0 && $OUT != *"is hibernated"* ]] || add "exit $RC: $(tail -3 <<< "$OUT" | tr '\n' '|')"
+    grep -qE '^(CLONE|SHRINK)' <<< "$CALLS" || add "did not go on"
+    note "$t: a Windows on sda, a hibernated Linux on sdb: goes on" "$why"
+done
 
 finish

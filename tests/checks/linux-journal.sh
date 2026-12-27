@@ -23,8 +23,11 @@
 #      not in the image, a volume group that is copied raw, a ChromeOS partition,
 #      a raw capture. A resizable capture leaves ext to its full e2fsck.
 #   6. XFS and btrfs with an open journal are mounted and unmounted in n, mps and
-#      mpa, and a clean one is not mounted. A mount that fails, or that leaves the
-#      journal open, stops the capture.
+#      mpa, and a clean one is not mounted. A mount or an unmount that fails, or that
+#      leaves the journal open, stops the capture. btrfs looks for the other devices
+#      first, and no interrupted balance goes on.
+#   7. A tool that cannot read the state of a file system gives a warning, and the
+#      capture goes on, as before.
 #
 # Mechanism: see tests/lib/capture-source.sh. debugfs writes a real transaction
 # into the journal, and the real e2fsck replays it. The real xfs_logprint and
@@ -146,6 +149,13 @@ run_upload 'isChromeOSPart() { return 0; }'
 went
 untouched sda1 "$SANDBOX/open.ext4"
 note "a ChromeOS partition is not written to" "$why"
+fresh; IMGTYPE=mpa DISKS="mmcblk0 mmcblk0boot0"
+cp "$SANDBOX/clean.ext4" "$SANDBOX/dev/mmcblk0p1"
+cp "$SANDBOX/open.ext4" "$SANDBOX/dev/mmcblk0boot0p1"
+run_upload
+went
+untouched mmcblk0boot0p1 "$SANDBOX/open.ext4"
+note "the boot area of an eMMC is not written to" "$why"
 fresh; IMGTYPE=dd
 cp "$SANDBOX/open.ext4" "$SANDBOX/dev/sda1"
 : > "$SANDBOX/dev/sda"
@@ -209,7 +219,7 @@ PY
 mounts() { grep -c '^MOUNT' <<< "$CALLS"; }
 for fs in xfs btrfs; do
     cp --sparse=always "$SANDBOX/clean.$fs" "$SANDBOX/replayed"
-    want="MOUNT -t btrfs"
+    want="MOUNT -t btrfs -o skip_balance"
     [[ $fs == xfs ]] && want="MOUNT -t xfs -o nouuid"
     for t in n mps mpa; do
         fresh; IMGTYPE=$t
@@ -217,6 +227,8 @@ for fs in xfs btrfs; do
         run_upload
         went
         grep -qx "$want sda1" <<< "$CALLS" || add "not mounted"
+        grep -A1 '^MOUNT' <<< "$CALLS" | grep -qx "UMOUNT $SANDBOX/tmp/replay" || add "not unmounted after the replay"
+        [[ $fs == xfs ]] || grep -B1 '^MOUNT' <<< "$CALLS" | grep -qx SCAN || add "the other devices were not looked for"
         [[ $t == n || $(sum "$SANDBOX/read.sda1") == "$(sum "$SANDBOX/clean.$fs")" ]] || add "partclone read it before the replay"
         note "$t: an open $fs journal is replayed" "$why"
 
@@ -240,6 +252,11 @@ for fs in xfs btrfs; do
     run_upload
     stops sda1
     note "$fs: still open after the mount stops the capture" "$why"
+    fresh; UMOUNT_FAIL=1
+    cp --sparse=always "$SANDBOX/open.$fs" "$SANDBOX/dev/sda1"
+    run_upload
+    stops sda1
+    note "$fs: an unmount that fails stops the capture" "$why"
     fresh; LVM_PART="$SANDBOX/dev/sda1" LVS="  root linear    "
     pv "$SANDBOX/dev/sda1"
     cp --sparse=always "$SANDBOX/open.$fs" "$SANDBOX/lv/root"
@@ -277,5 +294,19 @@ run_upload
 went
 [[ $(mounts) -eq 0 ]] || add "mounted"
 note "xfs: a log on another device is left to partclone" "$why"
+
+# 7. The state cannot be read
+for fs in extfs btrfs; do
+    fresh
+    file="$SANDBOX/open.${fs/extfs/ext4}"
+    cp --sparse=always "$file" "$SANDBOX/dev/sda1"
+    run_upload 'dumpe2fs() { return 1; }; btrfs() { return 1; }'
+    went
+    text="FOS cannot read the state of the $fs file system on $SANDBOX/dev/sda1. If it was not shut down cleanly, the image can have old files."
+    [[ $OUT == *" * Warning: $text"*"<warning reported: $text>"* ]] || add "no warning"
+    untouched sda1 "$file"
+    grep -qx "CLONE $fs sda1" <<< "$CALLS" || add "not captured"
+    note "$fs: a state that cannot be read gives a warning, and the capture goes on" "$why"
+done
 
 finish

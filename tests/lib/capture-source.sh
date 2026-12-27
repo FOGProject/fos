@@ -1,5 +1,6 @@
-# Shared by the checks of what a capture does with the file systems of a Linux
-# source (hibernated-linux.sh and linux-journal.sh). Sourced, never run.
+# Shared by the checks of what a capture does with the disks and the file systems of
+# the source (hibernated-linux.sh, linux-journal.sh and all-disks-image.sh). Sourced,
+# never run.
 #
 # It runs the real beginUpload() of bin/fog.upload with the real libraries. A
 # partition is an image file, $SANDBOX/dev/sda1, that real tools made, so it needs
@@ -12,15 +13,21 @@
 #                             status in $RC and the call log in $CALLS. The code
 #                             runs before beginUpload
 #   pv <file>                 makes a partition that is a physical volume
-#   note <name> <problem, empty for none>, and add <problem>
+#   note <name> <problem>     prints PASS when the problem is empty
+#   add <problem>             adds to $why, the problems of this case
+#   finish                    prints the totals. Its status is that of the check
 #
-# Settings: IMGTYPE (mps), DISKS ("sda", in the order of the capture), PARTNR (all),
-# LVM_PART (the partition that is a PV), LVS (what lvs prints for the names and the
-# layouts), PVCOUNT (1), LV_FAIL (a volume that cannot be activated).
+# Settings: IMGTYPE (mps), DISKS ("sda", in the order of the capture), OTHERS (disks
+# of the computer that are not captured), PARTNR (all), LVM_PART (the partition that
+# is a PV), LVS (a line for each volume: name, layout, role, and no role is public),
+# PVCOUNT (1), LV_FAIL (a volume that cannot be activated), VG_TWICE (1 when a second
+# group has the name vg0: LVM then refuses the name).
 #
 # The call log has one line for each of these:
 #   MOUNT <options> <device>  the double of mount, see there
-#   LV+ <vg/lv>, LV- <vg>    a volume is activated, a group is deactivated
+#   UMOUNT <folder>           the double of umount
+#   SCAN                      btrfs looks for the other devices of a file system
+#   LV+ <vg/lv>, LV- <vg>     a volume is activated, a group is deactivated
 #   TABLE <disk>              its table is saved, the first thing that is stored
 #   CLONE <type> <device>     partclone reads it. The double keeps a copy of what
 #                             it could read then, $SANDBOX/read.<name>
@@ -33,7 +40,7 @@ capture_source() {
     [[ -f $OVERLAY/usr/share/fog/lib/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $OVERLAY" >&2; exit 2; }
     PATH="$PATH:/usr/sbin:/sbin"
     for t in blkid gawk "$@"; do
-        command -v "$t" >/dev/null || { echo "FAIL: $t is not installed (on Debian the check needs util-linux, gawk, e2fsprogs, xfsprogs, btrfs-progs and python3)"; exit 1; }
+        command -v "$t" >/dev/null || { echo "FAIL: $t is not installed (on Debian the checks need util-linux, fdisk, gdisk, gawk, e2fsprogs, xfsprogs, btrfs-progs, ntfs-3g and python3)"; exit 1; }
     done
     SANDBOX="$(mktemp -d)"
     trap 'rm -rf "$SANDBOX"' EXIT
@@ -50,25 +57,39 @@ capture_source() {
     cat > "$STUBBIN/lsblk" <<'STUB'
 #!/bin/bash
 [[ $* == *SIZE,MODEL* ]] && { echo 'SIZE="100G" MODEL="Disk Model"'; exit 0; }
-for f in "${@: -1}"[0-9]*; do [[ -f $f ]] && echo "$f part"; done
+for f in "${@: -1}"[0-9]* "${@: -1}"p[0-9]*; do [[ -f $f ]] && echo "$f part"; done
 STUB
     cat > "$STUBBIN/pvs" <<'STUB'
 #!/bin/bash
 [[ ${*: -1} == "$LVM_PART" ]] || exit 5
 case $* in
     *vg_name*) echo "  vg0" ;;
+    *vg_uuid*) echo "  7hU3aX-VGID" ;;
     *pv_uuid*) echo "  PVUUID" ;;
     *pv_size*) echo "  2097152" ;;
 esac
 STUB
+    # What each LVM double does first. A group is chosen by its name, or with -S by its
+    # UUID. $lv is then <group>/<volume>, or the group.
+    cat > "$SANDBOX/lvmgroup" <<'STUB'
+lv=$(sed -n 's/^.* -S vg_uuid="7hU3aX-VGID"\( && lv_name="\(.*\)"\)\?$/vg0\/\2/p' <<< " $*")
+lv="${lv%/}"
+if [[ -z $lv && -n $VG_TWICE ]]; then
+    echo "  Multiple VGs found with the same name: skipping vg0" >&2
+    exit 5
+fi
+lv="${lv:-${*: -1}}"
+STUB
     cat > "$STUBBIN/vgs" <<'STUB'
 #!/bin/bash
+. "$SANDBOX/lvmgroup"
 [[ $* == *pv_count* ]] && echo "  ${PVCOUNT:-1}" || echo "  8192"
 STUB
     cat > "$STUBBIN/lvs" <<'STUB'
 #!/bin/bash
+. "$SANDBOX/lvmgroup"
 case $* in
-    *lv_name,lv_layout*) echo "$LVS" ;;
+    *lv_name,lv_layout*) awk '{print "  " $1, $2, ($3 ? $3 : "public")}' <<< "$LVS" ;;
     *lv_layout*) awk '{print "  " $2 "    "}' <<< "$LVS" ;;
     *lv_name,lv_uuid*) awk '{print "  " $1 " LVUUID 204800"}' <<< "$LVS" ;;
 esac
@@ -76,17 +97,19 @@ STUB
     # An active volume has its device, and one that is not active has none
     cat > "$STUBBIN/lvchange" <<'STUB'
 #!/bin/bash
-echo "LV+ $2" >> "$SANDBOX/calls"
-[[ $2 == "$LV_FAIL" ]] && exit 5
-mv "$SANDBOX/lv/${2#*/}" "$SANDBOX/dev/$2"
+. "$SANDBOX/lvmgroup"
+echo "LV+ $lv" >> "$SANDBOX/calls"
+[[ $lv == "$LV_FAIL" ]] && exit 5
+mv "$SANDBOX/lv/${lv#*/}" "$SANDBOX/dev/$lv"
 STUB
     cat > "$STUBBIN/vgchange" <<'STUB'
 #!/bin/bash
+. "$SANDBOX/lvmgroup"
 if [[ $1 == -ay ]]; then
-    mv "$SANDBOX"/lv/* "$SANDBOX/dev/$2/"
+    mv "$SANDBOX"/lv/* "$SANDBOX/dev/$lv/"
 else
-    echo "LV- $2" >> "$SANDBOX/calls"
-    mv "$SANDBOX/dev/$2"/* "$SANDBOX/lv/"
+    echo "LV- $lv" >> "$SANDBOX/calls"
+    mv "$SANDBOX/dev/$lv"/* "$SANDBOX/lv/"
 fi 2>/dev/null
 exit 0
 STUB
@@ -117,25 +140,38 @@ if [[ $dev == "$MOUNT_FAIL" ]]; then
 fi
 [[ -n $NO_REPLAY ]] || cp --sparse=always "$SANDBOX/replayed" "$dev"
 STUB
-    for t in udevadm umount usleep vgscan vgcfgbackup flock; do
+    # UMOUNT_FAIL=1 is a file system that does not unmount
+    cat > "$STUBBIN/umount" <<'STUB'
+#!/bin/bash
+echo "UMOUNT ${*: -1}" >> "$SANDBOX/calls"
+[[ -z $UMOUNT_FAIL ]]
+STUB
+    # The real btrfs, but a scan needs a kernel and root
+    REALBTRFS="$(command -v btrfs)"
+    cat > "$STUBBIN/btrfs" <<'STUB'
+#!/bin/bash
+[[ $* == "device scan" ]] && { echo SCAN >> "$SANDBOX/calls"; exit 0; }
+exec "$REALBTRFS" "$@"
+STUB
+    for t in udevadm usleep vgscan vgcfgbackup flock; do
         printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/$t"
     done
     chmod +x "$STUBBIN"/*
     export PATH="$STUBBIN:$PATH"
-    export LVM_PART PVCOUNT LVS LV_FAIL MOUNT_FAIL NO_REPLAY
+    export LVM_PART PVCOUNT LVS LV_FAIL VG_TWICE MOUNT_FAIL UMOUNT_FAIL NO_REPLAY REALBTRFS
     PASS=0
     FAIL=0
 }
 rewrite() {
     sed -e "s#\([ \"=>]\)/tmp/#\1$SANDBOX/tmp/#g" \
         -e "s#/usr/share/fog/lib#$SANDBOX/lib#g" \
-        -e "s#/dev/\(\$sourceGroup\|\${vggroup}\)/#$SANDBOX/dev/\1/#g" "$1"
+        -e "s#/dev/\(\$lvm_vggroup\|\$sourceGroup\|\${vggroup}\)/#$SANDBOX/dev/\1/#g" "$1"
 }
 fresh() {
     rm -rf "$SANDBOX/dev" "$SANDBOX/lv" "$SANDBOX"/read.*
     mkdir -p "$SANDBOX/dev/vg0" "$SANDBOX/lv"
-    IMGTYPE=mps DISKS=sda PARTNR=all
-    LVM_PART="" LVS="" PVCOUNT="" LV_FAIL="" MOUNT_FAIL="" NO_REPLAY=""
+    IMGTYPE=mps DISKS=sda OTHERS="" PARTNR=all
+    LVM_PART="" LVS="" PVCOUNT="" LV_FAIL="" VG_TWICE="" MOUNT_FAIL="" UMOUNT_FAIL="" NO_REPLAY=""
     why=""
 }
 run_upload() {
@@ -158,6 +194,8 @@ run_upload() {
         type=up
         disks=$(printf "$SANDBOX/dev/%s " $DISKS)
         hd="${disks%% *}"
+        # As getHardDisk leaves it
+        allDisks=$(printf "$SANDBOX/dev/%s\n" $DISKS $OTHERS)
         osid=50
         determineOS "$osid" >/dev/null
         percent=5
