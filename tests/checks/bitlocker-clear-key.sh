@@ -520,16 +520,15 @@ why=""
 grep -q '^TABLE\[[^]]' <<< "$CALLS" && add "table change with the mapping open"
 note "a mapping that does not close stops the capture" "$why"
 
-# 6. handleError with the expand option, and fixparts. In a capture the option
-# does nothing, so the type is a deploy here.
-expand_on_error() { checkCaptureBitlocker /dev/sda4; resetFlag /dev/sda4; type=down; handleError "case 6" yes; }
+# 6. The growth of the partitions, and fixparts
+expand_then_stop() { checkCaptureBitlocker /dev/sda4; resetFlag /dev/sda4; expandPartition /dev/sda3; expandPartition /dev/sda4; handleError "case 6"; }
 defaults
-run_lib expand_on_error
+run_lib expand_then_stop
 why=""
 [[ $RC -eq 1 && $OUT == *"case 6"* ]] || add "exit $RC"
 grep -q '^ntfsresize /dev/sda3 -fbP' <<< "$CALLS" || add "partition 3 was not expanded, so the case proves nothing"
 [[ -z $(writes) ]] || add "writes: $(writes)"
-note "resetFlag and the expand of handleError skip the partition" "$why"
+note "resetFlag and expandPartition skip the partition" "$why"
 for t in n mps mpa; do
     defaults; IMGTYPE=$t FAKE_SGDISK_V=1
     run_lib beginUpload

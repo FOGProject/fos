@@ -436,13 +436,11 @@ enableWriteCache()  {
 }
 # Deploy only. Grows a file system that must be mounted for that to the size of its
 # device. Harmless when it has that size already. A failure is one warning and not
-# an error: the image is complete, and the admin can grow it later. After an error
-# (afterError, from handleError) it does nothing: the image can be half written.
+# an error: the image is complete, and the admin can grow it later.
 #
 # $1 is the device
 # $2 is its type, xfs or btrfs
 growMounted() {
-    [[ -n $afterError ]] && return
     local dev="$1"
     local fstype="$2"
     # nouuid: a clone can be in this computer too
@@ -7859,29 +7857,6 @@ handleError() {
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'
     # The source of a resizable capture: after the message, because it is slow
     growSourceBackOnError
-    #
-    # expand the file systems in the restored partitions
-    #
-    # Windows 7, 8, 8.1:
-    # Windows 2000/XP, Vista:
-    # Linux:
-    #
-    # Not in a capture: growSourceBackOnError does that, for what was shrunk
-    # and only when the partitions are back.
-    if [[ -n $2 && $type != up ]]; then
-        # Read by growMounted
-        local afterError=1
-        case $osClass in
-            xp|vista|winother|win7|winmodern|linux)
-                if [[ -n "$hd" ]]; then
-                    getPartitions "$hd"
-                    for part in $parts; do
-                        expandPartition "$part"
-                    done
-                fi
-                ;;
-        esac
-    fi
     # Last, so it is still on the screen while the computer waits (fogproject#4012).
     printClientAddresses
     if [[ -z $isdebug ]]; then
@@ -9484,7 +9459,7 @@ runFixparts() {
     echo
     dots "Attempting fixparts"
     fixparts $disk </usr/share/fog/lib/EOFFIXPARTS >/dev/null 2>&1
-    checkStatus $? "done" "Could not fix partition layout (${FUNCNAME[0]})\n   Args Passed: $*" "yes"
+    checkStatus $? "done" "Could not fix partition layout (${FUNCNAME[0]})\n   Args Passed: $*"
     debugPause
     runPartprobe "$disk"
     # The repair changed the source disk. handleWarning reports it to the server,

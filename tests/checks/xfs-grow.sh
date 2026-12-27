@@ -236,15 +236,13 @@ run capture "" 'expandPartition /dev/sda3 ""'
 same "8. a capture mounts no volume and grows ext4 only" "$(steps)" "$(tail -n 2 <<< "$volumes")"
 screen "8. the capture goes on" RETURNED
 
-# 9. An error in a deploy: the real handleError grows the partitions, as before, but it
-#    does not mount XFS, or btrfs in LVM: the image can be half written
-printf '/dev/sda%s %s\n' 1 xfs 2 ext4 >> "$S/types"
-run deploy "" 'getPartitions() { parts="/dev/sda1 /dev/sda2 /dev/sda3"; }; hd=/dev/sda; real_handleError "partclone failed" yes'
-screen "9. the error screen" "partclone failed"
+# 9. An error in a deploy: the real handleError changes no file system. Only a failed
+#    repair of the partition table asked for growth, and then no image is written yet
+printf '/dev/sda%s %s\n' 1 xfs 2 ext4 4 btrfs >> "$S/types"
+run deploy "" 'getPartitions() { parts="/dev/sda1 /dev/sda2 /dev/sda3 /dev/sda4"; }; hd=/dev/sda; real_handleError "Could not fix partition layout" yes'
+screen "9. the error screen" "Could not fix partition layout"
 no_screen "9. handleError ends the task" RETURNED
-same "9. after an error only ext4 grows" "$(steps)" "resize2fs /dev/sda2
-$(tail -n 2 <<< "$volumes")"
-same "9. no warning about the growth" "$(grep -c growing "$S/reports")" 0
+same "9. after an error no file system is mounted or grown" "$(steps)" ""
 
 # 10. btrfs on a partition is as before: its own folder, and a failure stops
 echo "/dev/sda2 btrfs" > "$S/types"
