@@ -45,8 +45,9 @@ is chosen by its UUID, because two disks can have groups with one name.
 - **Stop on each open journal.** The admin would have to start each computer again, also
   one that starts from the network only because its Linux does not. Rejected.
 - **Warn and capture as before.** The image would still have damaged files. Rejected.
-- **Replay on a temporary layer, and leave the source alone.** It needs `DM_SNAPSHOT`,
-  which the kernel of FOS does not have yet.
+- **Replay on a temporary layer, and leave the source alone.** The layer
+  of ADR-0029 is only for a clear key partition in a resizable capture, and it needs
+  memory. The next start of that Linux writes the same open changes. A possible later step.
 
 ## Consequences
 
