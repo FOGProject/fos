@@ -5532,7 +5532,10 @@ handleError() {
     # Windows 7, 8, 8.1:
     # Windows 2000/XP, Vista:
     # Linux:
-    if [[ -n $2 ]]; then
+    #
+    # Not in a capture: growSourceBackOnError does that, for what was shrunk
+    # and only when the partitions are back.
+    if [[ -n $2 && $type != up ]]; then
         case $osClass in
             xp|vista|winother|win7|winmodern|linux)
                 if [[ -n "$hd" ]]; then
@@ -5734,16 +5737,22 @@ saveGRUB() {
     local hasgrubfilename=""
     if [[ -n $has_grub ]]; then
         hasGrubFileName "$imagePath" "$disk_number" "$sgdisk"
-        touch $hasgrubfilename || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
+        touch $hasgrubfilename >/dev/null 2>&1 || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
     fi
     # Ensure that no more than 1MiB of data is copied (already have this size used elsewhere)
     [[ $count -gt 2048 ]] && count=2048
     [[ $count -eq 8 || $count -eq 63 ]] && count=1
     local mbrfilename=""
     MBRFileName "$imagePath" "$disk_number" "mbrfilename" "$sgdisk"
-    dd if=$disk of=$mbrfilename count=$count bs=512 >/dev/null 2>&1
     # Without a count the disk has no partitions, and there is nothing to save
-    [[ $? -eq 0 || -z $count ]] || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
+    local dderror=""
+    dderror=$(dd if=$disk of=$mbrfilename count=$count bs=512 2>&1 >/dev/null)
+    [[ $? -eq 0 || -z $count ]] && return 0
+    # dd names the side that failed. A source with a bad sector here does not
+    # stop the capture, as before, but says so.
+    [[ $dderror == *"$disk"* ]] || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
+    echo
+    echo " * Could not read all of the boot loader of $disk, so the image does not have all of it. Check this disk."
 }
 # Stops a capture that could not write one of the small files of the image
 #
@@ -5996,6 +6005,36 @@ saveImageTable() {
     flock $1 sfdisk -d $1 2>/dev/null > $2
     [[ $(flock $1 sfdisk -d $1 2>/dev/null) == "$(cat $2 2>/dev/null)" ]] || captureFileFailed "the partition table" "$1" "$2"
 }
+# Writes the backup of a GPT over the start of d<N>.mbr. The rest of that file
+# must stay: without GRUB, saveGRUB put the sectors before the first partition in
+# it, and a deploy writes them all back (restoreGRUB). sgdisk exits 0 when it
+# cannot write or when a full disk cuts its file, so it writes to RAM first.
+#
+# $1 is the disk
+# $2 is the file
+saveGPTBackup() {
+    local disk="$1"
+    local file="$2"
+    local backup="/tmp/gpt.backup"
+    local entries=""
+    local size=0
+    rm -f $backup >/dev/null 2>&1
+    if sgdisk -b $backup $disk >/dev/null 2>&1; then
+        # Three sectors (the MBR and both headers), then the entries of 128
+        # bytes. The first header has their number at byte 80.
+        entries=$(od -An -tu4 -j592 -N4 $backup 2>/dev/null)
+        size=$(stat -c %s $backup 2>/dev/null)
+    fi
+    if [[ -z $entries || $size -lt $((1536 + entries * 128)) ]]; then
+        echo "Failed"
+        debugPause
+        handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    # fsync: a full share can report the error late
+    dd if=$backup of=$file bs=512 conv=notrunc,fsync >/dev/null 2>&1
+    [[ $? -eq 0 && $(head -c $size $file 2>/dev/null | md5sum) == "$(md5sum < $backup)" ]] || captureFileFailed "the GPT" "$disk" "$file"
+    rm -f $backup >/dev/null 2>&1
+}
 #
 # Works for MBR/DOS or GPT style partition tables
 # Only saves PT information if the type is "all" or "mbr"
@@ -6049,16 +6088,7 @@ savePartitionTablesAndBootLoaders() {
         1)
             dots "Saving Partition Tables (GPT)"
             saveGRUB "$disk" "$disk_number" "$imagePath" "true"
-            # saveGRUB can have made this file, and it must not pass for the backup
-            rm -f "$imagePath/d${disk_number}.mbr" >/dev/null 2>&1
-            sgdisk -b "$imagePath/d${disk_number}.mbr" $disk >/dev/null 2>&1
-            if [[ ! $? -eq 0 ]]; then
-                echo "Failed"
-                debugPause
-                handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
-            fi
-            # sgdisk also exits 0 when it cannot write the file
-            [[ -s $imagePath/d${disk_number}.mbr ]] || captureFileFailed "the GPT" "$disk" "$imagePath/d${disk_number}.mbr"
+            saveGPTBackup "$disk" "$imagePath/d${disk_number}.mbr"
             # fos#283: a hybrid MBR is recorded in d<N>.hybrid, and d<N>.mbr
             # keeps a protective one so a deploy never writes the source's
             # hybrid LBAs. A resizable capture recorded it already.

@@ -712,10 +712,17 @@ restoreHybridSourceOnError() {
     return 0
 }
 #
-# True when the table on the disk has the partitions of the file. sfdisk exits 0
-# when it gets an empty or a cut file, and can exit 1 after a write that worked,
-# so only this read tells. It skips the names: sfdisk drops one that is not
-# valid UTF-16, and a name does not place any data.
+# A dump from sfdisk -d without the partition names: sfdisk drops a name that is
+# not valid UTF-16 when it writes the table, and a name does not place any data.
+#
+# $1 : file (standard input without it)
+withoutNames() {
+    sed 's/, name="[^"]*"//' "$@"
+}
+#
+# True when the table on the disk has the partitions of the file, names aside.
+# sfdisk exits 0 when it gets an empty or a cut file, and can exit 1 after a
+# write that worked, so only this read tells.
 #
 # $1 : disk
 # $2 : file from sfdisk -d
@@ -725,7 +732,7 @@ sameSfdiskPartitions() {
     local table=""
     table=$(flock $disk sfdisk -d $disk 2>/dev/null) || return 1
     [[ $table == *start=* ]] || return 1
-    [[ $(sed 's/, name="[^"]*"//' <<< "$table") == "$(sed 's/, name="[^"]*"//' $file 2>/dev/null)" ]]
+    [[ $(withoutNames <<< "$table") == "$(withoutNames $file 2>/dev/null)" ]]
 }
 #
 # Saves the table of the source to a local file that the capture writes back
@@ -755,7 +762,7 @@ saveLocalTableCopy() {
 restoreSourceTableOnError() {
     [[ -z $sourceTableDisk ]] && return 0
     local disk="$sourceTableDisk"
-    # Clear it first: handleError can run again from expandPartition.
+    # Clear it first: a second handleError must not do this again.
     sourceTableDisk=""
     sameSfdiskPartitions "$disk" "$sourceTableFile" && return 0
     if grep -q 'start=' $sourceTableFile 2>/dev/null; then
@@ -773,38 +780,45 @@ restoreSourceTableOnError() {
     return 0
 }
 #
-# The partition entries of a dump from sfdisk -d. Without the names, as in
-# sameSfdiskPartitions, and without the header: correctVistaMBR changes the
-# disk ID in it, and that moves no partition.
+# The partition entries of a dump from sfdisk -d, without the header:
+# correctVistaMBR changes the disk ID in it, and that moves no partition.
 #
 sourceTableEntries() {
-    grep 'start=' | sed 's/, name="[^"]*"//'
+    grep 'start=' | withoutNames
 }
 #
-# True when the disk has the original partitions of the source again and the
-# kernel sees the original size of the partition. restoreSourceTableOnError
-# writes the table with --no-reread, and the kernel refuses to read it again
-# while a program, a mount or a volume group holds the disk. partprobe then
-# changes the size of each partition alone, also of one that is in use.
+# Prints the start and the size of a partition as the kernel has them, both in
+# units of 512 bytes, also on a disk with sectors of 4096 bytes
 #
 # $1 : partition
 #
-sourcePartitionIsBack() {
+kernelPartition() {
+    echo "$(cat /sys/class/block/${1##*/}/start 2>/dev/null) $(blockdev --getsz $1 2>/dev/null)"
+}
+#
+# Returns when the disk has the original partitions of the source again and the
+# kernel sees this one at its original place and size. If not, it calls the
+# handleError of growSourceBackOnError. restoreSourceTableOnError writes the
+# table with --no-reread, and the kernel refuses to read it again while a
+# program, a mount or a volume group holds the disk. partprobe then changes each
+# partition alone, also one that is in use.
+#
+# $1 : partition
+#
+waitForSourcePartition() {
     local part="$1"
     local disk=""
     local want=""
-    local size=""
     getDiskFromPartition "$part"
     want=$(sourceTableEntries < $sourceTableFile 2>/dev/null)
-    [[ -n $want && $(flock $disk sfdisk -d $disk 2>/dev/null | sourceTableEntries) == "$want" ]] || return 1
-    # The dump counts logical sectors, blockdev --getsz counts 512 bytes
-    size=$(awk -v p="$part" '$1 == "sector-size:" {ss = $2} $1 == p {sub(/^.*size= */, ""); printf("%d", $0 * (ss ? ss : 512) / 512)}' $sourceTableFile)
-    [[ -n $size ]] || return 1
+    [[ -n $want && $(flock $disk sfdisk -d $disk 2>/dev/null | sourceTableEntries) == "$want" ]] || handleError "the original partition table is not back. First write it back with the lines above"
+    # The dump counts logical sectors, the kernel counts 512 bytes
+    want=$(awk -v p="$part" '$1 == "sector-size:" {ss = $2 / 512} $1 == p {s = z = $0; sub(/^[^=]*= */, "", s); sub(/^[^,]*, size= */, "", z); printf("%.0f %.0f", s * (ss ? ss : 1), z * (ss ? ss : 1))}' $sourceTableFile)
     udevadm settle
-    [[ $(blockdev --getsz $part 2>/dev/null) == "$size" ]] && return 0
+    [[ $(kernelPartition "$part") == "$want" ]] && return 0
     blockdev --rereadpt $disk >/dev/null 2>&1 || partprobe $disk >/dev/null 2>&1
     udevadm settle
-    [[ $(blockdev --getsz $part 2>/dev/null) == "$size" ]]
+    [[ $(kernelPartition "$part") == "$want" ]] || handleError "the disk is still in use. First restart this computer"
 }
 #
 # Prints the one line about a file system that stays smaller than its partition
@@ -861,7 +875,7 @@ growSourceBackOnError() {
             # The kernel has the right table here, and a disk that is still busy
             # must not make a resize that worked look like a failure
             runPartprobe() { :; }
-            sourcePartitionIsBack "${entry%:*}" || handleError "the disk does not have its original partitions back, or is still in use, so correct that first"
+            waitForSourcePartition "${entry%:*}"
             expandPartition "${entry%:*}"
             [[ -z $shrunkParts ]] || handleError "FOS could not read it"
         )
@@ -1167,7 +1181,7 @@ saveOriginalPartitions() {
         MBR|GPT)
             local sfdiskoriginalpartitionfilename=""
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
-            saveSfdiskPartitions "$disk" "$sfdiskoriginalpartitionfilename"
+            saveImageTable "$disk" "$sfdiskoriginalpartitionfilename"
             ;;
         GPT-HYBRID)
             # fos#283: record the hybrid MBR, then give the source a
@@ -1176,7 +1190,7 @@ saveOriginalPartitions() {
             local sfdiskoriginalpartitionfilename=""
             local hybridmbrfilename=""
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
-            saveSfdiskPartitions "$disk" "$sfdiskoriginalpartitionfilename"
+            saveImageTable "$disk" "$sfdiskoriginalpartitionfilename"
             saveHybridMBR "$disk" "$imagePath" "$disk_number"
             hybridMBRFileName "$imagePath" "$disk_number"
             if [[ -f $hybridmbrfilename ]]; then

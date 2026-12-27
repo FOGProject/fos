@@ -25,12 +25,14 @@
 #   5. A second capture on the disk that the first one left small.
 #   6. A deploy, and an error before the first shrink, expand nothing.
 #   7. No LVM volume or btrfs is left out: both are noted before they shrink.
+#   8. The GPT backup in d1.mbr replaces the start of what saveGRUB wrote. The
+#      sectors after the GPT stay, because a deploy writes the whole file.
 #
 # Mechanism: the real beginUpload() of bin/fog.upload and the real libraries,
 # with the real ntfsresize, resize2fs, e2fsck, blkid, sfdisk, sgdisk and gdisk on
 # image files, so it needs no root and no disk. A partition is a file of its own.
 # The blockdev and partprobe doubles are the kernel: they give that file the size
-# from the table. Set OVERLAY to a rootfs_overlay folder to test other code.
+# from the table, and write its start in a folder that stands for sysfs. Set OVERLAY to a rootfs_overlay folder to test other code.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="${OVERLAY:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
@@ -39,7 +41,7 @@ REPO_LIB="$OVERLAY/usr/share/fog/lib"
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 PATH="$PATH:/usr/sbin:/sbin"
 for t in ntfsresize mkfs.ntfs ntfsfix mke2fs resize2fs e2fsck dumpe2fs blkid sfdisk sgdisk gdisk bc gawk; do
-    command -v $t >/dev/null || { echo "SKIP: $t is not installed (restore-moved-table.sh has the cases with doubles)"; exit 0; }
+    command -v $t >/dev/null || { echo "FAIL: $t is not installed (on Debian the check needs ntfs-3g, e2fsprogs, gdisk, fdisk, util-linux, bc and gawk)"; exit 1; }
 done
 
 SANDBOX="$(mktemp -d)"
@@ -55,6 +57,7 @@ rewrite() {
     sed -e "s#\([ \"=>]\)/tmp/#\1$SANDBOX/tmp/#g" \
         -e "s#/usr/share/fog/lib#$SANDBOX/lib#g" \
         -e "s#/bcdstore#$SANDBOX/bcdstore#g" \
+        -e "s#/sys/class/block#$SANDBOX/sys#g" \
         -e "s#\([ \"]\)/ntfs\([ /]\|\$\)#\1$SANDBOX/ntfs\2#g" "$1"
 }
 for f in funcs.sh partition-funcs.sh; do
@@ -62,11 +65,15 @@ for f in funcs.sh partition-funcs.sh; do
 done
 rewrite "$OVERLAY/bin/fog.upload" | awk '/^beginUpload\(\) \{/,/^\}/' > "$SANDBOX/beginUpload.sh"
 
-# The kernel: each partition file gets the size that the table has.
+# The kernel: each partition gets the start and the size that the table has.
 cat > "$STUBBIN/kernel-reads-table" <<'STUB'
 #!/bin/bash
-"$REAL_SFDISK" -d "$DISK" 2>/dev/null | sed -n 's/^\([^ ]*\) : start=.*size= *\([0-9]*\).*/\1 \2/p' |
-    while read -r part size; do truncate -s $((size * 512)) "$part"; done
+"$REAL_SFDISK" -d "$DISK" 2>/dev/null | sed -n 's/^\([^ ]*\) : start= *\([0-9]*\), *size= *\([0-9]*\).*/\1 \2 \3/p' |
+    while read -r part start size; do
+        truncate -s $((size * 512)) "$part"
+        mkdir -p "$SANDBOX/sys/${part##*/}"
+        echo "$start" > "$SANDBOX/sys/${part##*/}/start"
+    done
 echo KERNEL >> "$SANDBOX/calls"
 STUB
 cat > "$STUBBIN/blockdev" <<'STUB'
@@ -315,11 +322,13 @@ why=""
 one_error "stop"
 grep -q PARTPROBE <<< "$CALLS" || add "partprobe did not run"
 full 1 2 3
+[[ $(helps) -eq 0 ]] || add "a line about a file system that did not expand"
 note "the disk is in use: partprobe changes the partition sizes" "$why"
 
+STUCK='savePartition() { touch "$SANDBOX/busy" "$SANDBOX/stuck"; handleError "stop"; }'
 defaults
 fresh_disk gpt
-run_upload 'savePartition() { touch "$SANDBOX/busy" "$SANDBOX/stuck"; handleError "stop"; }'
+run_upload "$STUCK"
 why=""
 one_error "stop"
 table_back
@@ -329,16 +338,6 @@ grep -q -- '-fbP' <<< "$CALLS" && add "a file system was expanded in a partition
 [[ $OUT == *"${DISK}1 is still smaller"*"diskpart"*"extend filesystem"* ]] || add "no line for NTFS"
 [[ $OUT == *"resize2fs ${DISK}3"* ]] || add "no line for ext4"
 note "the kernel keeps the small sizes: no expand, one line for each" "$why"
-
-# 5. The next capture starts with the small file systems of the last one.
-defaults
-rm -f "$SANDBOX/busy" "$SANDBOX/stuck"
-kernel-reads-table
-run_upload
-why=""
-one_error "Exit code: 141"
-full 1 2 3
-note "a second try on the same disk fails too: the file systems are back" "$why"
 
 defaults
 fresh_disk gpt
@@ -362,6 +361,22 @@ one_error "Exit code: 141"
 small 1
 full 2 3
 note "one file system cannot expand: one line, and the next ones expand" "$why"
+
+# 5. The next capture starts with the small file systems of the last one, and
+# finds that NTFS already has the size that it wants. The first shrink moves some
+# data, so the second one still takes away a few KiB more.
+defaults
+fresh_disk gpt
+run_upload "$STUCK"
+rm -f "$SANDBOX/busy" "$SANDBOX/stuck"
+run_upload "$STUCK"
+defaults
+run_upload
+why=""
+[[ $OUT == *"${DISK}1 (already OK)"* && $OUT == *"${DISK}2 (already OK)"* ]] || add "NTFS was shrunk again, so the case proves nothing"
+one_error "Exit code: 141"
+full 1 2 3
+note "a second try on the same disk fails too: the file systems are back" "$why"
 
 # 6. Nothing to do
 defaults
@@ -404,6 +419,51 @@ run_upload "AFTERBAD=broken; $lvm_case"
 why=""
 [[ $OUT == *"AFTER: ${DISK}2:lvm:"* ]] || add "$(grep -E 'NOTED|AFTER' <<< "$OUT" | tr '\n' '|')"
 note "LVM: an expand that did nothing keeps the note" "$why"
+
+# 8. d1.mbr of a GPT disk with data in the sectors after the GPT. The wanted
+# file: the sectors before the first partition, at most 2048, then sgdisk -b over
+# the start of the same file. With GRUB those sectors are in d1.grub.mbr.
+# loader_disk <first sector of partition 1> <sector 0: grub, hybrid or nothing>
+loader_disk() {
+    rm -f "$DISK"
+    truncate -s 100M "$DISK"
+    "$REAL_SFDISK" -q "$DISK" <<< "label: gpt
+first-lba: 40
+start=$1, size=20480, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+    [[ $2 != hybrid ]] || sgdisk --hybrid=1 "$DISK" >/dev/null 2>&1
+    [[ $2 != grub ]] || printf 'GRUB' | dd of="$DISK" bs=1 seek=300 conv=notrunc 2>/dev/null
+    seq -f 'LOADER%09.0f' 0 $((($1 - 40) * 32 - 1)) | head -c $((($1 - 40) * 512)) | dd of="$DISK" bs=512 seek=40 conv=notrunc 2>/dev/null
+}
+# FOS has the grep of busybox, which also prints a line of binary data
+save_tables='grep() { command grep -a "$@"; }
+    beginUpload() { savePartitionTablesAndBootLoaders "$DISK" 1 "$imagePath" 9 all "$imagePath/d1.minimum.partitions"; echo "SAVED"; }'
+for c in "2048 none" "2048 grub" "64 none" "4096 none" "2048 hybrid"; do
+    read -r first zero <<< "$c"
+    defaults
+    loader_disk $first $zero
+    sectors=$((first > 2048 ? 2048 : first))
+    rm -f "$SANDBOX"/want.*
+    dd if="$DISK" of="$SANDBOX/want.mbr" bs=512 count=$sectors 2>/dev/null
+    if [[ $zero == grub ]]; then mv "$SANDBOX/want.mbr" "$SANDBOX/want.grub"; fi
+    sgdisk -b "$SANDBOX/want.mbr" "$DISK" >/dev/null 2>&1
+    run_upload "$save_tables"
+    why=""
+    [[ $RC -eq 0 ]] || add "exit $RC: $(tail -4 <<< "$OUT" | tr '\n' '|')"
+    if [[ $zero == hybrid ]]; then
+        # The file gets a protective MBR, so the 64 bytes of its table differ
+        [[ -f $SANDBOX/images/d1.hybrid ]] || add "no d1.hybrid, so the case proves nothing"
+        dd if="$SANDBOX/images/d1.mbr" of="$SANDBOX/want.mbr" bs=1 skip=446 seek=446 count=64 conv=notrunc 2>/dev/null
+    fi
+    cmp -s "$SANDBOX/images/d1.mbr" "$SANDBOX/want.mbr" || add "d1.mbr has $(stat -c %s "$SANDBOX/images/d1.mbr") bytes: $(cmp "$SANDBOX/images/d1.mbr" "$SANDBOX/want.mbr" 2>&1)"
+    if [[ $zero == grub ]]; then
+        cmp -s "$SANDBOX/images/d1.grub.mbr" "$SANDBOX/want.grub" || add "d1.grub.mbr is not the start of the disk"
+        want="$SANDBOX/images/d1.grub.mbr"
+    else
+        want="$SANDBOX/images/d1.mbr"
+    fi
+    [[ $(tail -c 512 "$want") == LOADER* ]] || add "no loader data at the end of the file"
+    note "GPT, partition 1 at sector $first, sector 0 with $zero: d1.mbr keeps the sectors after the GPT" "$why"
+done
 
 echo "----"
 echo "$PASS passed, $FAIL failed"

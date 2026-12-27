@@ -121,18 +121,21 @@ tests/checks/restore-moved-table.sh
                               # expands a partition. A restore that
                               # fails prints the table. A read of the disk
                               # decides if a write worked, and an empty or cut
-                              # copy on the share does no harm. The shrunken
-                              # file systems grow back after the report. An
-                              # image file that cannot be written stops the
-                              # capture: sgdisk -b exits 0 then
+                              # copy on the share does no harm to the source.
+                              # The shrunken file systems grow back after the
+                              # report. An image file that cannot be written
+                              # stops the capture: sgdisk -b exits 0 then
 tests/checks/source-file-systems-back.sh
                               # the same with the real ntfsresize, resize2fs,
                               # sfdisk and sgdisk on image files: after an error
                               # of a resizable capture (partclone, a half
                               # shrink, the table, the last expand, a second
                               # try) NTFS and ext4 fill their partitions again,
-                              # or one line says what to do. SKIP when
-                              # ntfsprogs, e2fsprogs or gptfdisk is missing
+                              # or one line says what to do. The boot loader
+                              # file of the image keeps the sectors after the
+                              # GPT. Needs the packages ntfs-3g, e2fsprogs,
+                              # gdisk, fdisk, util-linux, bc and gawk (Debian
+                              # names), else it fails
 tests/checks/overlap-and-tiny-partitions.sh
                               # two-way overlap test in procsfdisk.awk
                               # check_overlap, 1-sector partitions kept by
