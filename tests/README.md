@@ -187,6 +187,12 @@ tests/checks/bitlocker-clear-key.sh
                               # mapping before each table change and after an
                               # error; every other BitLocker partition and a
                               # hibernated Windows stop first (fogproject#3764)
+tests/checks/hibernated-linux.sh
+                              # a Linux that is hibernated (a swap area with a
+                              # resume image, in LVM too) stops the n, mps and
+                              # mpa captures before the first write, on all
+                              # disks; ordinary swap and a raw capture go on.
+                              # mkswap makes the swap areas
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
@@ -1054,6 +1060,9 @@ a kernel without the feature.
 
 Sourced by the scripts in `checks/`, never run on their own.
 
+- `capture-source.sh` — runs the real `beginUpload()` of `bin/fog.upload` on
+  image files that stand for the partitions and the LVM volumes of a Linux
+  computer, with no root and no disk. `hibernated-linux.sh` uses it.
 - `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
   the tail of a curl reply from the `-w` string the caller really passed.
   `FAKE_NEXT` sets the `X-FOG-Next` value. The

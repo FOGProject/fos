@@ -696,6 +696,63 @@ checkCaptureBitlocker() {
     [[ $imgType == [Nn] ]] && echo " * $part keeps its size in this capture."
     debugPause
 }
+# Sets sourceVolumes to the devices of a partition that can hold a file system or
+# swap: the partition, or for LVM each linear volume of its group. It activates
+# those volumes and no other kind: a thin pool can change when it is activated.
+# closeSourceVolumes ends that. A volume that cannot be activated is left out.
+#
+# $1 is the partition
+openSourceVolumes() {
+    local part="$1"
+    local fstype=""
+    local lvname=""
+    local lvnames=""
+    sourceVolumes="$part"
+    sourceGroup=""
+    lvm_unsupported=""
+    fsTypeSetting "$part"
+    [[ $fstype != lvm ]] && return 0
+    sourceVolumes=""
+    probeLVMPartition "$part"
+    [[ -z $lvm_vggroup ]] && return 0
+    sourceGroup="$lvm_vggroup"
+    lvnames=$(lvs --noheadings -o lv_name,lv_layout "$sourceGroup" 2>/dev/null | awk '$2 == "linear" {print $1}')
+    for lvname in $lvnames; do
+        lvchange -ay "$sourceGroup/$lvname" >/dev/null 2>&1
+    done
+    udevadm settle >/dev/null 2>&1
+    for lvname in $lvnames; do
+        [[ -e /dev/$sourceGroup/$lvname ]] && sourceVolumes="$sourceVolumes /dev/$sourceGroup/$lvname"
+    done
+    return 0
+}
+closeSourceVolumes() {
+    [[ -z $sourceGroup ]] && return 0
+    vgchange -an "$sourceGroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $sourceGroup"
+    sourceGroup=""
+}
+# Capture only. Stops when a Linux is hibernated: its memory is in a swap area,
+# and it still counts on every file system as it was. A shrink or a journal replay
+# would damage this computer when it resumes, and a clone would resume on other
+# hardware. blkid has one name, swsuspend, for each way to hibernate, TuxOnIce
+# included. A resume image in a swap FILE cannot be found this way, and neither can
+# one in an encrypted swap area.
+#
+# $1 is the partition, or a disk that has none
+checkHibernatedLinux() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local volume=""
+    local found=""
+    # Look into LVM also when the capture copies it raw
+    local skiplvm=0
+    openSourceVolumes "$part"
+    for volume in $sourceVolumes; do
+        blkid -po udev "$volume" 2>/dev/null | grep -q '^ID_FS_TYPE=swsuspend$' && found="$volume"
+    done
+    closeSourceVolumes
+    [[ -z $found ]] || handleError "Linux on this computer is hibernated (its memory is saved on $found). A capture now can damage this computer, and the image would not start correctly. Start Linux, shut it down with: systemctl poweroff, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+}
 # Gets the filesystem type of the partition passed
 #
 # $1 is the partition

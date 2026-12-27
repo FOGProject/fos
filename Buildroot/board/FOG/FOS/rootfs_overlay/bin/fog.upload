@@ -51,6 +51,9 @@ beginUpload() {
             for part in $parts; do
                 checkCaptureBitlocker "$part"
             done
+            for part in $parts; do
+                checkHibernatedLinux "$part"
+            done
             dots "Checking for fixed partitions"
             part_number=0
             for part in $parts; do
@@ -225,6 +228,9 @@ beginUpload() {
             for part in $parts; do
                 checkCaptureBitlocker "$part"
             done
+            for part in $parts; do
+                checkHibernatedLinux "$part"
+            done
             savePartitionTablesAndBootLoaders "$hd" 1 "$imagePath" "$osid" "$imgPartitionType"
             getPartitions "$hd"
             for part in $parts; do
@@ -238,6 +244,10 @@ beginUpload() {
                 getPartitions "$disk"
                 for part in $parts; do
                     checkCaptureBitlocker "$part"
+                done
+                # Swap can also fill a disk that has no partitions
+                for part in ${parts:-$disk}; do
+                    checkHibernatedLinux "$part"
                 done
             done
             disk_number=1
