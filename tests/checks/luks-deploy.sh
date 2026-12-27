@@ -198,7 +198,7 @@ refused() {
     local bad=""
     [[ $RC -eq 1 ]] || bad="exit $RC"
     [[ $SCREEN == *"$2"* ]] || bad="$bad; the screen has no: $2"
-    [[ $SCREEN == *"This deploy wrote nothing to the disk."* ]] || bad="$bad; it does not say that nothing was written"
+    [[ $SCREEN == *"No disk was erased."* ]] || bad="$bad; it does not say that no disk was erased"
     [[ $(grep -cE '^(PREPARE|JOIN|VERIFY|WRITE|wipefs|mkswap|pvcreate|END)|luksFormat.*/dev/sda|cryptsetup .*open' "$S/calls") -eq 0 ]] || bad="$bad; it wrote: $CALLS"
     [[ -z $(leak) ]] || bad="$bad; the passphrase is in $(leak)"
     check "$1" "${bad#; }" ""

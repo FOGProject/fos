@@ -1564,7 +1564,8 @@ formatLuks() {
 # It reads $disks, $hd, $imagePath, $imgType, $imgPartitionType, $nombr and $mc
 prepareLuksDeploy() {
     [[ $imgPartitionType == mbr || $imgType == dd || ! -d $imagePath ]] && return 0
-    local nothing="This deploy wrote nothing to the disk."
+    # Not "nothing was written": a firmware update can write the ESP before this
+    local nothing="No disk was erased."
     local targets="$hd"
     local disk="" file="" format="" room="" status=0 try=0 memory=0
     local disk_number=0
