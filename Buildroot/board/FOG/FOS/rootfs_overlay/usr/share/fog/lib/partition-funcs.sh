@@ -777,7 +777,7 @@ restoreSourceTableOnError() {
 # sameSfdiskPartitions, and without the header: correctVistaMBR changes the
 # disk ID in it, and that moves no partition.
 #
-sfdiskEntries() {
+sourceTableEntries() {
     grep 'start=' | sed 's/, name="[^"]*"//'
 }
 #
@@ -795,8 +795,8 @@ sourcePartitionIsBack() {
     local want=""
     local size=""
     getDiskFromPartition "$part"
-    want=$(sfdiskEntries < $sourceTableFile 2>/dev/null)
-    [[ -n $want && $(flock $disk sfdisk -d $disk 2>/dev/null | sfdiskEntries) == "$want" ]] || return 1
+    want=$(sourceTableEntries < $sourceTableFile 2>/dev/null)
+    [[ -n $want && $(flock $disk sfdisk -d $disk 2>/dev/null | sourceTableEntries) == "$want" ]] || return 1
     # The dump counts logical sectors, blockdev --getsz counts 512 bytes
     size=$(awk -v p="$part" '$1 == "sector-size:" {ss = $2} $1 == p {sub(/^.*size= */, ""); printf("%d", $0 * (ss ? ss : 512) / 512)}' $sourceTableFile)
     [[ -n $size ]] || return 1
