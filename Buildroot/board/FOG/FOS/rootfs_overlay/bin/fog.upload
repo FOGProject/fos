@@ -227,10 +227,11 @@ beginUpload() {
             dots "Restoring Original Partition Layout"
             restoreOriginalPartitions "$hd" "$imagePath" 1
             runPartprobe "$hd"
-            echo "Done"
+            # A warning in there has already closed the line
+            [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
             debugPause
-            # It rewrites sector 0, and a disk with a clear key partition or Fast Startup is only read (ADR-0029)
-            [[ $osClass == vista && -z $clearKeyParts$cachedParts ]] && correctVistaMBR "$hd"
+            # It rewrites sector 0
+            [[ $osClass == vista ]] && ! isReadOnlyDisk "$hd" && correctVistaMBR "$hd"
             getPartitions "$hd"
             for part in $parts; do
                 expandPartition "$part" "$fixed_size_partitions"

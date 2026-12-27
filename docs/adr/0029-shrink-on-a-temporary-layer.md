@@ -41,7 +41,7 @@ layer, says why on the screen, and stores the whole partition as ADR-0028 does.
 After partclone started, a failure stops the capture. The reasons to keep the
 size are: no kernel support, not enough memory, a journal that Windows has to
 replay or a volume with errors, a failed mount, a failed volume check, a failed shrink, and a volume that
-cannot get smaller. FOS never empties the journal of such a volume.
+cannot get smaller. FOS empties the journal of a volume only for Fast Startup (below).
 
 **partclone reads a device that ends at the new size.** An image of the whole
 mapping does not restore into a smaller partition. The size is a multiple of
@@ -106,9 +106,17 @@ that version means that nothing changes, also with an old `hiberfil.sys`.
 | starts with `HIBR` or `hibr` | captures when `windowsSession()` says that nobody is signed in, else stops |
 | has no such start, and another partition of the disk passed that test | cleans the volume too |
 | has no such start, and no partition passed | stops: its Windows is on another disk, or did not shut down cleanly |
+| the same, and only clear key partitions have version 2.0 | stores them whole from their mapping, as ADR-0028 does |
 
-An NTFS of that disk without version 2.0 is shrunk on a layer when it is not fixed
-in size. Its journal is never emptied. A fixed one is read as it is.
+On a disk with version 2.0 somewhere, an NTFS without it goes one of two ways:
+
+| `hiberfil.sys` | FOS |
+|---|---|
+| starts with `HIBR` or `hibr`: an older hibernation | makes the same test, then cleans the volume too |
+| has no such start | shrinks it on a layer when it is not fixed in size, and never empties its journal. A fixed one is read as it is |
+
+**The partition table is never written.** That also holds when `sfdisk` cannot read
+the disk at the end or after an error. FOS then says that it did not write the table.
 
 **A user who is signed in stops the capture.** The memory of a full hibernation
 holds open files, and the image would lose them. `windowsSession()` alone decides
@@ -121,8 +129,9 @@ it, from two signs:
 
 Hiberboot 0 means that a user is signed in. Hiberboot 1 with equal numbers in at
 least one profile, not counting `Default`, means that nobody is. In every other
-case FOS cannot tell, and stops. That includes `hibr` in small letters and a header
-length that the table in `windowsSession()` does not have.
+case FOS cannot tell, and stops. That includes `hibr` in small letters, a header
+length that the table in `windowsSession()` does not have, a folder that cannot be
+listed, and a link in `Users` that Windows does not make itself.
 
 This is measured on Windows 11 build 26300 only, with the header length 0x4F0. The
 other lengths in the table come from `PO_MEMORY_IMAGE` in Microsoft's public
@@ -131,6 +140,14 @@ symbols, for Windows 10 1507 to Windows 11 26H1.
 **A volume that is not clean is never stored.** When the shrink does not work, FOS
 cleans the volume on a new layer and stores it with its whole size. When there is
 no layer, or the volume check fails, it stops.
+
+**The registry in such an image is still open.** The two sequence numbers of the
+`SYSTEM` file differ, and its log files hold newer changes. At its first start,
+Windows can write those over a change that a deploy made. So when the numbers differ
+(`isHiveClosed()`), FOS sets the computer name and turns off Fast Startup as always,
+but it warns and does not say `Done`. FOS does not replay the log files, and never
+changes them or the numbers: that would be a second implementation of the registry
+recovery of Windows.
 
 ## What it beat
 

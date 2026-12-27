@@ -182,6 +182,16 @@ else
     verdict "saveOriginalPartitions GPT-MBR, captureautorepair=0: refuses, no fixparts, no retry" bad "errors='$e' fixparts calls=$(fixparts_calls)"
 fi
 
+# A disk that FOS only reads: no advice to repair the table before Windows is off.
+reset
+( type=up; captureautorepair=0; cachedParts=" /dev/sda3"; getDiskFromPartition() { disk=/dev/sda; }; saveOriginalPartitions /dev/sda /images/x 1 >/dev/null 2>&1 )
+e="$(errors)"
+if [[ $e == *"needs a repair (MBR with leftover GPT data)"*"FOS only reads the disk"* && $e != *fixparts* && $(fixparts_calls) -eq 0 ]]; then
+    verdict "saveOriginalPartitions GPT-MBR, Fast Startup, captureautorepair=0: says to shut Windows down" ok
+else
+    verdict "saveOriginalPartitions GPT-MBR, Fast Startup, captureautorepair=0: says to shut Windows down" bad "errors='$e' fixparts calls=$(fixparts_calls)"
+fi
+
 # Default, fixparts does NOT change the type: exactly one fixparts, one warning,
 # then the GPT-MBR message. A loop would reach the stub's third-call failure.
 reset

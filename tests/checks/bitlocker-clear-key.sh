@@ -395,8 +395,12 @@ for t in n mps mpa; do
     run_lib beginUpload
     why=""
     [[ $RC -eq 0 ]] || add "exit $RC: $(tail -5 <<< "$OUT")"
+    new=$(grep -E '^(cryptsetup|ntfscat) ' <<< "$CALLS")
     # A resizable capture reads the NTFS journal, to find Fast Startup
-    grep -E '^(cryptsetup|ntfscat) ' <<< "$CALLS" | grep -v "^ntfscat -f -i 2 /dev/sda[345]$([[ $t == n ]] || echo not here)$" | grep . >/dev/null && add "ran cryptsetup or ntfscat"
+    if [[ $t == n ]]; then
+        new=$(grep -v '^ntfscat -f -i 2 /dev/sda[345]$' <<< "$new")
+    fi
+    [[ -z $new ]] || add "ran cryptsetup or ntfscat"
     [[ $(grep -cx 'dd-read /dev/sda4' <<< "$CALLS") -eq 1 ]] || add "sector 0 was not read once"
     grep -qx 'partclone.ntfs /dev/sda4' <<< "$CALLS" || add "partclone did not read the partition"
     [[ $OUT == *BitLocker* ]] && add "BitLocker text"

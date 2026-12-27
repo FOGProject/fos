@@ -766,6 +766,13 @@ saveLocalTableCopy() {
     [[ $? -eq 0 && -n $table && $table == "$(cat $file 2>/dev/null)" ]] || handleError "Could not save the partition table of $disk to $file, so the capture cannot put it back later. (${FUNCNAME[0]})\n   Args Passed: $*"
 }
 #
+# Succeeds when Windows on the source used Fast Startup (ADR-0029) and no step
+# wrote the table. Then nothing may write it either, also when sfdisk cannot read it.
+#
+onlyReadSourceTable() {
+    [[ -n $cachedParts && -z $sourceTableWritten ]]
+}
+#
 # Runs from handleError. A resizable capture shrinks the partitions of the
 # source and moves them together in the table. saveOriginalPartitions sets
 # sourceTableDisk for that time, and an error in it puts the original table
@@ -780,6 +787,10 @@ restoreSourceTableOnError() {
     # Clear it first: a second handleError must not do this again.
     sourceTableDisk=""
     sameSfdiskPartitions "$disk" "$sourceTableFile" && return 0
+    if onlyReadSourceTable; then
+        echo " * FOS could not check the partition table of $disk again. It did not write to the table."
+        return 0
+    fi
     if grep -q 'start=' $sourceTableFile 2>/dev/null; then
         # --no-reread: a disk that is still busy must get its table back too
         flock $disk sfdisk --no-reread $disk < $sourceTableFile >/tmp/sfdisk-restore.txt 2>&1
@@ -1247,8 +1258,8 @@ saveOriginalPartitions() {
             debugPause
             # fos#283 follow-up: repair once (default), re-read the type once.
             # $4 = repaired, so a table that stays GPT-MBR ends in handleError
-            # and never loops.
-            if [[ $4 != repaired ]] && captureAutoRepairEnabled; then
+            # and never loops. On a disk that FOS only reads, runFixparts stops.
+            if [[ $4 != repaired ]] && { captureAutoRepairEnabled || isReadOnlyDisk "$disk"; }; then
                 runFixparts "$disk" "MBR with leftover GPT data"
                 saveOriginalPartitions "$disk" "$imagePath" "$disk_number" repaired
                 return
@@ -1289,6 +1300,11 @@ restoreOriginalPartitions() {
             [[ ! -r $sfdiskoriginalpartitionfilename && ! -r $sfdisklegacyoriginalpartitionfilename ]] && handleError "Failed to find a restore file (${FUNCNAME[0]})\n   Args Passed: $*"
             # A write of the same table is not free of changes: sfdisk writes its
             # own protective MBR. So a disk that no step wrote is left alone.
+            if onlyReadSourceTable; then
+                sameSfdiskPartitions "$disk" "$sourceTableFile" || handleWarning "FOS could not check the partition table of $disk at the end of the capture. It did not write to the table. (${FUNCNAME[0]})"
+                sourceTableDisk=""
+                return
+            fi
             if [[ -n $sourceTableWritten ]] || ! sameSfdiskPartitions "$disk" "$sourceTableFile"; then
                 restoreSfdiskPartitions "$disk" "$sourceTableFile"
             fi

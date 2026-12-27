@@ -46,11 +46,13 @@ is chosen by its UUID, because two disks can have groups with one name.
   one that starts from the network only because its Linux does not. Rejected.
 - **Warn and capture as before.** The image would still have damaged files. Rejected.
 - **Replay on a temporary layer, and leave the source alone.** The layer
-  of ADR-0029 is only for a clear key partition in a resizable capture, and it needs
-  memory. The next start of that Linux writes the same open changes. A possible later step.
+  of ADR-0029 is only for an NTFS in a resizable capture (a clear key partition, or
+  Fast Startup), and it needs memory. The next start of that Linux writes the same open changes. A possible later step.
 
 ## Consequences
 
+- An open journal stops a resizable capture when Windows on the same disk was shut down
+  with Fast Startup. FOS then writes nothing to that disk (ADR-0029).
 - A resume image in a swap file or in an encrypted swap area is not found. Neither is one
   in a swap volume that has an LVM snapshot, or that is not linear.
 - A resizable capture mounts btrfs once more to shrink it, without `skip_balance`. btrfs

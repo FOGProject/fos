@@ -29,7 +29,8 @@
 #   7. A layer that an earlier capture left, whole or in part, is closed before
 #      anything else. Its sizes are gone.
 #   8. MBR, 4096 byte sectors, a hybrid MBR, partition names and attributes.
-#   9. A capture without a clear key partition runs no command of the layer.
+#   9. A capture without a clear key partition or Fast Startup runs no command of
+#      the layer.
 #  10. With the real NTFS tools and partclone, where this host has them: the
 #      image restores into the smaller partition and the volume check passes.
 #  11. Fast Startup: Windows is cleaned and shrunk on the layer, with a data
@@ -107,6 +108,7 @@ if [[ -n $write ]]; then
         [[ -n $FAKE_COPY_NOOP ]] && { cat > /dev/null; exit 0; }
     fi
 fi
+[[ -e $SANDBOX/nodump && $1 == -d ]] && { echo "sfdisk: cannot open ${*: -1}: Input/output error" >&2; exit 1; }
 "$REAL_SFDISK" --sector-size "$SS" "${@/#\/dev\/sda/$SANDBOX/disk.img}" > "$SANDBOX/sfdisk.out" 2> "$SANDBOX/sfdisk.err"
 rc=$?
 sed "s#$SANDBOX/disk.img#/dev/sda#g; s#foglayer-snap\([0-9]\)#foglayer-snap$FAKE_SUFFIX\1#" "$SANDBOX/sfdisk.out"
@@ -314,6 +316,7 @@ cat > "$STUBBIN/ntfsresize" <<'STUB'
 log-call "ntfsresize $*"
 case $1 in
     -fivP)
+        [[ $2 == "$M/"* && $FAKE_CHECK_FAIL == full ]] && { echo "Current volume size: 21474836480 bytes (21475 MB)"; echo "ERROR: Volume is full. To shrink it, delete unused files."; exit 1; }
         [[ $2 == "$M/"* && -n $FAKE_CHECK_FAIL ]] && { echo "ERROR: Volume is corrupt. You should run chkdsk." ; exit 1; }
         echo "Current volume size: 21474836480 bytes (21475 MB)"
         echo "You might resize at 5368710001 bytes or 5369 MB (freeing 16106 MB)."
@@ -420,6 +423,8 @@ for a in "$@"; do [[ $prev == -cs ]] && src=$a; prev=$a; done
 size=""
 [[ -e $src ]] && size=" $(stat -c %s "$src") $(head -c 6 "$src" | tr -d '\0')"
 log-call "${0##*/} $src$size"
+# From here on sfdisk cannot read the disk
+[[ -n $FAKE_DUMP_FAIL && ( $src == /dev/sda4 || -n $FAKE_PARTCLONE_FAIL ) ]] && : > "$SANDBOX/nodump"
 [[ $src == "$M/"* && -n $FAKE_PARTCLONE_FAIL ]] && exit 1
 exit 0
 STUB
@@ -457,7 +462,7 @@ BASIC=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
 RECO=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC
 # (5368710001 + 500 MiB) / 1024, rounded up to 4096 bytes
 NEWBYTES=5893001216
-FAKES="NO_SNAPSHOT DM_FAIL TABLE_LAYER_FAIL NO_NODE INVALID BUSY TMPFS_FAIL CHECK_FAIL DRY RELOC SHRINK_FAIL PROBE MOUNT_FAIL FIX_FAIL PARTCLONE_FAIL HIDDEN COPY_FAIL COPY_NOOP BACKUP_FAIL SUFFIX CACHED HIBR MAGIC WAKE PAGES EMPTY_LOG LOG_FAIL SESSION HIBER_STAYS EMPTY_FAIL JOURNAL BAD_TABLE"
+FAKES="NO_SNAPSHOT DM_FAIL TABLE_LAYER_FAIL NO_NODE INVALID BUSY TMPFS_FAIL CHECK_FAIL DRY RELOC SHRINK_FAIL PROBE MOUNT_FAIL FIX_FAIL PARTCLONE_FAIL HIDDEN COPY_FAIL COPY_NOOP BACKUP_FAIL SUFFIX CACHED HIBR MAGIC WAKE PAGES EMPTY_LOG LOG_FAIL SESSION HIBER_STAYS EMPTY_FAIL JOURNAL BAD_TABLE DUMP_FAIL"
 export SS RECOVERY
 defaults() {
     local f
@@ -515,7 +520,7 @@ run_case() {
     [[ -n $SECOND ]] || rm -rf "$M" "$SANDBOX"/{images,tmp,ntfs,bcdstore,foglayer,loop,mounted} "$SANDBOX"/{status,nodeless}.*
     mkdir -p "$M" "$SANDBOX"/{images,tmp,ntfs,bcdstore}
     : > "$SANDBOX/calls"
-    rm -f "$SANDBOX/loop-control"
+    rm -f "$SANDBOX/loop-control" "$SANDBOX/nodump"
     [[ -n $LOOPCTL ]] && : > "$SANDBOX/loop-control"
     printf 'MemTotal:       %s kB\nMemFree:        1000 kB\nMemAvailable:   %s kB\n' $((MEM + 500000)) "$MEM" > "$SANDBOX/meminfo"
     if [[ -z $SECOND ]]; then
@@ -838,6 +843,12 @@ why=""
 [[ $RC -eq 1 && $OUT == *"Could not close the temporary layer that an earlier capture left open. Restart the computer"* ]] || add "exit $RC"
 grep -qE '^(partclone|sfdisk-write)' <<< "$CALLS" && add "went on"
 note "a stale layer that does not close stops the capture" "$why"
+defaults; STALE=': > "$SANDBOX/mounted"; : > "$M/fogbitlk-sda3"'
+run_case start_upload
+why=""
+[[ $RC -eq 0 && $(grep -m1 -E '^(umount ntfs|--rereadpt|sfdisk|cryptsetup)' <<< "$CALLS") == "umount ntfs" ]] || add "exit $RC, first: $(head -3 <<< "$CALLS" | tr '\n' ';')"
+clean_end
+note "a mount that an earlier capture left, without a layer, is closed before anything else" "$why"
 # The sizes of an earlier capture must not hide a partition of this one.
 defaults; STALE='echo "/dev/sda3 4096" > "$SANDBOX/tmp/foglayer.sizes"' FAKE_PROBE=15
 run_case start_upload
@@ -929,7 +940,7 @@ captured() {
     run_case
     why=""
     [[ $RC -eq 0 ]] || add "exit $RC: $(grep -A3 'Init Version' <<< "$OUT" | tr '\n' ' ')"
-    [[ $OUT == *" * Windows on /dev/sda3 was shut down with Fast Startup. FOS only reads this disk, and cleans the copy of Windows in memory."* ]] || add "does not name Fast Startup"
+    [[ $OUT == *" * Windows on /dev/sda3"*" was shut down with Fast Startup. FOS only reads this disk, and cleans the copy of Windows in memory."* ]] || add "does not name Fast Startup"
     [[ $OUT == *"$1"* ]] || add "no text: $1"
     only_read
     clean_end
@@ -945,14 +956,15 @@ for pages in both first second; do
     small_tables
     note "Fast Startup, GPT, journal page: $pages: C: is cleaned and shrunk on the layer" "$why"
 done
-why=""
+fast
+captured "$SHRUNK"
 order="$(grep -E '^(ntfs-3g |ntfsfix|umount ntfs|ntfsresize -f(s|ivP)|partclone.ntfs|cryptsetup)|foglayer-snap .*snapshot' <<< "$CALLS" | sed 's/ mapper.*//; s/ foglayer.*//; s/ [0-9]*ki$//' | head -10 | tr '\n' '|')"
 [[ $order == "ntfs-3g -o ro /dev/sda3 ntfs|umount ntfs|table|ntfsfix|ntfs-3g -o remove_hiberfile,rw|umount ntfs|ntfsresize -fivP|ntfsresize -fs"*"|ntfsfix -b -d|partclone.ntfs|" ]] || add "order: $order"
 [[ $(grep -c '^table foglayer-origin .* linear /dev/sda3 0' <<< "$CALLS") -eq 1 ]] || add "no read-only device over the partition"
 grep -q '^/dev/sda3 ntfs$' "$IMG/d1.original.fstypes" || add "fstypes: $(cat "$IMG/d1.original.fstypes")"
 [[ $(cat "$IMG/d1.fixed_size_partitions") == 1:2:4 ]] || add "fixed: $(cat "$IMG/d1.fixed_size_partitions")"
 cmp -s "$IMG/d1.partitions" "$SANDBOX/table.orig" || add "d1.partitions is not the original table"
-note "... in the measured order, and the image files are as for an ordinary capture" "$why"
+note "Fast Startup: the steps are in the measured order, and the image files are as for an ordinary capture" "$why"
 
 # The page file goes only when the image says so, hiberfil.sys always
 fast; PRE='ignorepg=0'
@@ -972,6 +984,11 @@ fast; DATA=1 RECOVERY=5
 captured "$SHRUNK"
 [[ $(grep -c "^$CUT" <<< "$CALLS") -eq 2 && $(grep -c '^ntfs-3g.probe' <<< "$CALLS") -eq 1 ]] || add "D: is not probed and shrunk"
 note "Fast Startup, D: not in the cache: it is shrunk on a layer and its journal is not emptied" "$why"
+fast; DATA=1 RECOVERY=5 FAKE_HIBR="sda3 sda4"
+captured " * /dev/sda4 is shrunk on a temporary layer in memory."
+[[ $OUT == *" * Windows on /dev/sda3 /dev/sda4 was shut down"* ]] || add "does not name both"
+[[ $(grep -c '^ntfs-3g -o ro ' <<< "$CALLS") -eq 2 && $(grep -c '^ntfs-3g -o remove_hiberfile,rw mapper/foglayer-snap' <<< "$CALLS") -eq 2 ]] || add "D: was not checked and cleaned"
+note "Fast Startup, D: has an older hibernation and a clean journal: checked, and cleaned too" "$why"
 fast; DATA=1 RECOVERY=5 FAKE_PROBE=15
 captured " * /dev/sda4 keeps its size in this capture: Windows did not shut it down cleanly, or it has errors."
 [[ $(stored 4) == *"partclone.ntfs /dev/sda4" && $(size_of "$MIN" 4) -eq 20971520 ]] || add "D: $(stored 4), $(size_of "$MIN" 4)"
@@ -994,6 +1011,7 @@ whole_size() {
 fast; FAKE_RELOC=300 PRE='layermax=300'; whole_size "not enough memory for a temporary layer (396 MiB needed, 300 MiB free)" "the relocations do not fit"
 fast; FAKE_DRY=big; whole_size "it cannot get smaller"
 fast; FAKE_DRY=badclust; whole_size "it cannot get smaller" "a bad sector list that cannot shrink"
+fast; FAKE_CHECK_FAIL=full; whole_size "it cannot get smaller" "a full volume"
 fast; FAKE_SHRINK_FAIL=1; whole_size "the shrink failed"
 fast; FAKE_INVALID=volume2; whole_size "the shrink failed" "the layer is full after the shrink"
 
@@ -1024,6 +1042,8 @@ fast; FAKE_HIBR="" FAKE_WAKE=1; fast_stop "this disk has no Windows that was shu
 fast; FAKE_LOG_FAIL=sda4; fast_stop "FOS cannot read the NTFS journal of /dev/sda4" "couldn't mount volume" "the journal of a partition cannot be read"
 fast; HYBRID=1; fast_stop "has a hybrid MBR" "$HELP" "a hybrid MBR"
 fast; FAKE_BAD_TABLE=1; fast_stop "The partition table on /dev/sda needs a repair" "FOS only reads the disk" "a partition table that needs a repair"
+fast; FAKE_BAD_TABLE=1 PRE='captureautorepair=0'; fast_stop "The partition table on /dev/sda needs a repair" "FOS only reads the disk" "the same with captureautorepair=0"
+[[ $OUT != *fixparts* ]]; note "... and it does not tell the admin to repair the table" "$([[ $? -eq 0 ]] || echo "says: $(grep fixparts <<< "$OUT")")"
 fast; FAKE_NO_SNAPSHOT="crypt v1.28.0"; fast_stop "FOS could not clean the copy of /dev/sda3 in memory: this FOS kernel has no layer support." "$HELP" "no layer support" late
 fast; MEM=1300000; fast_stop "not enough memory for a temporary layer (256 MiB needed, 245 MiB free)." "$HELP" "not enough memory" late
 fast; FAKE_CHECK_FAIL=1; fast_stop "the volume check failed" "$HELP" "a damaged volume" late
@@ -1088,6 +1108,22 @@ signed_out; mv "$W/Users" "$W/USERS"; session 0 "USERS in capital letters"
 signed_out; rm -r "$W/Users/lab"; session 2 "only the Default profile"
 signed_out; rm "$W/Users/lab/$CLASS"; session 0 "a profile without a UsrClass.dat"
 signed_out; hive lab/Documents/NTUSER.DAT 5 4; session 0 "a copy of a registry file in a folder of the user"
+signed_out; ln -s /x "$W/Users/All Users"; ln -s /x "$W/Users/Default User"; ln -s /x "$W/Users/lab/Application Data"; ln -s /x "$W/Users/lab/AppData/Local/History"; session 0 "the links that Windows makes"
+signed_out; ln -s /x "$W/Users/moved"; session 2 "a profile that is a link"
+signed_out; mv "$W/Users/lab/AppData" "$W/AppData"; ln -s "$W/AppData" "$W/Users/lab/AppData"; session 2 "an AppData that is a link"
+signed_out; mv "$W/Users/lab/NTUSER.DAT" "$W/hive"; ln -s "$W/hive" "$W/Users/lab/NTUSER.DAT"; session 2 "an NTUSER.DAT that is a link"
+signed_out; mv "$W/Users" "$W/other"; ln -s "$W/other" "$W/Users"; session 2 "Users is a link"
+if [[ $(id -u) -ne 0 ]]; then
+    signed_out; chmod 000 "$W/Users/lab/AppData/Local"; session 2 "a folder that cannot be listed"
+    chmod 755 "$W/Users/lab/AppData/Local"
+fi
+signed_out; printf '#!/bin/bash\necho "%s"\nexit 1\n' "$W/Users/lab/NTUSER.DAT" > "$STUBBIN/find"; chmod +x "$STUBBIN/find"
+( set +u; PATH="$STUBBIN:$PATH"; . "$SANDBOX/lib/funcs.sh"; windowsSession "$W" ); got=$?
+rm "$STUBBIN/find"
+note "windowsSession: find fails" "$([[ $got -eq 2 ]] || echo "$got instead of 2")"
+signed_out; hive lab/open 419 418; echo text > "$W/Users/lab/text"
+got=$( set +u; . "$SANDBOX/lib/funcs.sh"; for f in NTUSER.DAT open text none; do isHiveClosed "$W/Users/lab/$f"; echo -n "$? "; done )
+note "isHiveClosed: closed, open, no registry file, no file" "$([[ $got == "0 1 2 2 " ]] || echo "$got")"
 
 fast; FAKE_PARTCLONE_FAIL=1; run_case
 why=""
@@ -1095,10 +1131,28 @@ why=""
 only_read; clean_end
 note "Fast Startup: partclone fails, and nothing stays open" "$why"
 
+# sfdisk cannot read the disk at the end: FOS wrote no table, so it writes none now
+fast; FAKE_DUMP_FAIL=1
+captured "FOS could not check the partition table of /dev/sda at the end of the capture. It did not write to the table."
+grep -q '^sfdisk-write /dev/sda' <<< "$CALLS" && add "the table was written"
+[[ -e $SANDBOX/nodump ]] || add "sfdisk could read the disk, so the case proves nothing"
+note "Fast Startup, the table cannot be read at the end: a warning and no write" "$why"
+fast; FAKE_DUMP_FAIL=1 FAKE_PARTCLONE_FAIL=1; run_case
+why=""
+[[ $RC -eq 1 && $OUT == *"FOS could not check the partition table of /dev/sda again. It did not write to the table."* ]] || add "exit $RC"
+[[ $OUT != *"Write these lines"* ]] || add "tells the admin to write the table"
+grep -q '^sfdisk-write /dev/sda' <<< "$CALLS" && add "the table was written"
+only_read; clean_end
+note "Fast Startup, an error and the table cannot be read: no write" "$why"
+fast; PRE="$VISTA"
+captured "$SHRUNK"
+grep -q '^correctVistaMBR' <<< "$CALLS" && add "sector 0 was rewritten"
+note "Fast Startup, Vista: sector 0 stays" "$why"
+
 # A Linux on the disk is only read too
 fast; DATA=ext4 RECOVERY=5
 captured "$SHRUNK"
-[[ $OUT == *" * Not shrinking (/dev/sda4) Windows used Fast Startup, read only"* && $(size_of "$MIN" 4) -eq 20971520 ]] || add "partition 4: $(size_of "$MIN" 4)"
+[[ $OUT == *" * Not shrinking (/dev/sda4) FOS only reads it"* && $(size_of "$MIN" 4) -eq 20971520 ]] || add "partition 4: $(size_of "$MIN" 4)"
 grep -q '^partclone.extfs /dev/sda4' <<< "$CALLS" || add "partition 4 is not stored"
 note "Fast Startup with a Linux on the disk: it keeps its size and is only read" "$why"
 
@@ -1123,6 +1177,17 @@ small_tables
 note "Fast Startup on a clear key partition" "$why"
 fast; SIG3="xx-FVE-FS-xx" FAKE_SESSION=signedin; fast_stop "$SIGNEDIN" "" "a clear key partition with a user signed in"
 fast; SIG3="xx-FVE-FS-xx" FAKE_CACHED=""; fast_stop "Windows on it is hibernated or used Fast Startup" "" "a clear key partition with an older hibernation"
+# A clear key partition with a journal 2.0 and no hibernation: a power loss, or its
+# Windows is on another disk. It is stored whole, as before the Fast Startup step.
+for kind in none zeros; do
+    defaults; FAKE_CACHED=sda3
+    [[ $kind == zeros ]] && FAKE_WAKE=1
+    run_case
+    why=""
+    [[ $RC -eq 0 && $OUT == *" * /dev/sda3 keeps its size in this capture: Windows did not shut it down cleanly, or it has errors."* ]] || add "exit $RC: $(grep -A3 'Init Version' <<< "$OUT" | tr '\n' ' ')"
+    full_size; no_writes; clean_end
+    note "a clear key partition in the cache, hiberfil.sys: $kind: stored whole" "$why"
+done
 
 # No Fast Startup: the journal is read, and nothing else is new
 for kind in shutdown empty old; do
@@ -1140,7 +1205,7 @@ done
 
 # 10. The real NTFS tools on the volume.
 missing=""
-for t in mkfs.ntfs ntfscp ntfscat ntfsresize ntfsfix ntfs-3g.probe partclone.ntfs partclone.restore; do
+for t in mkfs.ntfs ntfscp ntfscat ntfsinfo ntfsresize ntfsfix ntfs-3g.probe partclone.ntfs partclone.restore; do
     PATH="$PATH:/usr/sbin:/sbin" command -v $t >/dev/null || missing="$missing $t"
 done
 if [[ -n $missing ]]; then
