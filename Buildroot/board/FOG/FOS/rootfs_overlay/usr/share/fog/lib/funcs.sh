@@ -436,11 +436,13 @@ enableWriteCache()  {
 }
 # Deploy only. Grows a file system that must be mounted for that to the size of its
 # device. Harmless when it has that size already. A failure is one warning and not
-# an error: the image is complete, and the admin can grow it later.
+# an error: the image is complete, and the admin can grow it later. After an error
+# (afterError, from handleError) it does nothing: the image can be half written.
 #
 # $1 is the device
 # $2 is its type, xfs or btrfs
 growMounted() {
+    [[ -n $afterError ]] && return
     local dev="$1"
     local fstype="$2"
     # nouuid: a clone can be in this computer too
@@ -3872,7 +3874,8 @@ stageContentImage() {
         records=$(jq -r '.files[] | [(.path | @base64), (.size | tostring), .sha256] | join(" ")' /tmp/fogcontent.manifest)
         rm -rf "$mirror"
         mkdir -p "$mirror" || contentFail "could not create $mirror"
-        while read -r b64 size sha; do
+        # Not on stdin: the pause of handleError in a debug task reads the keyboard
+        while read -r -u 3 b64 size sha; do
             [[ -z $b64 ]] && continue
             rel=$(printf '%s' "$b64" | base64 -d)
             mkdir -p "$(dirname "$mirror/$rel")" 2>/dev/null || contentFail "could not stage $rel"
@@ -3902,7 +3905,7 @@ stageContentImage() {
                 if [[ $code == 401 && ( $rc -eq 0 || $rc -eq 63 ) && $refetched -eq 0 ]]; then
                     why="the node refused the token for $rel"
                     refetched=1
-                    # stdin is the record list: nothing in the re-fetch may read it.
+                    # Nothing in the re-fetch may read the keyboard.
                     contentRefetch </dev/null
                     # Keep these arms the same as the manifest loop's case above.
                     case $? in
@@ -3933,7 +3936,7 @@ stageContentImage() {
             if [[ $got != "$sha" || $((have)) -ne $size ]]; then
                 handleError "The storage node ${ctNode} holds $rel with different content from its own manifest (${FUNCNAME[0]})\n   Args Passed: $*"
             fi
-        done <<< "$records"
+        done 3<<< "$records"
         [[ $restage -eq 0 ]] && break
         # The re-fetch is spent: a 401 or a digest mismatch on the new manifest
         # fails the task in the loop above. The mirror is removed again before
@@ -4048,7 +4051,8 @@ fetchFosScripts() {
         fosScriptsFail "$tree" "$fosScriptsDir already exists" "Restart the task."
     fi
     mkdir -p "$fosScriptsDir" 2>/dev/null || fosScriptsFail "$tree" "could not create $fosScriptsDir" "Restart the task."
-    while read -r b64 size sha; do
+    # Not on stdin: the pause of handleError in a debug task reads the keyboard
+    while read -r -u 3 b64 size sha; do
         [[ -z $b64 ]] && continue
         rel=$(printf '%s' "$b64" | base64 -d)
         mkdir -p "$(dirname "$fosScriptsDir/$rel")" 2>/dev/null || fosScriptsFail "$tree" "could not stage the script $rel" "Restart the task."
@@ -4070,7 +4074,7 @@ fetchFosScripts() {
             fosScriptsFail "$tree" "the script $rel differs from the listing" "Check the script store of the FOG server, and restart the task."
         fi
         chmod 755 "$fosScriptsDir/$rel" || fosScriptsFail "$tree" "could not set the mode of the script $rel" "Restart the task."
-    done <<< "$records"
+    done 3<<< "$records"
     return 0
 }
 # Prepares the post-init scripts for bin/fog, which sources
@@ -7865,6 +7869,8 @@ handleError() {
     # Not in a capture: growSourceBackOnError does that, for what was shrunk
     # and only when the partitions are back.
     if [[ -n $2 && $type != up ]]; then
+        # Read by growMounted
+        local afterError=1
         case $osClass in
             xp|vista|winother|win7|winmodern|linux)
                 if [[ -n "$hd" ]]; then
@@ -9772,7 +9778,8 @@ shrinkLVMPartition() {
     local lvname=""
     local lvsize=""
     local minsectors=0
-    while read -r lvname lvsize; do
+    # Not on stdin: debugPause reads the keyboard, and would take the next volume
+    while read -r -u 3 lvname lvsize; do
         [[ -z $lvname ]] && continue
         lvsize=${lvsize%.*}
         local lvdev="/dev/${vggroup}/${lvname}"
@@ -9810,7 +9817,7 @@ shrinkLVMPartition() {
         fi
         echo "LV $lvname $minsectors" >> "$minfile"
         totalextents=$(( totalextents + (minsectors + extentsize - 1) / extentsize ))
-    done < <(lvs --noheadings --units s --nosuffix -o lv_name,lv_size "$vggroup" 2>/dev/null)
+    done 3< <(lvs --noheadings --units s --nosuffix -o lv_name,lv_size "$vggroup" 2>/dev/null)
     # one spare extent absorbs metadata rounding on the rebuilt target
     local pvminsectors=$(( pestart + (totalextents + 1) * extentsize ))
     [[ $pvminsectors -gt $lvm_pvsize ]] && pvminsectors=$lvm_pvsize
@@ -9840,7 +9847,8 @@ expandLVMPartition() {
     udevadm settle >/dev/null 2>&1
     debugPause
     local lvname=""
-    while read -r lvname; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 lvname; do
         [[ -z $lvname ]] && continue
         local lvdev="/dev/${vggroup}/${lvname}"
         local fstype=""
@@ -9855,7 +9863,7 @@ expandLVMPartition() {
         checkExtfs "$lvdev"
         checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
         debugPause
-    done < <(lvs --noheadings -o lv_name "$vggroup" 2>/dev/null | awk '{print $1}')
+    done 3< <(lvs --noheadings -o lv_name "$vggroup" 2>/dev/null | awk '{print $1}')
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"
 }
 # Prints the partition lines of an sfdisk dump by number, without the device
@@ -10051,7 +10059,8 @@ saveLVMPartition() {
     local lvuuid=""
     local lvsize=""
     local lvminsize=""
-    while read -r lvname lvuuid lvsize; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 lvname lvuuid lvsize; do
         [[ -z $lvname ]] && continue
         local lvdev="/dev/${vggroup}/${lvname}"
         [[ ! -e $lvdev ]] && handleError "Logical volume device missing: $lvdev (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -10077,7 +10086,7 @@ saveLVMPartition() {
         echo " * Processing Logical Volume: $lvdev ($fstype)"
         debugPause
         savePartclone "$lvdev" "$lvmlvimagefilename" "$fstype"
-    done < <(lvs --noheadings --units s --nosuffix -o lv_name,lv_uuid,lv_size "$vggroup" 2>/dev/null)
+    done 3< <(lvs --noheadings --units s --nosuffix -o lv_name,lv_uuid,lv_size "$vggroup" 2>/dev/null)
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"
 }
 # Grows a restored volume group into a target partition larger than the
@@ -10119,7 +10128,8 @@ growLVMPartition() {
     [[ $totalorig -lt 1 ]] && return
     local usedextents=0
     local share=0
-    while read -r tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
         [[ $tag != LV || $lvfstype == swap ]] && continue
         if [[ $lvname == $lastlv ]]; then
             share=$(( freeextents - usedextents ))
@@ -10132,7 +10142,7 @@ growLVMPartition() {
         lvextend -l +${share} "/dev/${vggroup}/${lvname}" >/dev/null 2>&1
         checkStatus $? "done" "Could not grow logical volume $lvname (${FUNCNAME[0]})\n   Args Passed: $*"
         debugPause
-    done < "$lvmfilename"
+    done 3< "$lvmfilename"
 }
 # Rebuilds an LVM stack in a target partition smaller than the original PV.
 # vgcfgrestore cannot apply metadata describing more extents than the PV
@@ -10190,7 +10200,8 @@ rebuildLVMPartition() {
     local usedsurplus=0
     local share=0
     local extents=0
-    while read -r tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
         [[ $tag != LV ]] && continue
         if [[ $lvfstype == swap ]]; then
             extents=$(( (lvsize + extentsize - 1) / extentsize ))
@@ -10207,7 +10218,7 @@ rebuildLVMPartition() {
         lvcreate -y -Wn -Zn -l "$extents" -n "$lvname" "$vggroup" >/dev/null 2>&1
         checkStatus $? "done" "Could not recreate logical volume $lvname (${FUNCNAME[0]})\n   Args Passed: $*"
         debugPause
-    done < "$lvmfilename"
+    done 3< "$lvmfilename"
     dots "Activating volume group ($vggroup)"
     vgchange -ay "$vggroup" >/dev/null 2>&1
     checkStatus $? "done" "Could not activate volume group $vggroup (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -10342,7 +10353,8 @@ restoreLVMPartition() {
     local lvfstype=""
     local lvimage=""
     local swapuuid=""
-    while read -r tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
         [[ $tag != LV ]] && continue
         if [[ $lvmformat == "LVMFORMAT 1" ]]; then
             # format 1 has no minimum-size column; shift the trailing fields
@@ -10369,7 +10381,7 @@ restoreLVMPartition() {
         echo " * Processing Logical Volume: $lvdev"
         debugPause
         writeImage "$imgfile" "$lvdev" "$mc"
-    done < "$lvmfilename"
+    done 3< "$lvmfilename"
     # Leave the stack inactive so the deployed OS boots from a clean state.
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"
 }

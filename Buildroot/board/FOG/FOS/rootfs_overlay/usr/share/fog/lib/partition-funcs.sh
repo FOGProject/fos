@@ -1062,7 +1062,8 @@ restoreHybridMBR() {
     local hcount=0
     local hlist=""
     local hfirstpart=0
-    while read -r hline; do
+    # Not on stdin: the pause of handleError in a debug task reads the keyboard
+    while read -r -u 3 hline; do
         [[ $hline == slot=* ]] || continue
         if [[ ! $hline =~ ^slot=([1-4])\ part=([0-9]+|ee)\ type=([0-9a-f]{2})\ boot=(80|00)$ ]]; then
             handleError "Image file $hybridmbrfilename is malformed: $hline (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -1084,7 +1085,7 @@ restoreHybridMBR() {
         hparts+=("$((10#$hpart))")
         hpartTypes+=("${BASH_REMATCH[3]}")
         hpartBoots+=("${BASH_REMATCH[4]}")
-    done < "$hybridmbrfilename"
+    done 3< "$hybridmbrfilename"
     hcount=${#hparts[@]}
     if [[ $hcount -lt 1 || $hcount -gt 3 ]]; then
         handleError "Image file $hybridmbrfilename is malformed: $hcount hybrid partitions, 1 to 3 are allowed (${FUNCNAME[0]})\n   Args Passed: $*"

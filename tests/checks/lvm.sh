@@ -872,6 +872,74 @@ assert_out "unsupported topology is not expanded" "Not expanding (/dev/sdb3)"
 assert_no_call "unsupported expand never resizes" "resize2fs"
 
 # ============================================================
+# Debug tasks: each pause reads the keyboard, never the list of volumes
+# ============================================================
+
+# 29. isdebug=yes and Enter on stdin, through the real functions: every volume is
+# shrunk, stored, grown, made again and written, as without debug.
+debug_case() {
+    new_case "$1"
+    FAKE_LVS=$'  root ROOT-uuid 20971520.00\n  home HOME-uuid 8388608.00\n  data DATA-uuid 4194304.00\n  swap SWAP-uuid 4194304.00'
+    printf '%s\n' /dev/sdb3\ LVM2_member "$SANDBOX/dev/fakevg/"{root,home,data}\ ext4 "$SANDBOX/dev/fakevg/swap swap" > "$SANDBOX/blkid.map"
+    touch "$SANDBOX/dev/fakevg/"{root,home,data,swap}
+}
+# The sidecar of the capture below. Each ext4 has a minimum of 2621440 sectors, so the
+# PV has 2048 + (3*320+512+1)*8192 = 12068864.
+debug_image() {
+    cat > "$1" <<'SIDE'
+LVMFORMAT 2
+PV PVUUID-test /dev/sdb3 41940992 12068864
+VG fakevg VGUUID-test 8192
+LV root ROOT-uuid 20971520 2621440 extfs d1p3.root.img -
+LV home HOME-uuid 8388608 2621440 extfs d1p3.home.img -
+LV data DATA-uuid 4194304 2621440 extfs d1p3.data.img -
+LV swap SWAP-uuid 4194304 4194304 swap - SWAPUUID-test
+SIDE
+}
+same() { [[ $2 == "$3" ]] && ok "$1" || { ko "$1"; diff <(echo "$3") <(echo "$2") | sed 's/^/      /'; }; }
+# called <pattern>: what the calls that match it were for, in order
+called() { grep -E "$1" "$CALLS" | grep -oE "fakevg/(root|home|data|swap)|-n (root|home|data|swap) " | sed 's#.*/##; s/^-n //; s/ $//' | tr '\n' ' '; }
+
+debug_case 29a
+debug_image "$SANDBOX/expected.lvm"
+run 'isdebug=yes; imagePath="$IMGDIR"; shrinkPartition /dev/sdb3 "$IMGDIR/fstypes" ""; savePartition /dev/sdb3 1 "$IMGDIR"' < <(yes '')
+assert_out "debug: the capture completes" "RETURNED"
+assert_out "debug: the pauses are there" "Press [Enter] key to continue"
+same "debug: every ext4 volume is shrunk" "$(called '^resize2fs .* -M')" "root home data "
+same "debug: every volume is in the sidecar, with the right minimums" "$(cat "$IMGDIR/d1p3.lvm")" "$(cat "$SANDBOX/expected.lvm")"
+same "debug: every image is stored" "$(cd "$IMGDIR" && echo d1p3.*.img)" "d1p3.data.img d1p3.home.img d1p3.root.img"
+run 'isdebug=yes; expandPartition /dev/sdb3 ""' < <(yes '')
+same "debug: every ext4 volume grows" "$(called '^resize2fs [^ ]*$')" "root home data "
+
+for size in larger smaller; do
+    debug_case 29b
+    debug_image "$IMGDIR/d1p3.lvm"
+    printf '\t\t\tpe_start = 2048\n\t\t\tpe_count = 5119\n' > "$IMGDIR/d1p3.lvm.vgcfg"
+    echo IMGDATA | tee "$IMGDIR"/d1p3.{root,home,data}.img > /dev/null
+    if [[ $size == larger ]]; then
+        FAKE_PARTSIZE=83886080
+        FAKE_FREE=5120
+    else
+        FAKE_PARTSIZE=20971520
+        FAKE_FREE=2559
+        # lvcreate makes them
+        rm "$SANDBOX/dev/fakevg/"*
+    fi
+    run 'isdebug=yes; type=down; restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""; expandPartition /dev/sdb3 ""' < <(yes '')
+    assert_out "debug, $size: the deploy completes" "RETURNED"
+    if [[ $size == larger ]]; then
+        same "debug, larger: every volume but swap gets its share" "$(grep '^lvextend' "$CALLS" | sed 's# /dev/fakevg/# #')" "lvextend -l +3200 root
+lvextend -l +1280 home
+lvextend -l +640 data"
+    else
+        same "debug, smaller: every volume is made again" "$(called '^lvcreate')" "root home data swap "
+    fi
+    same "debug, $size: every image is written" "$(called '^partclone.restore')" "root home data "
+    same "debug, $size: swap is made" "$(called '^mkswap')" "swap "
+    same "debug, $size: every ext4 volume grows" "$(called '^resize2fs')" "root home data "
+done
+
+# ============================================================
 # Valid-partition discovery
 # ============================================================
 

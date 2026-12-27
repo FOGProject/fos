@@ -107,6 +107,7 @@ run() {
     OUT="$(
         export PATH="$S/bin:$PATH" FAIL="$2"
         . "$S/funcs.sh"
+        eval "real_$(declare -f handleError)"
         handleError() { echo "ABORT: $*"; exit 1; }
         handleWarning() { echo "BANNER: $*"; }
         reportToServer() { echo "$1 $2" >> "$S/reports"; }
@@ -235,14 +236,24 @@ run capture "" 'expandPartition /dev/sda3 ""'
 same "8. a capture mounts no volume and grows ext4 only" "$(steps)" "$(tail -n 2 <<< "$volumes")"
 screen "8. the capture goes on" RETURNED
 
-# 9. btrfs on a partition is as before: its own folder, and a failure stops
+# 9. An error in a deploy: the real handleError grows the partitions, as before, but it
+#    does not mount XFS, or btrfs in LVM: the image can be half written
+printf '/dev/sda%s %s\n' 1 xfs 2 ext4 >> "$S/types"
+run deploy "" 'getPartitions() { parts="/dev/sda1 /dev/sda2 /dev/sda3"; }; hd=/dev/sda; real_handleError "partclone failed" yes'
+screen "9. the error screen" "partclone failed"
+no_screen "9. handleError ends the task" RETURNED
+same "9. after an error only ext4 grows" "$(steps)" "resize2fs /dev/sda2
+$(tail -n 2 <<< "$volumes")"
+same "9. no warning about the growth" "$(grep -c growing "$S/reports")" 0
+
+# 10. btrfs on a partition is as before: its own folder, and a failure stops
 echo "/dev/sda2 btrfs" > "$S/types"
 run deploy "" 'expandPartition /dev/sda2 ""'
-same "9. a btrfs partition" "$(steps)" 'mount -t btrfs /dev/sda2 /tmp/btrfs
+same "10. a btrfs partition" "$(steps)" 'mount -t btrfs /dev/sda2 /tmp/btrfs
 btrfs filesystem resize max /tmp/btrfs
 umount /tmp/btrfs'
 run deploy grow 'expandPartition /dev/sda2 ""'
-screen "9. a btrfs partition that does not grow stops the deploy" "ABORT: Could not resize btrfs partition"
+screen "10. a btrfs partition that does not grow stops the deploy" "ABORT: Could not resize btrfs partition"
 
 echo "$PASS passed, $FAILED failed"
 [[ $FAILED -eq 0 ]]
