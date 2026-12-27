@@ -47,6 +47,7 @@ beginUpload() {
             parts=""
             getPartitions "$hd"
             [[ ${#parts} -lt 1 ]] && handleError "No partitions found ($0)\n   Args Passed: $*"
+            startCaptureFacts "$hd" 1
             [[ $osClass == @(xp|vista|winother|win7|winmodern) ]] && win7partcnt=$(echo $parts | wc -w)
             for part in $parts; do
                 checkCaptureBitlocker "$part"
@@ -243,6 +244,7 @@ beginUpload() {
             parts=""
             getPartitions "$hd"
             [[ ${#parts} -lt 1 ]] && handleError "No partitions found ($0)\n   Args Passed: $*"
+            startCaptureFacts "$hd" 1
             echo " * Processing Hard Disk: $hd"
             debugPause
             # Before the tables: reading them can repair the disk (runFixparts)
@@ -302,6 +304,7 @@ beginUpload() {
                     debugPause
                     continue
                 fi
+                startCaptureFacts "$disk" "$disk_number"
                 debugPause
                 echo " * Processing Hard Disk: $disk"
                 debugPause
@@ -333,11 +336,21 @@ beginUpload() {
             [[ ! $exitcode -eq 0 ]] && handleError "Failed to complete capture (beginUpload dd)\n   Exit code: $exitcode$(captureSpaceLine)"
             rm /tmp/pigz1 >/dev/null 2>&1
             clearScreen
+            getPartitions "$hd"
+            startCaptureFacts "$hd" 1
+            for part in $parts; do
+                getPartType "$part"
+                # An extended partition is only a container, as in savePartition
+                [[ $parttype == +(0x5|0xf) ]] && continue
+                rawFact "$part" "the image type is Raw Image"
+                addCaptureFact "$part" 1 "$part" imager
+            done
             ;;
     esac
 }
 # The layer first: it keeps a clear key mapping open
 closeStaleLayer
+resetCaptureFacts
 closeStaleClearKeyParts
 closeStaleLuks
 findHDDInfo
@@ -351,6 +364,8 @@ echo " * Now FOG will attempt to capture the image using Partclone"
 debugPause
 beginUpload
 forgetLuksPass
+# Before contentPutStaged, which deletes the files that it sends
+finishCaptureFacts
 # Send the small files the capture staged locally (d1.mbr, d1.partitions, ...).
 if contentUpOn; then
     echo " * Sending the image information files to the storage node"
