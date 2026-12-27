@@ -48,6 +48,7 @@ case $1 in
         name="${*: -1}"
         part="${*: -2:1}"
         [[ -e $SANDBOX/mapper/$name ]] && { echo "Device $name already exists." >&2; exit 5; }
+        [[ -z $SLOW ]] || { echo CHECKING > /dev/tty; sleep 0.5; }
         [[ -z $OPEN_FAIL ]] || { echo "Not enough available memory to open a keyslot." >&2; exit 3; }
         # The real one, without the mapping
         LC_ALL=C "$REALCRYPT" -v open --test-passphrase "${@:3:$#-4}" "$part" || exit
@@ -142,12 +143,12 @@ printf 'S1SUSPEND\0' | dd of="$M/hibernated" bs=1 seek=4086 conv=notrunc 2>/dev/
 mkfs.vfat "$M/vfat" >/dev/null
 pv "$M/lvm"
 
-export OPEN_FAIL CLOSE_FAIL JSON T1 T2
+export OPEN_FAIL CLOSE_FAIL JSON T1 T2 SLOW
 clean() {
     fresh
     rm -rf "$SANDBOX/inside" "$SANDBOX/roots" "$SANDBOX"/mapper/* "$SANDBOX/mounted"
     mkdir -p "$SANDBOX/inside" "$SANDBOX/roots"
-    OPEN_FAIL="" CLOSE_FAIL="" JSON="" T1="" T2="" IMGFOLDER=""
+    OPEN_FAIL="" CLOSE_FAIL="" JSON="" T1="" T2="" SLOW="" IMGFOLDER=""
     cp "$M/ext4" "$SANDBOX/dev/sda1"
 }
 # luks <partition> <container> <inside> [<crypttab line>]
@@ -161,14 +162,17 @@ crypttab() { mkdir -p "$SANDBOX/roots/$1/etc"; printf '# a comment\n\n%s\n' "$2"
 # capture <code> [<wait for> <keys>]... Runs run_upload on a terminal
 export -f run_upload
 capture() {
-    export CODE="exec > /dev/tty 2>&1; contentUpReportError() { :; }; $1"
+    export CODE="trap - INT; exec > /dev/tty 2>&1; contentUpReportError() { :; }; usleep() { echo \"<wait \$1\${luksTty:+ hidden}>\"; }; $1"
     shift
     rm -f "$SANDBOX/args" "$SANDBOX/env" "$SANDBOX/trace"
     touch "$SANDBOX/args" "$SANDBOX/env"
     before=$(cd "$SANDBOX/dev" && sha256sum sd* 2>/dev/null)
     export IMGTYPE DISKS OTHERS PARTNR
-    python3 "$HERE/../lib/pty-type.py" "$SANDBOX/screen" 'ulimit -t 60; run_upload "$CODE"; exit $RC' "$@"
+    # sane: handleError sets that. The outer shell looks at the terminal, also after Ctrl-C
+    python3 "$HERE/../lib/pty-type.py" "$SANDBOX/screen" 'trap : INT; stty sane; modes=$(stty -g); ulimit -t 60; run_upload "$CODE"
+        [[ $(stty -g) == "$modes" ]] && echo same > "$SANDBOX/modes" || stty -a > "$SANDBOX/modes"; exit $RC' "$@"
     RC=$?
+    [[ $(cat "$SANDBOX/modes") == same ]] || add "the terminal is not as before: $(tr '\n' ' ' < "$SANDBOX/modes")"
     OUT="$(tr -d '\r' < "$SANDBOX/screen")"
     CALLS="$(cat "$SANDBOX/calls")"
     ARGS="$(sed "s#$SANDBOX/##g" "$SANDBOX/args")"
@@ -312,7 +316,7 @@ capture 'stty() { command stty "$@"; [[ $1 != -echo ]] || sleep 0.3; }' "Type th
 [[ $(grep -c '<warning reported: The encrypted partition .*/dev/sda[23] is copied whole.* Reason: a key of the keyboard is stuck\.>' <<< "$OUT") -eq 2 ]] || add "the reason: $(grep Reason <<< "$OUT")"
 note "a stuck key: as before, with a line" "$why"
 clean; luks sda2 one ext4
-capture 'stty() { command stty "$@"; [[ $1 != -echo ]] || sleep 0.3; }; drainLuksKeys() { [[ $((++drains)) -ne 3 ]]; }' "$ASK" "wrong\n"
+capture 'drainLuksKeys() { [[ $((++drains)) -ne 2 ]]; }' "$ASK" "wrong\n"
 stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2, for example 5 minutes without a key, so the capture stops."
 note "a key gets stuck after a wrong passphrase: never a raw copy" "$why"
 clean; luks sda2 one ext4
@@ -493,6 +497,42 @@ capture "" "$ASK" "$SECRET\n" "$ASK" "$OTHER\n"
 stopped "Linux opens $SANDBOX/dev/sdb1 with the key file /etc/data.key, so a clone would not start."
 [[ $OUT != *"FOS stores the files of"* && $OUT != *"(NFS)"* ]] || add "it says that FOS stores the files"
 note "a crypttab on one disk that has the key file of the other" "$why"
+
+echo "=== Keys at the wrong time"
+# capture looks for the marker on the screen, and at the modes of the terminal
+EARLY='qzMARKqz early\n'
+early='echo() { builtin echo "$@"; [[ $* != *"Type the passphrase to store"* ]] || sleep 0.5; }'
+clean; luks sda2 one ext4 "$TAB1"; SLOW=1
+capture "$early" "Type the passphrase" "$EARLY" "$ASK" "wrong\n" "CHECKING" "$EARLY" "$ASK" "$SECRET\n" "CHECKING" "$EARLY"
+stored "$NEW"
+note "before the first prompt, and while FOS checks the passphrase" "$why"
+clean; DISKS="sda sdb" IMGTYPE=mpa; luks sda2 one ext4 "$TAB1"$'\n'"data UUID=$U2 none"; luks sdb1 two ext4; SLOW=1
+capture "" "$ASK" "$SECRET\n" "CHECKING" "$EARLY" "CHECKING" "$EARLY" "$ASK" "$OTHER\n" "CHECKING" "$EARLY"
+[[ $RC -eq 0 && $FILES == *"d1p2.luks.img"*"d2p1.luks.img"* ]] || add "exit $RC, $FILES"
+[[ $(grep -c '^<wait 5000000>$' <<< "$OUT") -eq 1 ]] || add "waits: $(grep '^<wait' <<< "$OUT" | tr '\n' ' ')"
+grep -A3 'without encryption (NFS)' <<< "$OUT" | tail -3 | grep -q '^<wait 5000000>$' || add "no wait after the last line"
+note "also between two partitions. One wait after the last line, and the echo is on again" "$why"
+clean; luks sda2 one ext4; SLOW=1
+capture "" "$ASK" "$SECRET\n" "CHECKING" 'qzMARKqz early' 0.1 '\x03'
+[[ $RC -eq 130 && -z $FILES && $CALLS != *TABLE* ]] || add "exit $RC, stored $FILES"
+note "Ctrl-C while FOS checks the passphrase" "$why"
+clean; luks sda2 one ext4; SLOW=1 OPEN_FAIL=1
+capture "" "$ASK" "$SECRET\n" "CHECKING" "$EARLY"
+stopped "FOS could not open the encrypted partition"
+[[ $OUT != *"<wait 5000000"* ]] || add "it waits"
+note "a stop while keys come" "$why"
+clean; luks sda2 one ext4; SLOW=1 OPEN_FAIL=1
+capture "isdebug=yes" "Press [Enter]" "\n" "$ASK" "$SECRET\n" "CHECKING" "$EARLY" "Press [Enter]" "shown again\n"
+[[ $RC -eq 1 && $OUT == *"Press [Enter]"*"shown again"* ]] || add "exit $RC, no echo at the pause"
+note "a debug task: the echo is on at the pause of the error" "$why"
+clean; luks sda2 luks1 ext4
+capture ""
+[[ $(grep -c '^<wait 5000000>$' <<< "$OUT") -eq 1 ]] || add "waits: $(grep '^<wait' <<< "$OUT" | tr '\n' ' ')"
+note "only a raw copy: the same wait" "$why"
+clean
+capture ""
+[[ $RC -eq 0 && $OUT != *"<wait 5000000"* ]] || add "exit $RC, or it waits"
+note "no LUKS partition: no wait" "$why"
 
 echo "=== 5. The partition is only read"
 clean; luks sda2 damaged ext4 "$TAB1"

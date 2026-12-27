@@ -32,9 +32,9 @@ raw copy that nobody asked for.
   are activated read-only (`setLvmReadOnly`).
 - An open journal stops the capture: ADR-0031 writes it back, and here that is a write.
 
-**The passphrase is only in shell variables of FOS.** cryptsetup reads it from the `printf`
-builtin. It is never an argument (`handleError` prints those), a file or a here-string.
-xtrace and `set -a` are off while it is known. `handleError` forgets it first.
+**The passphrase is only in shell variables of FOS**, never in an argument (`handleError`
+prints those), a file or a here-string. xtrace and `set -a` are off while it is known. The
+screen shows no key from the first text about it until its last check.
 
 **A deploy finds each problem before the first write.** `prepareLuksDeploy` checks the
 sidecar, the size and the passphrase, and makes a trial container in memory. Nobody there,

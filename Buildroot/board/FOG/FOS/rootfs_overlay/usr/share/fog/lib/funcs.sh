@@ -972,8 +972,8 @@ checkCaptureBitlocker() {
 # luksInfo:      the first lines of the sidecar of each partition (capture)
 # luksReady:     startLuksPass ran, so the names above are safe to use
 # luksShell:     the options of the shell that startLuksPass turned off
-# luksTty:       the modes of the terminal before the prompt, empty for no prompt
-# luksOldTrap:   the INT trap before the prompt
+# luksTty:       the modes of the terminal before startLuksPrompt, empty when it shows keys
+# luksOldTrap:   the INT trap before startLuksPrompt
 # luksOpen:      the name of the mapping that is open now, empty for none
 # luksMap:       the device of the mapping that openLuks opened last
 # luksOptions:   options of cryptsetup, from luksFlagOptions
@@ -1024,7 +1024,16 @@ drainLuksKeys() {
     done
     return 0
 }
-# Puts the terminal and the old INT trap back
+# Hides each key until endLuksPrompt, not only at a prompt: somebody can type the
+# passphrase early, or while cryptsetup works. Returns 1 when there is no terminal.
+startLuksPrompt() {
+    [[ -n $luksTty ]] && return 0
+    luksOldTrap=$(trap -p INT)
+    luksTty=$(stty -g 2>/dev/null) || return 1
+    trap 'endLuksPrompt; echo; kill -INT $BASHPID' INT
+    stty -echo -icanon min 1 time 0
+}
+# Drops what is typed, and puts the terminal and the old INT trap back
 endLuksPrompt() {
     [[ -z $luksTty ]] && return 0
     drainLuksKeys
@@ -1033,8 +1042,8 @@ endLuksPrompt() {
     trap - INT
     eval "$luksOldTrap"
 }
-# Reads a passphrase into luksTyped and shows nothing. Returns 0 for a passphrase, 1 for
-# Enter alone, 2 when nobody is there (no key in time, or no console), 3 when somebody
+# Reads a passphrase into luksTyped. The keys stay hidden until endLuksPrompt.
+# Returns 0 for a passphrase, 1 for Enter alone, 2 when nobody is there (no key in time, or no console), 3 when somebody
 # started to type and did not finish, and 4 when a key was stuck before the prompt.
 #
 # A key that gets stuck later must end too. So there are at most 512 bytes, the limit of
@@ -1055,15 +1064,9 @@ askLuksPass() {
     local end=$((SECONDS + 600))
     local left=0
     luksTyped=""
-    luksOldTrap=$(trap -p INT)
-    # No terminal, no person
-    luksTty=$(stty -g 2>/dev/null) || return 2
-    trap 'endLuksPrompt; echo; kill -INT $BASHPID' INT
-    stty -echo -icanon min 1 time 0
-    if ! drainLuksKeys; then
-        endLuksPrompt
-        return 4
-    fi
+    # No terminal, no person. After Ctrl-C with an old trap, this hides the keys again
+    startLuksPrompt || return 2
+    drainLuksKeys || return 4
     echo -n "$1"
     while :; do
         left=$((end - SECONDS))
@@ -1097,7 +1100,6 @@ askLuksPass() {
                 ;;
         esac
     done
-    endLuksPrompt
     echo
     if [[ $status -ne 0 ]]; then
         luksTyped=""
@@ -1237,12 +1239,18 @@ checkSourceLuks() {
     local part_number=0
     # Why FOS does not ask any more. checkLuksPart sets it
     local luksNobody=""
+    local found=""
     for part in "$@"; do
         getPartitionNumber "$part"
         [[ $imgPartitionType != all && $imgPartitionType != $part_number ]] && continue
         blkid -po udev "$part" 2>/dev/null | grep -q '^ID_FS_TYPE=crypto_LUKS$' || continue
+        found=1
+        # Before the first text, which names a passphrase
+        startLuksPass
+        startLuksPrompt
         checkLuksPart "$part"
     done
+    endLuksPrompt
     # A crypttab in one partition can name another one, so this comes last
     for part in $luksParts; do
         checkLuksCrypttab "$part"
@@ -1252,6 +1260,8 @@ checkSourceLuks() {
         luksNote "FOS stores the files of the encrypted partition $part. The image is NOT encrypted on the server."
         contentUpOn || luksNote "The files also cross the network to the storage node without encryption (NFS)."
     done
+    # Each partition gave a line, here or as a raw copy, and partclone clears the screen
+    [[ -z $found ]] || usleep 5000000
 }
 # Asks for one partition, looks inside, and notes it in luksParts and luksInfo when
 # FOS can store what is inside
@@ -1276,7 +1286,6 @@ checkLuksPart() {
         luksRaw "$part" "$reason"
         return 0
     fi
-    startLuksPass
     # Often one passphrase is for all of them
     for key in "${!luksPass[@]}"; do
         luksTyped="${luksPass[$key]}"
@@ -1600,6 +1609,7 @@ prepareLuksDeploy() {
     done
     [[ ${#sidecars[@]} -eq 0 ]] && return 0
     startLuksPass
+    startLuksPrompt
     echo " * This image has encrypted partitions: ${#sidecars[@]}. Type a new passphrase for this computer. Keyboard layout: ${keymap:-us}"
     contentOn || luksNote "The files of the encrypted partitions cross the network from the storage node without encryption (NFS)."
     while :; do
@@ -1629,6 +1639,7 @@ prepareLuksDeploy() {
         rm -f /tmp/fogluks.trial
         [[ $memory =~ ^[0-9]+$ && $memory -ge 65536 ]] || handleError "This computer has too little free memory to protect the passphrase well. $nothing Use a computer with more memory, or an image without an encrypted partition. (${FUNCNAME[0]})"
     done
+    endLuksPrompt
     echo "Done"
     [[ $memory -lt 524288 ]] && echo " * The passphrase protection uses $((memory / 1024)) MiB of memory, less than normal."
     debugPause

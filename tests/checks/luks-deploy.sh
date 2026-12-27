@@ -58,6 +58,7 @@ target="${*: -1}"
 case $1 in
     luksFormat)
         cat > "$S/secret/key"
+        [[ -z $SLOW ]] || { echo FORMATTING > /dev/tty; sleep 0.5; }
         [[ -z $FORMAT_FAIL || $target != *$FORMAT_FAIL* ]] || { echo "Not enough memory" >&2; exit 3; }
         if [[ -n $REAL ]]; then
             [[ $target == /dev/* ]] && target="$S/dev/${target##*/}"
@@ -122,7 +123,7 @@ EOF
 grep -v '^handleError()\|^makeAllSwapSystems()\|^contentCleanup()\|^runPartprobe()\|^preparePartitions()\|^verifySelectedDisk()\|^mcConnectFirst()\|^writeImage()' "$S/doubles.sh" > "$S/doubles2.sh"
 cat >> "$S/doubles2.sh" <<'EOF'
 preparePartitions() { say PREPARE; }
-verifySelectedDisk() { say VERIFY; }
+verifySelectedDisk() { say "VERIFY${luksTty:+ with hidden keys}"; }
 mcConnectFirst() { say JOIN; }
 runPartprobe() { say "REREAD [$(ls "$S/mapper")]"; }
 writeImage() { say "WRITE $1 $2 [$(ls "$S/mapper")]"; [[ -z $WRITE_FAIL ]] || handleError "partclone failed"; }
@@ -185,8 +186,11 @@ deploy() {
     shift
     : > "$S/calls"; : > "$S/env"
     echo "loglevel=3 type=down" > "$S/cmdline"
-    python3 "$HERE/../lib/pty-type.py" "$S/screen" 'ulimit -t 60; bash "$S/run.sh"' "$@"
+    # sane: handleError sets that. The outer shell looks at the terminal, also after Ctrl-C
+    python3 "$HERE/../lib/pty-type.py" "$S/screen" 'trap : INT; stty sane; modes=$(stty -g); ulimit -t 60; bash "$S/run.sh"; rc=$?
+        [[ $(stty -g) == "$modes" ]] && echo same > "$S/modes" || stty -a > "$S/modes"; exit $rc' "$@"
     RC=$?
+    MODES="$(cat "$S/modes")"
     CALLS="$(sed -e "s#$S/##g" "$S/calls" | grep -v '^UMOUNT\|^REPORT type\|image/d1p[12].img')"
     SCREEN="$(tr -d '\r' < "$S/screen")"
 }
@@ -201,6 +205,7 @@ refused() {
     [[ $SCREEN == *"No disk was erased."* ]] || bad="$bad; it does not say that no disk was erased"
     [[ $(grep -cE '^(PREPARE|JOIN|VERIFY|WRITE|wipefs|mkswap|pvcreate|END)|luksFormat.*/dev/sda|cryptsetup .*open' "$S/calls") -eq 0 ]] || bad="$bad; it wrote: $CALLS"
     [[ -z $(leak) ]] || bad="$bad; the passphrase is in $(leak)"
+    [[ $MODES == same ]] || bad="$bad; the terminal is not as before: $MODES"
     check "$1" "${bad#; }" ""
 }
 
@@ -296,6 +301,23 @@ check "another partition: no question" "$RC $(grep -c 'cryptsetup\|assphrase' "$
 image "$FS"
 deploy "" "New passphrase: " "wrong\n" "again: " "other\n" "New passphrase: " "\n" "${NEW[@]}"
 check "the third try counts" "$RC $(grep -c 'not the same\|empty passphrase' <<< "$SCREEN")" "0 2"
+
+echo "=== Keys at the wrong time"
+# leak looks at the screen too. An echo without a text comes after each prompt
+EARLY='qzMARKqz early\n'
+early='echo() { builtin echo "$@"; [[ $# -gt 0 && $* != *"Type a new passphrase"* ]] || { builtin echo GAP; sleep 0.5; }; }'
+image "$FS"
+SLOW=1 deploy "$early" "GAP" "$EARLY" "New passphrase: " "$SECRET\n" "GAP" "$EARLY" "again: " "$SECRET\n" "GAP" "$EARLY" "FORMATTING" "$EARLY"
+check "before the first prompt, between the two, and during the trial" "$RC $(grep -c '^WRITE' <<< "$CALLS") $(leak)|$MODES" "0 1 |same"
+image "$FS"
+SLOW=1 deploy "" "${NEW[@]}" "FORMATTING" 'qzMARKqz early' 0.1 '\x03'
+check "Ctrl-C during the trial" "$RC $(grep -c 'PREPARE\|^WRITE' <<< "$CALLS") $(leak)|$MODES" "130 0 |same"
+image "$FS"
+SLOW=1 FORMAT_FAIL=trial deploy "" "${NEW[@]}" "FORMATTING" "$EARLY"
+refused "the trial fails while keys come" "This computer cannot make the encrypted partition."
+image "$FS"
+SLOW=1 FORMAT_FAIL=trial deploy "isdebug=yes" "Press [Enter]" "$EARLY" "${NEW[@]}" "FORMATTING" "$EARLY" "Press [Enter]" "shown again\n"
+check "a debug task: the echo is on at the pause of the error" "$RC $(grep -c 'shown again' <<< "$SCREEN") $(leak)|$MODES" "1 1 |same"
 
 echo "=== 3. Before the first write"
 image "$FS"

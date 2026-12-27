@@ -59,7 +59,7 @@ ask() {
     echo "status=$? typed=$(hex "$luksTyped")" >> "$S/result"
 }
 # The next reader, as debugPause or a shell
-next() { local key=""; IFS= read -r -t 0.4 key; echo "next=$(hex "$key")" >> "$S/result"; }
+next() { local key=""; endLuksPrompt; IFS= read -r -t 0.4 key; echo "next=$(hex "$key")" >> "$S/result"; }
 EOF
 # run <kernel line> <code> [<wait for> <keys>]... Sets RESULT, SCREEN and MODES
 run() {
@@ -116,6 +116,10 @@ run "" 'startLuksPass; ask 5 5; next' "ASK: " 'x\nlate\n'
 check "keys after Enter do not reach the next reader" "$RESULT" "status=0 typed=78 next= exit=0 "
 check "   and not the screen" "$SCREEN" "ASK: "
 
+run "" 'startLuksPass; startLuksPrompt; echo READY; sleep 0.5; ask 5 5; echo READY; sleep 0.5; ask 5 5; echo READY; sleep 0.5; next' \
+    "READY" 'marker\n' "ASK: " 'x\n' "READY" 'marker' "ASK: " 'y\n' "READY" 'marker\n'
+check "from startLuksPrompt to endLuksPrompt no key shows, between two prompts too" "$RESULT|$(tr '\n' ' ' <<< "$SCREEN")|$MODES" "status=0 typed=78 status=0 typed=79 next= exit=0 |READY ASK:  READY ASK:  READY |same"
+
 # A stuck key. The sleep lets the first keys come before the prompt
 slow='stty() { command stty "$@"; [[ $1 != -echo ]] || { echo READY; sleep 0.3; }; }; SECONDS=0'
 run "" "$slow; startLuksPass; ask 5 5; [[ \$SECONDS -lt 8 ]] || echo slow >> \"\$S/result\"" "" 'hold:a'
@@ -138,6 +142,12 @@ check "Ctrl-C ends FOS" "$RESULT" "exit=130 "
 check "   the modes of the terminal are back" "$MODES" same
 run "" 'trap "echo old >> \"\$S/result\"" INT; startLuksPass; ask 5 5; trap -p INT >> "$S/result"' "ASK: " 'marker' 0.3 '\x03' 0.3 '\n'
 check "Ctrl-C with a trap runs that trap, and the prompt ends" "$RESULT" "old status=3 typed= trap -- 'echo old >> \"\$S/result\"' SIGINT exit=0 "
+# Between two prompts, as while cryptsetup works
+run "" 'startLuksPass; ask 5 5; echo READY; sleep 0.5; echo "after the prompt" >> "$S/result"' "ASK: " 'x\n' "READY" 'marker' 0.1 '\x03'
+check "Ctrl-C between two prompts ends FOS" "$RESULT|$(grep -c marker <<< "$SCREEN")|$MODES" "status=0 typed=78 exit=130 |0|same"
+run "" 'trap "echo old >> \"\$S/result\"" INT; startLuksPass; ask 5 5; echo READY; for i in {1..5}; do sleep 0.1; done; ask 5 5; echo READY; sleep 0.5; next' \
+    "ASK: " 'x\n' "READY" '\x03' "ASK: " 'marker\n' "READY" 'marker'
+check "   with a trap: the next prompt hides the keys again" "$RESULT|$(grep -c marker <<< "$SCREEN")|$MODES" "status=0 typed=78 old status=0 typed=$(hexof marker) next= exit=0 |0|same"
 # It breaks after the prompt has changed the terminal
 run "" 'stty() { command stty "$@"; [[ $1 != -echo ]] || { echo READY; sleep 0.5; handleError "it broke"; }; }; startLuksPass; ask 5 5' "READY" 'marker'
 check "handleError in the prompt ends FOS" "$RESULT" "exit=1 "
