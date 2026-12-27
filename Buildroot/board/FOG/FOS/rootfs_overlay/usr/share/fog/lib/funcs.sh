@@ -3752,8 +3752,9 @@ raidModeHint() {
 # twice (fogproject #743). A spec that matches nothing is warned about.
 #
 # Sets $matchedDisks (the matches, in spec order, one line of words),
-# $unmatchedDisks (the rest of the pool, one disk per line) and $unmatchedSpecs
-# (the specs that matched nothing). Returns 1 when no spec matched anything. The
+# $unmatchedDisks (the rest of the pool, one disk per line), $unmatchedSpecs (the
+# specs that matched nothing) and $missingSpecs (those of them that are not a second
+# name for a disk that is named already). Returns 1 when no spec matched anything. The
 # caller raises the error: getHardDisk() and getAllHardDisks() each do, with the
 # same text.
 #
@@ -3765,12 +3766,13 @@ matchDiskSpecs() {
     matchedDisks=""
     unmatchedDisks=""
     unmatchedSpecs=""
+    missingSpecs=""
     for spec in ${fdrive//,/ }; do
         spec_resolved=$(resolve_path "$spec")
         spec_normalized=$(normalize "$spec")
         matched=0
 
-        for dev in $devs; do
+        for dev in $devs $matchedDisks; do
             size=$(blockdev --getsize64 "$dev" | normalize)
             uuid=$(blkid -s UUID -o value "$dev" 2>/dev/null | normalize)
             # Grab SERIAL and WWN safely (handles blanks and spacing)
@@ -3790,6 +3792,8 @@ matchDiskSpecs() {
                   "x$spec_normalized" == "x$wwn" || \
                   "x$spec_normalized" == "x$serial" || \
                   "x$spec_normalized" == "x$uuid" ]]; then
+                # A second name for a disk that is named already
+                [[ " $matchedDisks " == *" $dev "* ]] && matched=2 && break
                 [[ -n $isdebug ]] && echo "Matched spec '$spec' to device '$dev' (size=$size, serial=$serial, wwn=$wwn, uuid=$uuid)"
                 matched=1
                 found_match=1
@@ -3804,16 +3808,20 @@ matchDiskSpecs() {
             fi
         done
 
-        [[ $matched -eq 0 ]] && unmatchedSpecs="$unmatchedSpecs $spec" && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
+        [[ $matched -eq 0 ]] && missingSpecs="$missingSpecs $spec"
+        [[ $matched -ne 1 ]] && unmatchedSpecs="$unmatchedSpecs $spec" && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
     done
     unmatchedDisks="$devs"
     matchedDisks=$(echo "$matchedDisks" | xargs)
     [[ $found_match -eq 1 ]]
 }
-# All disks only. Stops when a name in Host Primary Disk is for no disk. Call it when
-# that changes which disk is disk 1, 2 and so on of the image.
-checkDiskNames() {
-    [[ -z $fdrive || -z $unmatchedSpecs ]] || handleError "The Host Primary Disk field of the host names ${unmatchedSpecs# }, but this computer has no such disk, or another name in the field is for the same disk. No change was made to any disk. Correct the field, or empty it. (${FUNCNAME[0]})"
+# All disks only. The disks after a name that is for no disk move up by one, and nobody
+# sees the warning of matchDiskSpecs. So say it on the screen and in the task log.
+warnDiskNames() {
+    [[ -z $fdrive || -z $unmatchedSpecs ]] && return 0
+    local text="The Host Primary Disk field of the host names ${unmatchedSpecs# }, but this computer has no such disk, or another name in the field is for the same disk. FOS goes on without that name."
+    echo " * Warning: $text"
+    reportToServer warning "$text"
 }
 # Prints one field from a line that lsblk -P printed, for example
 # lsblkValue WWN "$kv". Prints nothing when the field is empty or absent.
@@ -4625,12 +4633,13 @@ diskLabel() {
 #   2. The sizes to the byte, when they give each disk of the image that is left a disk.
 #   3. The order, when there are as many possible targets as disks in the image. With
 #      fewer, a warning names the disks of the image that are not deployed.
-#   4. With more, it stops.
+#   4. With more, it stops: a disk that is not in the image could be erased. So it
+#      also stops when a name is for no disk then, or when a USB disk was meant.
 # A disk that is too small stops the deploy. It never helps to choose: the disk that is
 # large enough can be the one with the data of the user.
 checkImageDisks() {
     local count=$(ls "$imagePath" 2>/dev/null | sed -n 's/^d\([0-9]\+\)[.p].*/\1/p' | sort -n | tail -n 1)
-    local pool="" open="" possible="" internal="" named=0 names=""
+    local pool="" open="" possible="" internal="" named=0
     local target=() size=() need=() same=() i="" d=""
     [[ -z $count ]] && handleError "The image $img has no files of a disk in $imagePath. No change was made to any disk. (${FUNCNAME[0]})"
     for ((i = 1; i <= count; i++)); do
@@ -4649,21 +4658,18 @@ checkImageDisks() {
     done
     possible="${internal:-$pool}"
     if [[ -n $fdrive ]]; then
+        [[ -n $missingSpecs && $(wc -w <<< "$possible") -gt $count ]] && handleError "The Host Primary Disk field of the host names ${missingSpecs# }, but this computer has no such disk. It has more disks than the image $img, so FOS could erase a disk that is not in the image. No change was made to any disk. Correct the field, or empty it. (${FUNCNAME[0]})"
+        # With no more disks than the image, each of them is written in any case
+        warnDiskNames
         for d in $matchedDisks; do
             named=$((named + 1))
             [[ $named -gt $count ]] && break
             giveDisk "$named" "$d"
         done
-        # A list with more names than the image has disks holds alternatives. In any
-        # other list, a missing name must not move the names after it up
-        names=$(echo ${fdrive//,/ })
-        [[ $(wc -w <<< "$names") -gt $count || " $names" == *"$unmatchedSpecs" ]] || checkDiskNames
-        # And no disk without a name may take the place of a missing one
-        [[ -z ${open// } || -z ${possible// } ]] || checkDiskNames
     fi
     if allSameSize; then
         giveDisksBySize
-    elif [[ $(wc -w <<< "$possible") -le $(wc -w <<< "$open") ]]; then
+    elif [[ $(wc -w <<< "$possible") -le $(wc -w <<< "$open") ]] && ! usbIsMeant; then
         for i in $open; do
             read -r d _ <<< "$possible"
             [[ -n $d ]] && giveDisk "$i" "$d"
@@ -4732,18 +4738,48 @@ allSameSize() {
 #
 # $1 is the disk number
 findSameSize() {
-    local d=""
     local other=""
     local group=0
-    same=()
-    [[ -n ${size[$1]} ]] || return 1
-    for d in $possible; do
-        [[ $(blockdev --getsize64 "$d" 2>/dev/null) == "${size[$1]}" ]] && same[${#same[@]}]="$d"
-    done
+    same=($(disksOfSize "$1" "$possible"))
     for other in $open; do
         [[ ${size[other]} == "${size[$1]}" ]] && group=$((group + 1))
     done
     [[ ${#same[@]} -eq $group ]]
+}
+# Prints the disks of a list that have the size of a disk of the image
+#
+# $1 is the disk number
+# $2 is the list
+disksOfSize() {
+    local d=""
+    for d in $2; do
+        [[ -n ${size[$1]} && $(blockdev --getsize64 "$d" 2>/dev/null) == "${size[$1]}" ]] && echo "$d"
+    done
+}
+# Whether an internal disk would get, by order, a disk of the image that was meant for
+# a USB disk: the image can be of that USB disk, and the internal disk full of data.
+usbIsMeant() {
+    local i="" d="" rest="$possible" seen="" fewer=""
+    if [[ $(wc -w <<< "$possible") -lt $(wc -w <<< "$open") ]]; then
+        # Here FOS always went by order, unless each disk of the image had just one
+        # match by size, USB disks included
+        [[ -n $fdrive ]] && return 1
+        for i in $open; do
+            [[ $(disksOfSize "$i" "$pool" | wc -l) -eq 1 && " $seen " != *" ${size[i]} "* ]] || return 1
+            seen="$seen ${size[i]}"
+        done
+        fewer=1
+    fi
+    for i in $open; do
+        read -r d rest <<< "$rest"
+        [[ -z $d ]] && return 1
+        [[ -n $(disksOfSize "$i" "$d") ]] && continue
+        [[ -n $fewer ]] && return 0
+        for d in $(disksOfSize "$i" "$pool"); do
+            [[ " $possible " == *" $d "* ]] || return 0
+        done
+    done
+    return 1
 }
 # diskFits <disk number of the image> <disk of the computer>. A size that cannot be
 # read is no reason to refuse.
@@ -4885,6 +4921,7 @@ imageDisksError() {
         state="no match"
         [[ -n $internal ]] && isRemovableDisk "$d" && state="USB or removable, not used"
         for ((i = 1; i <= count; i++)); do
+            [[ $state == USB* && -n $(disksOfSize "$i" "$d") ]] && state="USB or removable, the same size as disk $i"
             [[ ${target[i]} == "$d" ]] || continue
             state="for disk $i"
             diskFits "$i" "$d" && continue
@@ -4892,7 +4929,7 @@ imageDisksError() {
             text="A disk of this computer is too small for its disk of the image $img."
             help="Connect a larger disk. Or name"
         done
-        if [[ $state == @("no match"|"too small"*) ]]; then
+        if [[ $state == @("no match"|"too small"*|*"the same size"*) ]]; then
             reasons[${#reasons[@]}]="$(diskLabel "$d"): $state"
         else
             others[${#others[@]}]="$(diskLabel "$d"): $state"

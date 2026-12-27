@@ -20,13 +20,15 @@ That went wrong in these cases:
   each disk in turn. For the extra disk there was no file, so the deploy stopped
   there. The data disk had lost its table by then, and no disk had data. Windows XP
   to 8.1 have a default MBR in FOS, so for them the extra disk got that MBR. A deploy
-  of only the partition tables even ended as a success.
+  of only the partition tables even ended as a success. A deploy of one partition
+  erased no table. It wrote that partition on the first disks by order, and stopped at
+  the extra one.
 - **The computer has fewer disks.** FOS wrote the first disks of the image, by order,
   and reported success. Nothing said that a part of the image was missing. When a USB
   stick made up the number, FOS wrote to the stick.
 - **A disk is too small.** FOS erased its table, and then `sgdisk` refused the new one.
 - **A name in Host Primary Disk is for no disk.** FOS printed a warning that nobody sees
-  and went on. Each disk after that name moved up by one.
+  and went on without that name. The order could be right or wrong.
 - **A disk was not in the image, and nobody knew.** A capture skips a disk without
   partitions, such as a disk that is one LVM volume or one file system. The task log
   did not say so. The numbers in the image then do not fit the numbers in the
@@ -39,6 +41,10 @@ the health check, the boot entry snapshot, the multicast join and the first eras
 After it, `$disks` holds only disks for the image, in the order of the image. A multicast
 join can take minutes, so `verifyImageDisks` runs just before the first write. It stops
 when a disk has not the same size and WWN or serial number as at the decision.
+
+**A stop is for a disk outside the image that could get erased.** When the computer has no
+more disks than the image, each of them is written in any case, and FOS goes on as before.
+And no deploy writes a disk that FOS left alone before in a deploy that worked.
 
 A disk of the computer is a **possible target** unless one of these is true:
 
@@ -65,11 +71,16 @@ The rules, in this order:
    decide. The error lists the disks with size and model, says what is matched and what is
    not, and what to do.
 
-**A name for no disk** stops the deploy when it changes the target of a disk: a name after
-it would move up, or a disk without a name would take its place. A second name for one disk
-counts as a name for no disk. When there are more names than disks in the image, they are
-alternatives: the names that are there count, in their order. A capture stops when it has
-more than one disk, because the names give the order.
+**A name for no disk** stops a deploy when the computer has more possible targets than the
+image has disks: the name after it can be the one of a data disk. If not, FOS goes on
+without that name, and says so on the screen and in the task log. A capture erases nothing,
+so it only gives the warning. A second name for a disk that is named already never stops.
+
+**A USB disk of the exact size** can be the disk that the image is of. FOS wrote to it by
+size before. So the order does not decide when an internal disk of another size would get
+that disk of the image: FOS stops and asks for the name. With fewer internal disks than the
+image, FOS stops only when it went by size before, which is when each disk of the image had
+just one match, and an internal disk would now get another disk of the image.
 
 **A disk that is too small stops the deploy, and it never helps to choose.** The disk that
 is large enough can be the data disk of a computer whose system disk is a little smaller
@@ -102,18 +113,24 @@ the image that is there.
 
 ## Who is stopped now
 
-| Computer | Before | Now |
-|---|---|---|
-| More possible targets than disks in the image, and the sizes do not decide | It erased all tables and stopped with an error | It stops first |
-| The same with Windows XP to 8.1, only the partition tables | It wrote the extra disk and reported success | It stops first |
-| A disk is too small for its disk of the image, GPT | It erased the table and stopped with an error | It stops first |
-| A partition of an MBR image starts behind the end of the disk | It deployed the other partitions and reported success | It stops first |
-| A name in Host Primary Disk is for no disk, or two are for one, and another disk would take the place | It deployed in another order and reported success | It stops first |
-| The same in a capture of more than one disk | It captured in another order and reported success | It stops first |
-| A USB disk has the size of the disk in the image, and more internal disks than the image has do not | It wrote to the USB disk | It stops first |
-| A file is missing for a disk that is deployed | It stopped with an error after it erased disks | It stops first |
-| Disk 2 or a later one has another sector size than in the image, and cannot be reformatted | It stopped with an error after it erased disk 1 | It stops first |
-| The image folder is empty, Windows XP to 8.1, only the partition tables | It wrote the default MBR to each disk | It stops first |
+These deploys reported success before, and stop now:
+
+| Computer | Before |
+|---|---|
+| Nobody named a disk, each disk of the image has the exact size of just one disk, and one of those is a USB disk whose place an internal disk of another size would take | It wrote to the USB disk |
+| A partition of an MBR image starts behind the end of the disk | It deployed the other partitions |
+| More possible targets than disks in the image, Windows XP to 8.1, only the partition tables | It wrote the extra disk too |
+| The image folder is empty, Windows XP to 8.1, only the partition tables | It wrote the default MBR to each disk |
+
+These deploys failed before too, and now they stop before the first erase:
+
+| Computer | Before |
+|---|---|
+| More possible targets than disks in the image, and neither names nor sizes decide | It erased all tables. With one partition chosen, it erased none, and wrote that partition on the first disks |
+| A name in Host Primary Disk is for no disk, and there are more possible targets than disks in the image | The same |
+| A disk is too small for its disk of the image, GPT | It erased the table |
+| A file is missing for a disk that is deployed | It had erased disks |
+| Disk 2 or a later one has another sector size than in the image, and cannot be reformatted | It had erased disk 1 |
 
 Two results change without a stop:
 
@@ -146,6 +163,8 @@ names the disk next to a data disk.
   the data disk. Rejected.
 - **Use a USB disk that has the right size.** A backup disk often has the same size as a
   data disk. Rejected.
+- **Stop on each name that is for no disk.** Without another disk at risk, the deploy or
+  capture worked before. Rejected. A warning is enough.
 - **Treat an SD card in a built-in reader as removable.** Some computers start from one,
   and `lsblk` does not mark it. Not done: it counts as a possible target.
 - **Find the USB stick that FOS started from.** FOS runs from memory, and the kernel

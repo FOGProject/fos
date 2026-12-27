@@ -223,8 +223,10 @@ tests/checks/all-disks-rules.sh
                               # 300 random layouts with a fixed seed: each result
                               # is compared with an independent model of the
                               # rules, and FOS writes to no disk that no name, no
-                              # size and no number of disks chose. SEED=<n> and
-                              # LAYOUTS=<n> try others
+                              # size and no number of disks chose. Also compared
+                              # with the choice before ADR-0030: a deploy that
+                              # worked writes no other disk now, and stops only
+                              # for a USB disk. SEED=<n> and LAYOUTS=<n> try others
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and

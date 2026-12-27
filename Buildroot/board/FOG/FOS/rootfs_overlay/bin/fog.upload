@@ -246,12 +246,13 @@ beginUpload() {
             done
             ;;
         mpa)
+            warnDiskNames
             # Every disk first, so a refusal comes before anything is stored
-            withparts=0
+            withparts=""
             for disk in $disks; do
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
                 getPartitions "$disk"
-                [[ -n $parts ]] && withparts=$((withparts + 1))
+                withparts="$withparts$parts"
                 for part in $parts; do
                     checkCaptureBitlocker "$part"
                 done
@@ -260,9 +261,7 @@ beginUpload() {
                     checkHibernatedLinux "$part"
                 done
             done
-            # The order of one disk does not matter
-            [[ $withparts -gt 1 ]] && checkDiskNames
-            [[ $withparts -eq 0 ]] && handleError "No disk of this computer has partitions, so an All Disks image would be empty. FOS stored nothing. To capture one disk as it is, use an image of the type Raw Image. ($0)\n   Args Passed: $*"
+            [[ -z $withparts ]] && handleError "No disk of this computer has partitions, so an All Disks image would be empty. FOS stored nothing. To capture one disk as it is, use an image of the type Raw Image. ($0)\n   Args Passed: $*"
             # The first write to a disk. No disk may have a hibernated Linux
             for disk in $disks; do
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue

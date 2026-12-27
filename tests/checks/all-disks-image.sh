@@ -20,8 +20,9 @@
 #      A disk that is too small never helps to choose another one.
 #   4. A disk that is too small stops, but only when the deploy could not work: the
 #      limit for GPT is the one of the real sgdisk.
-#   5. A name in Host Primary Disk that is for no disk stops when another disk would
-#      take its place. More names than disks in the image are alternatives.
+#   5. A name in Host Primary Disk that is for no disk stops a deploy only when the
+#      computer has more disks than the image. If not, and in a capture, it goes on
+#      with a warning, as before. A second name for one disk never stops.
 #   6. A file that is missing for a disk that is deployed stops before the first
 #      disk is erased. A disk with only swap needs none, and a disk without the
 #      chosen partition is left alone.
@@ -313,31 +314,21 @@ computer "$SATA500" "$SATA2T"
 deploy fdrive=/dev/sdb
 stops "$TOOSMALL" "/dev/sda (465.8G, Samsung SSD 860 EVO 500GB): too small for disk 2"
 note "Host Primary Disk names disk 1, and the next one by order is too small" "$why"
-# A list of alternatives: more names than the image has disks
+# Two names for one disk of the image
 image $D256
 for pc in "$NVME512" "$SATA500"; do
     computer "$pc"
     deploy fdrive=/dev/nvme0n1,/dev/sda
     to "${pc%%|*}"
-    note "Host Primary Disk is a list of alternatives, and ${pc%%|*} is there" "$why"
-    computer "$pc" "$SATA2T"
-    deploy fdrive=/dev/nvme0n1,/dev/sda
-    to "${pc%%|*}"
-    note "the same, next to a data disk" "$why"
+    note "Host Primary Disk names two disks for an image of one, and only ${pc%%|*} is there" "$why"
 done
 computer "$NVME512" "$SATA500"
 deploy fdrive=/dev/nvme0n1,/dev/sda
 to nvme0n1
-note "a list of alternatives, and both are there: the first one" "$why"
-image $D256 $D512
-computer "$SATA1T" "$SATA2T"
-deploy fdrive=/dev/nvme0n1,/dev/sdb,/dev/sda
-to sdb sda
-note "a list of alternatives for two disks: the names that are there, in order" "$why"
-computer "$NVME512"
-deploy fdrive=/dev/nvme0n1,/dev/sdb
-fewer "disk 2 (476.9G)." nvme0n1
-note "the second name is for no disk, and no other disk is there: a warning, as before" "$why"
+note "the same, and both are there: the first one" "$why"
+deploy fdrive=/dev/nvme0n1,SN-nvme0n1
+to nvme0n1
+note "two names for one disk, next to a data disk" "$why"
 # A post-download script that sources the library and calls getHardDisk again
 image $D256 $T1
 computer "$SATA1T" "$SATA2T" "$NVME256"
@@ -398,6 +389,25 @@ computer "$NVME512" "$STICK"
 deploy
 fewer "disk 2 (28.7G), disk 3 (931.5G). $USBNOTE" nvme0n1
 note "a USB stick with the size of disk 2 does not fill a gap of two" "$why"
+# The image can be of a USB disk. FOS went by the size then, and left sda alone
+USB1T="sdc|$T1|usb|0|Elements 25A3"
+USBSAME="/dev/sdc (931.5G, Elements 25A3): USB or removable, the same size as disk"
+image $T1
+computer "sda|$T2|sata|0|WDC WD20EZBX-00AYRA0" "$USB1T"
+deploy
+stops "disk 1 931.5G (no match)" "$USBSAME 1" "/dev/sda (1.8T, WDC WD20EZBX-00AYRA0): no match" "$TOOMANY"
+note "a USB disk has the size of the image, and the only internal disk has not: stops" "$why"
+deploy fdrive=/dev/sda
+to sda
+note "the same, and Host Primary Disk names the internal disk" "$why"
+deploy fdrive=SN-sdc
+to sdc
+note "the same, and Host Primary Disk names the USB disk" "$why"
+image $T1 $D512
+computer "$NVME512" "$USB1T"
+deploy
+stops "$USBSAME 1" "$TOOMANY"
+note "fewer internal disks, and the USB disk has the size of disk 1, the internal one of disk 2: stops" "$why"
 image $D256 $T1
 rm "$SANDBOX/image/d2p"* "$SANDBOX/image/d2.mbr"
 computer "$NVME512"
@@ -548,26 +558,41 @@ for first in 34 2048; do
 done
 
 # 5. A name for no disk
-NAMES="but this computer has no such disk, or another name in the field is for the same disk."
+NAMES="but this computer has no such disk, or another name in the field is for the same disk. FOS goes on without that name."
+# without <name>: the screen and the task log say that it is for no disk
+without() {
+    local text="The Host Primary Disk field of the host names $1, $NAMES"
+    [[ $OUT == *" * Warning: $text"* && $OUT == *"<warning reported: $text>"* ]] || add "no warning for $1"
+}
 image $D256 $D512
-computer "$SATA1T" "$SATA2T"
-deploy fdrive=/dev/nvme0n1,/dev/sdb
-stops "The Host Primary Disk field of the host names /dev/nvme0n1, $NAMES"
-note "Host Primary Disk: the first name is for no disk" "$why"
+for case in "/dev/nvme0n1,/dev/sdb|/dev/sdb|nvme0n1 sda" "/dev/nvme0n1,SN-nvme0n1|SN-nvme0n1|nvme0n1 sda" "/dev/nvme0n1,/dev/sda|/dev/nvme0n1|sda sdb"; do
+    IFS='|' read -r names gone order <<< "$case"
+    [[ $order == nvme* ]] && computer "$NVME512" "$SATA1T" || computer "$SATA1T" "$SATA2T"
+    deploy fdrive=$names
+    to $order
+    without "$gone"
+    note "image of two, names $names, computer $order: goes on, with a warning" "$why"
+done
+computer "$SATA1T"
+deploy fdrive=/dev/nvme0n1,/dev/sda
+fewer "disk 2 (476.9G)." sda
+without /dev/nvme0n1
+note "the same, and the computer has only sda" "$why"
+EXTRA="but this computer has no such disk. It has more disks than the image Lab, so FOS could erase a disk that is not in the image."
+image $D256
+computer "$SATA1T" "$NVME512"
+deploy fdrive=SN-oldssd,SN-sda
+stops "The Host Primary Disk field of the host names SN-oldssd, $EXTRA"
+note "the system disk was replaced, and the next name is the data disk: stops" "$why"
+computer "$NVME512" "$SATA2T"
+deploy fdrive=/dev/nvme0n1,/dev/sda
+stops "The Host Primary Disk field of the host names /dev/sda, $EXTRA"
+note "a name is for no disk, and the computer has more disks than the image: stops" "$why"
+image $D256 $D500
+computer "$SATA1T" "$SATA2T" "$NVME512B"
 deploy fdrive=/dev/sdb,SN-sdb
-stops "The Host Primary Disk field of the host names SN-sdb, $NAMES"
-note "Host Primary Disk: two names for one disk" "$why"
-computer "$SATA1T" "$SATA2T"
-deploy fdrive=SN-old,SN-sdb
-stops "The Host Primary Disk field of the host names SN-old, $NAMES"
-note "Host Primary Disk: the second name would move to disk 1" "$why"
-deploy fdrive=SN-sdb,SN-old
-stops "The Host Primary Disk field of the host names SN-old, $NAMES"
-note "Host Primary Disk: a data disk would take the place of the second name" "$why"
-computer "$SATA1T" "$SATA2T"
-deploy fdrive=SN-old,SN-sdb,SN-older
-stops "The Host Primary Disk field of the host names SN-old SN-older, $NAMES"
-note "a list of alternatives with too few of them: a data disk does not fill it" "$why"
+stops "FOS cannot tell which disk"
+note "two names for one disk do not hide that the others are not certain" "$why"
 
 # 6. A missing file
 image $D256 $T1
@@ -697,12 +722,8 @@ fresh; IMGTYPE=mpa DISKS="sda sdb"
 cp "$SANDBOX/ext4" "$SANDBOX/dev/sda1"
 cp "$SANDBOX/ext4" "$SANDBOX/dev/sdb1"
 run_upload 'fdrive="/dev/nosuch,$SANDBOX/dev/sdb"; matchDiskSpecs "$allDisks"; disks=$(echo $matchedDisks $unmatchedDisks)'
-[[ $RC -eq 1 && -z $(ls "$SANDBOX/images") ]] || add "exit $RC, stored: $(ls "$SANDBOX/images" | tr '\n' ' ')"
-[[ $OUT == *"The Host Primary Disk field of the host names /dev/nosuch, $NAMES"* ]] || add "no error"
-note "capture: a name in Host Primary Disk is for no disk: stops" "$why"
-rm "$SANDBOX/dev/sda1"
-run_upload 'fdrive="/dev/nosuch,$SANDBOX/dev/sdb"; matchDiskSpecs "$allDisks"; disks=$(echo $matchedDisks $unmatchedDisks)'
-[[ $RC -eq 0 && $(grep -c '^TABLE' <<< "$CALLS") -eq 1 ]] || add "exit $RC, $(grep '^TABLE' <<< "$CALLS" | tr '\n' ' ')"
-note "capture: the same, and only one disk is captured: goes on, as before" "$why"
+[[ $RC -eq 0 && $(grep '^TABLE' <<< "$CALLS" | tr '\n' ' ') == "TABLE sdb TABLE sda " ]] || add "exit $RC, $(grep '^TABLE' <<< "$CALLS" | tr '\n' ' ')"
+without /dev/nosuch
+note "capture: a name in Host Primary Disk is for no disk: goes on, with a warning" "$why"
 
 finish
