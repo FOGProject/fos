@@ -1134,8 +1134,10 @@ replayJournal() {
     local fstype="$2"
     case $fstype in
         extfs)
-            # The journal only, no repair. Below 4 is clean or corrected, see checkExtfs
-            e2fsck -p -E journal_only "$dev"
+            # What Linux runs at its start. Not only the journal: the superblock keeps old
+            # free counts until e2fsck corrects them, and partclone refuses to copy then.
+            # Below 4 is clean or corrected, see checkExtfs
+            e2fsck -p "$dev"
             [[ $? -lt 4 ]] || return 1
             ;;
         xfs)

@@ -24,7 +24,7 @@ raw copy, is not written to either.
 
 | File system | How |
 |---|---|
-| ext3, ext4 | `e2fsck -E journal_only`, no repair. A resizable capture runs its full `e2fsck`, as before |
+| ext3, ext4 | `e2fsck -p`, as at the start of Linux: the journal, and the free counts, which partclone checks. It stops at an error that needs a decision. A resizable capture runs its full `e2fsck`, as before |
 | XFS | a mount and an unmount, with `nouuid` |
 | btrfs | a mount and an unmount, with `skip_balance`, so an interrupted balance does not go on |
 

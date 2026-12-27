@@ -47,6 +47,11 @@ cp "$SANDBOX/clean.ext4" "$SANDBOX/open.ext4"
 block=$(debugfs -R 'blocks file' "$SANDBOX/open.ext4" 2>/dev/null | tr -d ' ')
 printf 'jo\njw -b %s %s\njc\n' "$block" "$SANDBOX/new" > "$SANDBOX/journal.cmd"
 debugfs -w -f "$SANDBOX/journal.cmd" "$SANDBOX/open.ext4" >/dev/null 2>&1
+# After a power cut the superblock also has an old count of free blocks, and the
+# real partclone.extfs refuses that: "bitmap free count err"
+debugfs -w -R 'ssv free_blocks_count 5' "$SANDBOX/open.ext4" >/dev/null 2>&1
+free() { dumpe2fs -h "$1" 2>/dev/null | awk '/^Free blocks:/{print $3}'; }
+[[ $(free "$SANDBOX/open.ext4") == 5 ]] || { echo "ERROR: could not make an old free count" >&2; exit 2; }
 content() { debugfs -R 'cat file' "$1" 2>/dev/null | head -c 1; }
 dumpe2fs -h "$SANDBOX/open.ext4" 2>/dev/null | grep -qw needs_recovery && [[ $(content "$SANDBOX/open.ext4") == o ]] ||
     { echo "ERROR: could not make an open journal" >&2; exit 2; }
@@ -70,6 +75,7 @@ for t in mps mpa; do
     run_upload
     went
     [[ $(content "$SANDBOX/read.sda1") == n ]] || add "partclone read the old content"
+    [[ $(free "$SANDBOX/read.sda1") == "$(free "$SANDBOX/clean.ext4")" ]] || add "the free count is still old, partclone would refuse"
     note "$t: the changes in an ext4 journal are in the image" "$why"
 done
 fresh; IMGTYPE=mpa DISKS="sda sdb"
