@@ -198,6 +198,7 @@ tests/checks/wipe.sh          # wipeDisk() erase-primitive-per-device-class corr
 tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
 tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
+tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition, and a hibernated Windows, stops the capture (fogproject#3764)
 tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK staging, Setup Mode db writes
 tests/checks/boot-entries.sh  # cleanbootentries=1: which UEFI boot entries go after a deploy and why the rest stay, through the real end of fog.download and completeTasking(); snapshot before the first write, BootOrder before the deletes, a refused or wrong write deletes nothing (fogproject#3567; ADR-0026)
 tests/checks/fast-startup-off.sh  # faststartupoff=1: HiberbootEnabled goes to 0 in the Windows a Partclone deploy wrote; which partitions, the proven reged commands, read back decides, a failure never holds the deploy; a real reged on PATH adds real hives
@@ -648,6 +649,13 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `beCleanBootEntries`. Do not use `efibootmgr` here: its `-B` deletes the
   variable before it writes `BootOrder`. Guarded by
   `tests/checks/boot-entries.sh`.
+- **0028 — BitLocker clear key capture.** FOS captures a BitLocker partition
+  whose key is unprotected on the disk, through a read-only mapping
+  (`checkCaptureBitlocker()`). The image is plain NTFS and is not encrypted.
+  Never write to such a partition and never move its table entry: a new writer
+  on the capture path must skip `isClearKeyPart`. Close the mapping before a
+  table change. Every other BitLocker partition stops the capture. Guarded by
+  `tests/checks/bitlocker-clear-key.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 
