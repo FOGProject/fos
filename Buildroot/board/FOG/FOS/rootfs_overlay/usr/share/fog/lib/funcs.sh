@@ -6051,7 +6051,10 @@ checkImageFits() {
         middle=$(((low + high) / 2))
         imageFits $((middle * 1048576)) && [[ -z $(lostParts $((middle * 1048576))) ]] && high=$middle || low=$middle
     done
-    handleError "The disk $hd is too small for the image. It has $((bytes / 1048576)) MiB, and the image needs $high MiB. Use a larger disk. No disk was erased. (${FUNCNAME[0]})"
+    # Resizable: the files fit on that size with little room. Windows makes its page file and
+    # hiberfil.sys again at its first start, and did not start on a disk of exactly that size
+    [[ $imgType == [Nn] ]] && text=" The operating system needs free space on top of that to start."
+    handleError "The disk $hd is too small for the image. It has $((bytes / 1048576)) MiB, and the image needs at least $high MiB.$text Use a larger disk. No disk was erased. (${FUNCNAME[0]})"
 }
 # The next functions share the variables of checkImageFits
 #

@@ -218,7 +218,7 @@ deploy() {
 stopped() {
     local bad=""
     [[ $RC -eq 1 ]] || bad="exit $RC"
-    [[ $OUT == *"ERROR: The disk $DISK is too small for the image. It has "*" MiB, and the image needs "*" MiB. Use a larger disk. No disk was erased."* ]] || bad="$bad; the screen: $OUT"
+    [[ $OUT == *"ERROR: The disk $DISK is too small for the image. It has "*" MiB, and the image needs at least "*" MiB."*" Use a larger disk. No disk was erased."* ]] || bad="$bad; the screen: $OUT"
     [[ -z $CALLS ]] || bad="$bad; it did: $CALLS"
     [[ "$(head -c 8 "$DISK")" == "old data" && $(tr -d '\0' < "$DISK" | wc -c) -eq 8 ]] || bad="$bad; the disk is not as before"
     check "$1" "${bad#; }" ""
@@ -610,7 +610,7 @@ check "a minimum table that is smaller than d1.mbr" "$bad" ""
 echo "=== 2. The error"
 image "gpt windows"
 deploy $((130 * MIB + 512 * 1024))
-check "the text" "$(grep ERROR <<< "$OUT")" "ERROR: The disk $DISK is too small for the image. It has 130 MiB, and the image needs 162 MiB. Use a larger disk. No disk was erased. (checkImageFits)"
+check "the text" "$(grep ERROR <<< "$OUT")" "ERROR: The disk $DISK is too small for the image. It has 130 MiB, and the image needs at least 162 MiB. The operating system needs free space on top of that to start. Use a larger disk. No disk was erased. (checkImageFits)"
 
 echo "=== 3. Nothing is written before the stop"
 for name in "gpt windows" "dos last" "gpt mps" "dos mps"; do
