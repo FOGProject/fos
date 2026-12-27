@@ -189,6 +189,7 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refusal/reformat behav
 tests/checks/fill-engine.sh   # sfdisk fill engine: 4Kn rescaling, GPT clamp, abort-on-unusable-table
 tests/checks/resize-engine.sh # capture-time shrink: 4Kn units, last-lba passthrough, round-up (ADR-0016)
 tests/checks/move-partition.sh # capture-time gap close: exact device-name lookup, sda1 vs sda14 (fos#189)
+tests/checks/restore-moved-table.sh # an error while a capture has the partitions shrunk or moved: handleError puts the original table back once, from a local copy (GPT and MBR)
 tests/checks/overlap-and-tiny-partitions.sh # two-way overlap test, 1-sector partitions in filldisk, refused move kept in place (fos#286)
 tests/checks/mbr-extended.sh  # MBR extended/logical layouts: emission order, EBR gaps, container sizing
 tests/checks/hybrid-mbr.sh    # GPT hybrid MBR: capture records d<N>.hybrid, d<N>.mbr stays protective, a resizable capture puts the source table back; deploy rebuild (fos#283)
@@ -197,8 +198,12 @@ tests/checks/wipe.sh          # wipeDisk() erase-primitive-per-device-class corr
 tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
 tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
+tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition, and a hibernated Windows, stops the capture (fogproject#3764)
 tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK staging, Setup Mode db writes
 tests/checks/boot-entries.sh  # cleanbootentries=1: which UEFI boot entries go after a deploy and why the rest stay, through the real end of fog.download and completeTasking(); snapshot before the first write, BootOrder before the deletes, a refused or wrong write deletes nothing (fogproject#3567; ADR-0026)
+tests/checks/fast-startup-off.sh  # faststartupoff=1: HiberbootEnabled goes to 0 in the Windows a Partclone deploy wrote; which partitions, the proven reged commands, read back decides, a failure never holds the deploy; a real reged on PATH adds real hives
+tests/checks/hostname.sh      # changeHostname(): only partitions this deploy wrote, the current control set and 001, read back decides, a missing key writes nothing, a failure never stops the deploy; clearMountedDevices() says Done only for a write
+tests/checks/nothing-written.sh  # a deploy that writes nothing ends in an error: a raw image with one partition chosen, a chosen partition without a file, an empty restore; MBR only, LVM, multicast and missing swap files still finish
 tests/checks/empty-mac-fallback.sh  # $mac resolved from the NICs when the server sent none (fogproject#1767)
 tests/checks/status-reporting.sh    # fog.statusreporter: what reaches service/progress.php, and what must not
 tests/checks/boot-token-reporting.sh  # fogtoken= rides on check-in, progress, completion, errors and blame for an unregistered host (forum 18086)
@@ -236,6 +241,8 @@ tests/checks/tmp-size.sh                 # /tmp is real tmpfs, sized from ramdis
 tests/checks/perftest.sh                 # Performance Test task: rates, sampled image, dev/ share, bottleneck (fos#55)
 tests/checks/os-class.sh                 # osClass truth table vs the pre-change osid lists; new ids from osfamily=; errors; callers (ADR-0022, fos#204)
 tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys from the stored hostinfo reply only, never a kernel arg (fogproject#2193)
+tests/checks/client-ip.sh                # the client's IP address on the banner and the error and warning screens: the interface that reaches a numeric web=, else all; no link-local, no name lookup, not in the server reports (fogproject#4012)
+tests/checks/vista-mbr.sh                # correctVistaMBR() on a disk image with the real fogmbrfix (needs g++) and xxd: clears the disk signature, keeps the boot flag and the partition, leaves a GPT disk alone
 tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download, kernel-line fogcontent* names unset (13), staged 401 re-fetch (14), 503 fail-closed (15), one hostinfo.php call per boot (16) (fos#126; ADR-0020, ADR-0023)
 tests/checks/content-put.sh               # capture upload over HTTPS: contentPut() pieces, offsets, commit size and SHA-256, failures name the file and status (one handleError from the capture path), bare first file name, fogcontentup* lines only in /tmp/fogcontentup.vars (never hinfo.txt), readContentUpVars(), contentup=1 only on the one loadTaskInfo() call, a failed asking call or unusable values stop the task, the 0600 header file (fogproject#3028; ADR-0023)
 tests/checks/fos-scripts.sh              # the scripts FOS runs as root come from the FOG server: fosscripts= post-init mounts nothing and a share copy never runs, an empty list runs nothing, every failure reaches handleError, fosscripts is a plain 1-10 digit global, an http web= fetches from the server too with the same checks, no fosscripts reads the share, post-download is fetched before any disk write on NFS and multicast deploys, a USB boot takes fosscripts from the hostinfo reply, fog.curl --strict refuses without a pin and never uses -k (ADR-0023)
@@ -528,9 +535,12 @@ and add a new ADR for any similarly hard-to-reverse decision:
   unsets the four kernel-line `fogcontent*` names (`clearCmdlineContentNames()`).
   Each unset is probed in a subshell first. A readonly name stays set and is
   never read. FOS makes one `hostinfo.php` call per boot, plus that re-fetch.
+  The exception is the re-fetch after a firmware admission (fogproject#3148).
+  It carries the report token of the boot, which the server keeps, and it can
+  post up to four times: a post with no complete reply is made again.
   `continueIntoFirmware()` makes one more after a deploy completed, for the
   Firmware Update task that the server queued behind it (fogproject#3147).
-  Every call ends the task's token on the server, so do not add a caller. A
+  Every other call ends the task's token on the server, so do not add a caller. A
   failed HTTPS stream or restore runs
   `wipefs -a` on its target before `handleError`; NFS is unchanged. Do not read
   `BASH_REMATCH` on this path: the kernel line can make it readonly. Right
@@ -623,7 +633,11 @@ and add a new ADR for any similarly hard-to-reverse decision:
   the boot entries that a deploy left dead (`bootentry-funcs.sh`). It needs
   proof from the disk: the partition ID was on a target disk before this deploy
   and is on no disk now, or the partition is there and the boot file is not.
-  Everything else stays, with a reason. `beSnapshot` must stay before the first
+  Everything else stays, with a reason. One opt-in exception
+  (`cleanorphanedbootentries=1`, fogproject#3989): a known system loader whose
+  partition is on no connected disk goes too. Its proof: all PCI storage
+  controllers have a driver and hide no disk, no Thunderbolt device waits for
+  approval, all disks were read, and two scans are equal. `beSnapshot` must stay before the first
   write, right after `verifySelectedDisk`. `beCleanBootEntries` must stay before
   the completion post, because the server drops a report with no active task. A
   listing without the file is not proof: the kernel skips a FAT block that it
@@ -636,6 +650,13 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `beCleanBootEntries`. Do not use `efibootmgr` here: its `-B` deletes the
   variable before it writes `BootOrder`. Guarded by
   `tests/checks/boot-entries.sh`.
+- **0028 — BitLocker clear key capture.** FOS captures a BitLocker partition
+  whose key is unprotected on the disk, through a read-only mapping
+  (`checkCaptureBitlocker()`). The image is plain NTFS and is not encrypted.
+  Never write to such a partition and never move its table entry: a new writer
+  on the capture path must skip `isClearKeyPart`. Close the mapping before a
+  table change. Every other BitLocker partition stops the capture. Guarded by
+  `tests/checks/bitlocker-clear-key.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 

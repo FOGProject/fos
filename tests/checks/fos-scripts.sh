@@ -259,7 +259,7 @@ findHDDInfo() { hd=/dev/fogtest; disks="$hd"; }
 diskHealthCheck() { :; }
 verifySelectedDisk() { :; }
 preparePartitions() { :; }
-putDataBack() { echo "RESTORE" >> "$SANDBOX/events.log"; }
+putDataBack() { echo "RESTORE" >> "$SANDBOX/events.log"; restoredParts=/dev/sda1; }
 EOF
 
 # ---- the FOG server's script store ----------------------------------------------

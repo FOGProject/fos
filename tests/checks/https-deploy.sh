@@ -1213,7 +1213,7 @@ findHDDInfo() { hd=/dev/fogtest; disks="$hd"; }
 diskHealthCheck() { :; }
 verifySelectedDisk() { :; }
 preparePartitions() { :; }
-putDataBack() { echo "RESTORE $(contentOn && echo yes || echo no)" >> "$SANDBOX/events.log"; }
+putDataBack() { echo "RESTORE $(contentOn && echo yes || echo no)" >> "$SANDBOX/events.log"; restoredParts=/dev/sda1; }
 EOF
 # The EXIT trap shows a variable's value after fog.download ends, error or not.
 printf '%s\n' 'trap '\''echo "EXIT victim=[$victim]" >> "$SANDBOX/events.log"'\'' EXIT' '. "$SANDBOX/dl/fog.download"' > "$DLS/run.sh"
@@ -1511,7 +1511,7 @@ findHDDInfo() { hd=/dev/fogtest; disks="$hd"; }
 diskHealthCheck() { :; }
 verifySelectedDisk() { :; }
 preparePartitions() { :; }
-putDataBack() { echo "RESTORE $(contentOn && echo yes || echo no) imagePath=[$imagePath]" >> "$SANDBOX/events.log"; }
+putDataBack() { echo "RESTORE $(contentOn && echo yes || echo no) imagePath=[$imagePath]" >> "$SANDBOX/events.log"; restoredParts=/dev/sda1; }
 EOF
 # boot_reset <reply file>...: the replies to the hostinfo.php calls, in order
 boot_reset() {

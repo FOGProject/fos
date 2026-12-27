@@ -42,7 +42,8 @@ fogLogin || {
 # reply in serverBody. Any other nonzero return is not retried and is returned
 # at once. Returns 1 after the third failed try.
 replaceHostCall() {
-    local data="$1"
+    # +x: the login is in it. See reg-funcs.sh.
+    local +x data="$1"
     local tries=0
     local rc=0
     while [[ $tries -lt 3 ]]; do

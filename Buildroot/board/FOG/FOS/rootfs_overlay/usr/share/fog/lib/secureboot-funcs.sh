@@ -312,7 +312,8 @@ sbCertTrusted() {
 # $2 the one-time password
 sbStageMok() {
     local cert="$1"
-    local password="$2"
+    # +x: a kernel-line password= is exported, and a local keeps that.
+    local +x password="$2"
     local hashfile="/tmp/.mokpwhash"
     [[ -z $cert ]] && handleError "No certificate passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $password ]] && handleError "No password passed (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -867,7 +868,8 @@ sbMsDbUpdate() {
 sbEnroll() {
     local fail="$1"
     local cert="/tmp/MOK.der"
-    local state added ca password msrc msWrote hash
+    local state added ca msrc msWrote hash
+    local +x password
     local registrationMode="${2-}" checkRegistrationFiles=0
     [[ -z $fail ]] && handleError "No failure handler passed (${FUNCNAME[0]})\n   Args Passed: $*"
     sbOutcome=""

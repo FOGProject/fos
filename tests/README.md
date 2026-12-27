@@ -64,8 +64,9 @@ tests/golden/run.sh check     # regenerate and assert byte-identical to the fixt
 tests/golden/run.sh print     # dump current output to stdout
 ```
 
-Covered: every `*FileName()` output string, the `doInventory` dmidecode and
-base64 blocks, and the `changeHostname` registry `EOFREG` file contents.
+Covered: every `*FileName()` output string, and the `doInventory` dmidecode and
+base64 blocks. `tests/checks/hostname.sh` pins the registry commands of
+`changeHostname`.
 
 The library hardcodes `/usr/share/fog/lib` paths and calls hardware tools, so
 the harness sources a sandbox copy with those paths rewritten and the external
@@ -93,9 +94,10 @@ tests/checks/sector-size.sh   # validateImageSectorSize() refuses on a
 tests/checks/fill-engine.sh   # the whole-disk fill engine (processSfdisk +
                               # fillSfdiskWithPartitions + fill_disk in the awk):
                               # 4Kn sector-size rescaling keeps a small partition
-                              # alive, the GPT backup-header clamp holds, and an
-                              # unusable computed table aborts instead of being
-                              # written
+                              # alive, the GPT backup-header clamp holds, no
+                              # partition comes out below its minimum size when
+                              # the disk has room, and an unusable computed table
+                              # aborts instead of being written
 tests/checks/resize-engine.sh # the capture-time shrink (processSfdisk +
                               # resizeSfdiskPartition + resize_partition in the
                               # awk), the deploy engine's sibling: the disk's own
@@ -130,6 +132,15 @@ tests/checks/move-partition.sh
                               # is looked up by its exact device name, so sda1
                               # never also matches sda14/sda15 (Debian/Ubuntu
                               # cloud images, fos#189)
+tests/checks/restore-moved-table.sh
+                              # an error while a resizable capture has the
+                              # partitions shrunk or moved in the table (GPT and
+                              # MBR): handleError() puts the original table
+                              # back once, from a local copy, before it
+                              # expands a partition. A restore that
+                              # fails prints the table. A read of the disk
+                              # decides if a write worked, and an empty or cut
+                              # copy on the share does no harm
 tests/checks/overlap-and-tiny-partitions.sh
                               # two-way overlap test in procsfdisk.awk
                               # check_overlap, 1-sector partitions kept by
@@ -174,6 +185,13 @@ tests/checks/chromeos-fixed-raw.sh
                               # or resize2fs, and savePartition() captures it
                               # with partclone.imager so the dm-verity hash
                               # tree is kept; a Linux ext4 is unaffected (fos#288)
+tests/checks/bitlocker-clear-key.sh
+                              # a BitLocker partition with a clear key: the n,
+                              # mps and mpa captures read a read-only mapping,
+                              # write nothing to the partition, and close the
+                              # mapping before each table change and after an
+                              # error; every other BitLocker partition and a
+                              # hibernated Windows stop first (fogproject#3764)
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
@@ -199,6 +217,14 @@ tests/checks/error-report.sh  # the failure report handleError() sends to
                               # console, a failed report still lets handleError
                               # reach its reboot notice, and no $web means no
                               # attempt at all
+tests/checks/client-ip.sh     # the client's IP address on the screen
+tests/checks/vista-mbr.sh     # the boot sector correction of a Windows Vista capture
+                              # (fogproject#4012): the interface that reaches a
+                              # numeric web= server, else every interface, IPv4
+                              # and global IPv6 on one line, no link-local or
+                              # loopback, no name lookup, nothing from a failing
+                              # ip; the banner, handleError() and handleWarning()
+                              # show it, and the server reports do not carry it
 tests/checks/disk-health.sh   # the SMART check on deploy and capture, diskHealthCheck()
                               # (fogproject#2354): every disk is recorded whatever
                               # diskcheck says, and only warn or block on a
@@ -936,6 +962,41 @@ tests/checks/report-token.sh
                               # is gone before the post-download scripts and in
                               # handleError, and kept by contentCleanup. See
                               # ADR-0023
+tests/checks/fast-startup-off.sh
+                              # faststartupoff=1: Fast Startup goes off in a
+                              # deployed Windows. Each case runs the end of the
+                              # real fog.download, performRestore() and
+                              # completeTasking() over doubles for the disk.
+                              # Off by default, for a deploy of Windows Vista
+                              # and later only, before the completion post, and
+                              # in the hostless arm; only the partitions that
+                              # this deploy wrote are mounted; nothing is
+                              # written without the Power key; done means a
+                              # read back of 0; each failure is one warning and
+                              # the deploy goes on. The reged double takes only
+                              # commands proven on a real hive and prints the
+                              # captured output (fixtures/fast-startup-off/).
+                              # With a real reged on PATH it also runs on real
+                              # hives
+tests/checks/hostname.sh      # the host name that a deploy writes into Windows:
+                              # only partitions that this deploy wrote are
+                              # mounted; the control set that Windows starts
+                              # with, and 001; Done means a read back of the
+                              # new name; a missing key writes nothing; a
+                              # failure, a failed mount too, is one warning
+                              # and the deploy goes on. Also the message of
+                              # clearMountedDevices(). Same sandbox
+                              # (tests/lib/deploy-end.sh) and the same kind of
+                              # reged double as fast-startup-off.sh
+tests/checks/nothing-written.sh
+                              # a deploy that writes nothing ends in an error,
+                              # not in the completion post: a raw image with one
+                              # partition chosen (before the firmware step and
+                              # every write), a chosen partition without a file,
+                              # and a restore that wrote nothing. MBR only, LVM,
+                              # multicast and "everything" with some files
+                              # missing still finish. Same sandbox
+                              # (tests/lib/deploy-end.sh)
 tests/checks/os-class.sh
                               # osClass (ADR-0022): a truth table of the osid
                               # lists each site had before the change, run

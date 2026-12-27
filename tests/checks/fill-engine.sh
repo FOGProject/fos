@@ -25,6 +25,12 @@
 #      their captured sizes used to end exactly at diskSize, 34 sectors into that
 #      reserved area, while check_overlap still reported "consistent".
 #
+#      No partition comes out below its size in the minimum table when the disk
+#      has room for all of them. The alignment and the clamp both round down, so
+#      the fill computes such a table again (fit_minimums). A disk of the
+#      original size always has room. When there is no room, or a GPT dump has no
+#      lba lines, the table is the one from before fit_minimums, to the byte.
+#
 #   3. Fail-loud on an unusable table. An inconsistent computed table makes the
 #      awk exit non-zero; processSfdisk propagates that exit (the awk is its last
 #      command) and fillSfdiskWithPartitions aborts via handleError instead of
@@ -104,9 +110,9 @@ pend()   { echo $(( $(pstart "$1") + $(psize "$1") )); }
 
 # run_fill <dumpfile> <getsz> <getss> <fixedList> -- run processSfdisk filldisk on
 # a target with the given geometry; leaves the emitted table in $OUT and the awk's
-# (== processSfdisk's) exit in $RC.
+# (== processSfdisk's) exit in $RC. A fifth argument is the minimum table.
 run_fill() {
-    local dump="$1" getsz="$2" getss="$3" fixed="$4"
+    local dump="$1" getsz="$2" getss="$3" fixed="$4" min="${5:-$1}"
     OUT="$(
         set +u
         export PATH="$STUBBIN:$PATH"
@@ -119,7 +125,7 @@ run_fill() {
         majorDebugEcho() { :; }; majorDebugPause() { :; }; majorDebugShowCurrentPartitionTable() { :; }
         ismajordebug=0
         disk="/dev/sdb"                        # processSfdisk reads the global $disk
-        processSfdisk "$dump" filldisk "/dev/sdb" "$getsz" "$fixed" "$dump"
+        processSfdisk "$min" filldisk "/dev/sdb" "$getsz" "$fixed" "$dump"
     )"
     RC=$?
 }
@@ -206,6 +212,87 @@ else
     fail "barely-fits GPT clamp" "rc=$RC sdb3_end=$(pend /dev/sdb3) end=$ENDBF diskSize=$DISKBF
 $OUT"
 fi
+
+# ---------------------------------------------------------------------------
+# 3b. No partition comes out below its minimum size (fogproject#3764). A size
+#     that is not a multiple of 512 was rounded down: an unshrunk C: lost 264
+#     sectors on a disk of the same size, and partclone refused it.
+# floor_case <name> <dump> <min> <getsz> <fixed> <want: a start,size list or empty>
+floor_case() {
+    local name="$1" dump="$2" min="$3" getsz="$4" fixed="$5" want="$6" part="" least="" why="" list=""
+    run_fill "$dump" "$getsz" 512 "$fixed" "$min"
+    [[ $RC -eq 0 && $OUT != *ERROR* ]] || why="rc=$RC"
+    while read -r part least; do
+        list="$list $(pstart $part),$(psize $part)"
+        [[ $(psize $part) -ge $least ]] || why="$why $part: $(psize $part) of $least"
+    done < <(sed -n '/type=f$/d; s/^\([^ ]*\) : .*size= *\([0-9]*\).*/\1 \2/p' "$min")
+    [[ -n $want && $list != " $want" ]] && why="$why got$list"
+    if [[ -z $why ]]; then pass "$name"; else fail "$name" "$why"; fi
+}
+WINDISK=976773168
+cat > "$SANDBOX/w.gpt" <<EOF
+label: gpt
+device: /dev/sdb
+unit: sectors
+first-lba: 34
+last-lba: $(( WINDISK - 34 ))
+sector-size: 512
+
+/dev/sdb1 : start=        2048, size=      204800, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+/dev/sdb2 : start=      206848, size=       32768, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE
+/dev/sdb3 : start=      239616, size=   975509256, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+/dev/sdb4 : start=   975749120, size=     1024000, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC
+EOF
+# The same with an NTFS in front of C: that was shrunk to 41944744 sectors.
+sed -e '/sdb3/{h;s/start=.*size= *[0-9]*/start= 239616, size= 400000000/;p;x;s/sdb3/sdb5/;s/start=.*size= *[0-9]*/start= 400239616, size= 575509256/}' \
+    "$SANDBOX/w.gpt" > "$SANDBOX/w2.gpt"
+sed '/sdb3/s/size= *[0-9]*/size= 41944744/' "$SANDBOX/w2.gpt" > "$SANDBOX/w2.min.gpt"
+for f in w w2 w2.min; do
+    sed -e 's/gpt/dos/' -e '/-lba/d' -e '/sdb2/d' -e 's/ 204800/ 237568/' -e 's/sdb5/sdb2/' -e 's/type=.*/type=7/' "$SANDBOX/$f.gpt" > "$SANDBOX/$f.dos"
+done
+for label in gpt dos; do
+    [[ $label == gpt ]] && fx=1:2:4 || fx=1:4
+    floor_case "$label: unshrunk C: on a disk of the same size" "$SANDBOX/w.$label" "$SANDBOX/w.$label" "$WINDISK" "$fx"
+    floor_case "$label: ... on a larger disk" "$SANDBOX/w.$label" "$SANDBOX/w.$label" "$(( WINDISK * 2 ))" "$fx"
+    [[ $(psize /dev/sdb3) -gt 1900000000 ]] && pass "$label: ... it grows" || fail "$label: ... it grows" "$(psize /dev/sdb3)"
+    floor_case "$label: C: behind a shrunk NTFS, same size" "$SANDBOX/w2.$label" "$SANDBOX/w2.min.$label" "$WINDISK" "$fx"
+    floor_case "$label: C: behind a shrunk NTFS, smallest disk" "$SANDBOX/w2.$label" "$SANDBOX/w2.min.$label" "$(( 2048 + 204800 + 32768 + 41944744 + 575509256 + 1024000 + 34 ))" "$fx"
+done
+# No free sector anywhere, at the end of the disk included: only the original
+# table fits, and it is used as it is.
+sed -e 's/975749120/975748872/' -e '/sdb4/s/1024000/1024263/' "$SANDBOX/w.gpt" > "$SANDBOX/full.gpt"
+floor_case "gpt: no free sector: the original table" "$SANDBOX/full.gpt" "$SANDBOX/full.gpt" "$WINDISK" "1:2:4" \
+    "2048,204800 206848,32768 239616,975509256 975748872,1024263"
+printf 'label: dos\ndevice: /dev/sdb\nunit: sectors\n\n/dev/sdb1 : start= 63, size= 100001, type=7\n/dev/sdb2 : start= 100064, size= 299936, type=f\n/dev/sdb5 : start= 100127, size= 100000, type=7\n/dev/sdb6 : start= 200190, size= 199810, type=7\n' > "$SANDBOX/full.dos"
+floor_case "dos: no free sector, logical partitions" "$SANDBOX/full.dos" "$SANDBOX/full.dos" 400000 ""
+# A first-lba of 2048 keeps 2048 sectors free at the end too. The partitions fit
+# when that space is used, up to the 33 sectors of the backup GPT.
+g="label: gpt\nlabel-id: X\ndevice: /dev/sdb\nunit: sectors\nfirst-lba: 2048\nlast-lba: 11000924\n\n"
+printf "$g/dev/sdb1 : start= 2048, size= 1048576, type=83\n/dev/sdb2 : start= 1050624, size= 9949184, type=83\n" > "$SANDBOX/lba.gpt"
+floor_case "gpt: first-lba 2048 on a slightly smaller disk" "$SANDBOX/lba.gpt" "$SANDBOX/lba.gpt" 11000948 "" "2048,1048576 1050624,9949184"
+if [[ $OUT == *"last-lba: 11000914"* ]]; then pass "... last-lba is in front of the backup GPT"; else fail "... last-lba" "$OUT"; fi
+
+# ---------------------------------------------------------------------------
+# 3c. No room for the minimum sizes, or a GPT dump that does not say where the
+#     backup GPT is: the same table as before fit_minimums. Such a deploy works
+#     when the minimum is more than the file system needs (btrfs, swap).
+# old_case <name> <dump> <min> <getsz> <want: a start,size list>
+old_case() {
+    local list=""
+    run_fill "$2" "$4" 512 "" "$3"
+    list=$(sed -n 's/.*start= *\([0-9]*\), size= *\([0-9]*\).*/\1,\2/p' <<< "$OUT" | xargs)
+    if [[ $RC -eq 0 && $OUT == *"consistent"* && $OUT != *ERROR* && $list == "$5" ]]; then pass "$1"; else fail "$1" "rc=$RC got $list"; fi
+}
+m="label: dos\nlabel-id: 0x1\ndevice: /dev/sdb\nunit: sectors\n\n"
+printf "$m/dev/sdb1 : start= 2048, size= 1048576, type=83\n/dev/sdb2 : start= 1050624, size= 60815360, type=83\n" > "$SANDBOX/btrfs"
+old_case "dos: btrfs last, no room: not refused" "$SANDBOX/btrfs" "$SANDBOX/btrfs" 60000000 "2048,1048576 1050624,58949120"
+printf "$m/dev/sdb1 : start= 2048, size= 44998656, type=83\n/dev/sdb2 : start= 45000704, size= 16777216, type=82\n" > "$SANDBOX/swap"
+sed '/sdb1/s/44998656/35651584/' "$SANDBOX/swap" > "$SANDBOX/swap.min"
+old_case "dos: swap last, no room: not refused" "$SANDBOX/swap" "$SANDBOX/swap.min" 50000000 "2048,35651584 35653632,14346240"
+printf "$m/dev/sdb1 : start= 63, size= 2048, type=83\n/dev/sdb4 : start= 2111, size= 151001, type=f\n/dev/sdb5 : start= 2112, size= 151000, type=83\n" > "$SANDBOX/ebr"
+old_case "dos: a logical 1 sector after the extended start: not refused" "$SANDBOX/ebr" "$SANDBOX/ebr" 153112 "63,2048 2172,150530 2174,150528"
+grep -v lba: "$SANDBOX/lba.gpt" > "$SANDBOX/nolba.gpt"
+old_case "gpt: no lba lines: the table as before" "$SANDBOX/nolba.gpt" "$SANDBOX/nolba.gpt" 11000948 "2048,1048576 1050624,9950208"
 
 # ---------------------------------------------------------------------------
 # 4. MBR (dos) fill: no first-lba, so disk_end == diskSize and the clamp is a

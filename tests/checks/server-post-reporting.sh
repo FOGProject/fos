@@ -121,6 +121,7 @@ drive() {
         printf 'STATUS=%s\n' "$serverStatus"
         printf 'REASON=%s\n' "$serverReason"
         printf 'BODY=%s\n' "$serverBody"
+        printf 'CURL=%s\n' "$serverCurlRc"
         # %q renders a trailing newline as $'...\n' instead of swallowing it.
         # BODY= above is line-based and `head -1` cannot see one at all, which
         # is how the first cut of case 5b passed with the fix removed.
@@ -137,7 +138,8 @@ err=""
 reason=$(field REASON "$out")
 grep -q 'could not reach' <<<"$reason" || err="$err reason=$reason"
 grep -q 'curl exit 7' <<<"$reason" || err="$err no-exit-code"
-note "1. a connect failure names the URL and curl's exit status" "$err"
+[[ $(field CURL "$out") == 7 ]] || err="$err serverCurlRc=$(field CURL "$out")"
+note "1. a connect failure names the URL and curl's exit status, also in serverCurlRc" "$err"
 
 # --- 2. HTTP error status -------------------------------------------------
 out=$(FAKE_CURL_RC=0 FAKE_CODE=500 FAKE_BODY="Internal Server Error" drive)
@@ -145,6 +147,7 @@ err=""
 [[ $(field RC "$out") == 1 ]] || err="rc=$(field RC "$out")"
 reason=$(field REASON "$out")
 grep -q 'HTTP 500' <<<"$reason" || err="$err reason=$reason"
+[[ $(field CURL "$out") == 0 ]] || err="$err serverCurlRc=$(field CURL "$out")"
 note "2. an HTTP >= 400 answer is reported as a status, not as its body" "$err"
 
 # --- 3. the GH-1380 case: 200 with an empty body --------------------------

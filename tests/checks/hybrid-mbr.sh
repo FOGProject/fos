@@ -53,6 +53,7 @@ export REAL_DD
 
 sed -e "s#/tmp/hybrid-lba0\.#$SANDBOX/hybrid-lba0.#g" \
     -e "s#/tmp/hybrid-src\.#$SANDBOX/hybrid-src.#g" \
+    -e "s#/tmp/original\.partitions#$SANDBOX/original.partitions#g" \
     "$REPO_LIB/partition-funcs.sh" > "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
@@ -144,6 +145,7 @@ STUB
 cat > "$STUBBIN/sfdisk" <<'STUB'
 #!/bin/bash
 echo "label: gpt"
+echo "/dev/sda1 : start=        2048, size=      204800"
 STUB
 chmod +x "$STUBBIN"/*
 export PATH="$STUBBIN:$PATH"
@@ -444,12 +446,11 @@ mklba0 "$EE" "$(entry 00 af 206848 614400)" "$EMPTY" "$EMPTY"
 getDiskFromPartition() { disk=/dev/sda; }
 resizeSfdiskPartition() { echo "resize $*" >> "$SANDBOX/fake.calls"; }
 restoreSfdiskPartitions() { echo "restore $*" >> "$SANDBOX/fake.calls"; }
-printf 'label: gpt\n' > "$img/d1.partitions"
-( type=up; resizePartition /dev/sda2 1000 "$img" >/dev/null 2>&1; restoreOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
+( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1; resizePartition /dev/sda2 1000 "$img" >/dev/null 2>&1; restoreOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
 assert "resizePartition and restoreOriginalPartitions accept a hybrid disk" \
     "$(cat "$SANDBOX/fake.calls" 2>/dev/null)|$(cat "$SANDBOX/errors" 2>/dev/null)" \
     "resize /dev/sda2 1000 $img
-restore /dev/sda $img/d1.partitions|"
+restore /dev/sda $SANDBOX/original.partitions|"
 
 # --- 6. deploy: restoreHybridMBR -------------------------------------------
 # "boot type" of MBR slot <n> of the disk image
