@@ -323,6 +323,20 @@ makeSwapSystem() {
             ;;
     esac
     [[ ! $parttype -eq 82 ]] && return
+    # The type of a partition is not proof: a LUKS partition can have 82 too. Only for
+    # what this deploy wrote: sgdisk -Z leaves the signatures of the old system in place,
+    # and a new swap partition can start on one of them.
+    if [[ " $restoredParts " == *" $part "* ]]; then
+        local holds=""
+        holds=$(blkid -p -s TYPE -o value "$part" 2>/dev/null)
+        # 8: more than one signature
+        [[ $? -eq 8 ]] && holds="more than one signature"
+        if [[ $holds != @(""|swap|swsuspend) ]]; then
+            echo " * $part has the partition type of swap, but it holds data ($holds). FOS keeps the data."
+            debugPause
+            return
+        fi
+    fi
     [[ -n $uuid ]] && option="-U $uuid"
     dots "Restoring swap partition"
     mkswap $option $part >/dev/null 2>&1
@@ -1316,6 +1330,7 @@ fillDiskWithPartitions() {
             sfdiskMinimumPartitionFileName "$imagePath" "$disk_number"
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
             sfdiskLegacyOriginalPartitionFileName "$imagePath" "$disk_number"
+            # luksPartRoom makes the same choice of files before the erase. Change both
             local filename="$sfdiskminimumpartitionfilename"
             local origname="$sfdiskoriginalpartitionfilename"
             local cmdtorun='fillSfdiskWithPartitions'

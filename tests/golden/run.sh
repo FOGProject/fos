@@ -97,6 +97,8 @@ generate() (
         echo "lvmFileName($ip,$dn,3)=$lvmfilename"
         lvmVgcfgFileName "$ip" "$dn" 3
         echo "lvmVgcfgFileName($ip,$dn,3)=$lvmvgcfgfilename"
+        luksImageFileName "$ip" "$dn" 3
+        echo "luksImageFileName($ip,$dn,3)=$luksimagefilename"
         lvmLVImageFileName "$ip" "$dn" 3 root
         echo "lvmLVImageFileName($ip,$dn,3,root)=$lvmlvimagefilename"
         type=up; mbrout=""

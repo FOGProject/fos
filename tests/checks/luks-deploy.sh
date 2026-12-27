@@ -107,7 +107,19 @@ for t in wipefs mkswap pvcreate vgcfgrestore vgchange pvresize lvextend; do
     double "$t" <<< "$note"
 done
 double udevadm <<< 'exit 0'
-grep -v '^handleError()\|^contentCleanup()\|^runPartprobe()\|^preparePartitions()\|^verifySelectedDisk()\|^mcConnectFirst()\|^writeImage()' "$S/doubles.sh" > "$S/doubles2.sh"
+# For makeSwapSystem: an MBR table with the type 82 for each partition, and what blkid
+# finds in one, from HOLDS
+double flock <<< 'shift; exec "$@"'
+double sfdisk <<'EOF'
+printf '/dev/sda%s : start=        2048, size=       79872, type=82\n' 1 2 3
+EOF
+mv "$S/bin/blkid" "$S/bin/blkid.type"
+double blkid <<'EOF'
+[[ $* == *"-s TYPE"* ]] || exec blkid.type "$@"
+[[ $HOLDS == many ]] && exit 8
+[[ -n $HOLDS ]] && echo "$HOLDS" || exit 2
+EOF
+grep -v '^handleError()\|^makeAllSwapSystems()\|^contentCleanup()\|^runPartprobe()\|^preparePartitions()\|^verifySelectedDisk()\|^mcConnectFirst()\|^writeImage()' "$S/doubles.sh" > "$S/doubles2.sh"
 cat >> "$S/doubles2.sh" <<'EOF'
 preparePartitions() { say PREPARE; }
 verifySelectedDisk() { say VERIFY; }
@@ -123,6 +135,7 @@ restoreSourceTableOnError() { :; }
 restoreHybridSourceOnError() { :; }
 fogBrokenLimits() { :; }
 getDiskFromPartition() { disk=/dev/sda; }
+hasGPT() { hasgpt=0; }
 EOF
 # The tables of the image: sda1 is the ESP, sda2 /boot, sda3 LUKS. 79872 sectors are 39 MiB
 table() {
@@ -200,7 +213,7 @@ check "the deploy ends" "$RC $(tail -n 1 <<< "$CALLS")" "0 END"
 json=$("$REALCRYPT" luksDump --dump-json-metadata "$S/dev/sda3")
 check "UUID and label" "$(blkid -p -s UUID -o value "$S/dev/sda3")|$(blkid -p -s LABEL -o value "$S/dev/sda3")" "$U|my \"disk\" ö"
 check "offset, sector size, cipher, key and slot" "$(jq -r '[.segments["0"].offset, .segments["0"].sector_size, .segments["0"].encryption, .keyslots["0"].key_size, .keyslots["0"].kdf.type, .keyslots["0"].af.hash, (.keyslots | length)] | join(" ")' <<< "$json")" "2097152 4096 aes-xts-plain64 64 argon2id sha256 1"
-check "the trial has the same settings as the partition" "$(grep luksFormat <<< "$CALLS" | sed 's# [^ ]*$##' | sort | uniq -c | wc -l)" 1
+check "the trial has the same settings as the partition" "$(grep luksFormat <<< "$CALLS" | sed 's# [^ ]*$##' | sort -u | wc -l)" 1
 printf '%s' "$SECRET" | "$REALCRYPT" open --test-passphrase --key-file=- "$S/dev/sda3"
 check "it opens with the new passphrase" $? 0
 check "the passphrase is nowhere, also not in the trace" "$(leak)|$(grep -c luksFormat "$S/trace")" "|0"
@@ -282,16 +295,23 @@ check "the third try counts" "$RC $(grep -c 'not the same\|empty passphrase' <<<
 
 echo "=== 3. Before the first write"
 image "$FS"
-deploy "" < /dev/null "New passphrase: " "a\n" "again: " "b\n" "New passphrase: " "a\n" "again: " "\n" "New passphrase: " "\n"
+deploy "" "New passphrase: " "a\n" "again: " "b\n" "New passphrase: " "a\n" "again: " "\n" "New passphrase: " "\n"
 refused "three tries that differ or are empty" "Three tries without the same passphrase twice."
-for t in funcs.sh; do sed 's/ 300 300$/ 0.4 0.4/' "$S/lib/$t" > "$S/lib/new" && cp "$S/lib/$t" "$S/lib/long" && mv "$S/lib/new" "$S/lib/$t"; done
+cp "$S/lib/funcs.sh" "$S/lib/long"
+sed 's/ 300 300$/ 0.4 0.4/' "$S/lib/long" > "$S/lib/funcs.sh"
 image "$FS"
 deploy ""
 refused "nobody types" "Nobody typed the new passphrase."
 image "$FS"
 deploy "" "New passphrase: " "$SECRET\n"
 refused "nobody types it again" "Nobody typed the new passphrase."
+image "$FS"
+deploy "" "New passphrase: " "a"
+refused "somebody does not finish" "Nobody finished typing the new passphrase (at most 512 characters in 10 minutes)."
 mv "$S/lib/long" "$S/lib/funcs.sh"
+image "$FS"
+deploy 'stty() { command stty "$@"; [[ $1 != -echo ]] || { echo READY; sleep 0.3; }; }' "" 'hold:a'
+refused "a stuck key" "A key of the keyboard is stuck, so nobody can type the new passphrase. Check the keyboard, then deploy again."
 image "$FS"
 deploy "mc=yes"
 refused "multicast" "Multicast cannot deploy this image. Cancel the session, then deploy it with unicast."
@@ -322,6 +342,15 @@ done
 image "$FS"
 PART=79871 deploy "imgPartitionType=3 nombr=1"
 refused "one partition, one sector too few" "The encrypted partition 3 needs 39 MiB"
+# All Disks: only disk 2 has a LUKS partition
+HEAD="LUKS 2 $U 32768 512 47112" image "$FS"
+mv "$S/image/d1p3.lvm" "$S/image/d2p3.lvm"
+sed 's/sda/sdb/' "$S/image/d1.partitions" > "$S/image/d2.partitions"
+deploy 'imgType=mpa disks="/dev/sda /dev/sdb"'
+refused "8 sectors too few on disk 2" "The encrypted partition 3 needs 40 MiB, but it has only 39 MiB on /dev/sdb."
+HEAD="LUKS 2 $U 32768 4096 47104" image "$FS"
+PART=79876 deploy "imgPartitionType=3 nombr=1"
+refused "a partition that is not a multiple of the sector size" "The size of partition 3 on /dev/sda is not a multiple of 4096 bytes, as its encryption needs."
 image "$FS"
 DISK_MIB=60 deploy ""
 refused "a disk that is too small (mps)" "The disk /dev/sda is too small for the image."
@@ -372,6 +401,32 @@ check "it does not close: the deploy fails" "$RC $(grep -c 'Could not close the 
 image "$FS"
 deploy 'preparePartitions() { say PREPARE; sed -i "s/ 32768 512/ 32768 --x/" "$S/image/d1p3.lvm"; }' "${NEW[@]}"
 check "the share changes the sidecar after the checks" "$RC $(grep -c 'changed during the deploy' <<< "$SCREEN") $(grep -c '^WRITE\|luksFormat.*sda3' <<< "$CALLS")" "1 1 0"
+for change in 'rm "$S/image/d1p3.lvm"' 'sed -i 1s/.*/LVMFORMAT\ 2/ "$S/image/d1p3.lvm"'; do
+    image "$FS"
+    deploy "preparePartitions() { say PREPARE; $change; }" "${NEW[@]}"
+    check "it is not LUKS any more: $change" "$RC $(grep -c 'The description of the encrypted partition /dev/sda3 changed during the deploy' <<< "$SCREEN") $(grep -c '^WRITE.*sda3\|pvcreate' <<< "$CALLS")" "1 1 0"
+done
+image "$FS"
+mv "$S/image/d1p3.lvm" "$S/later"
+deploy 'preparePartitions() { say PREPARE; mv "$S/later" "$S/image/d1p3.lvm"; }'
+check "it is LUKS only after the checks" "$RC $(grep -c 'changed during the deploy' <<< "$SCREEN") $(grep -c '^WRITE.*sda3\|cryptsetup' <<< "$CALLS")" "1 1 0"
+image "$FS"
+deploy 'preparePartitions() { say PREPARE; cp "$S/image/d1p3.lvm" "$S/image/d1p2.lvm"; }' "${NEW[@]}"
+check "the same next to a partition that was checked" "$RC $(grep -c 'encrypted partition /dev/sda2 changed during the deploy' <<< "$SCREEN") $(grep -c 'luksFormat.*sda' <<< "$CALLS")" "1 1 0"
+# swapcase <name> <mkswap for sda3> <in sda3>: sda3 has the type 82
+swapcase() {
+    touch "$S/image/d1.original.swapuuids"
+    HOLDS="$3" deploy "imgType=n" "${@:4}"
+    check "$1" "$RC $(grep '^mkswap.*sda3' <<< "$CALLS")" "0 $2"
+}
+export HOLDS
+image "$FS"; swapcase "type 82: a new container stays" "" crypto_LUKS "${NEW[@]}"
+image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: a raw LUKS image stays" "" crypto_LUKS
+image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: more than one signature stays" "" many
+image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: a swap image becomes swap, as before" "mkswap /dev/sda3" swap
+image "$FS"; rm "$S/image/d1p3.lvm"; swapcase "type 82: an image with nothing in it becomes swap, as before" "mkswap /dev/sda3" ""
+image "$FS"; rm "$S"/image/d1p3.*; swapcase "type 82: no file in the image, an old ext4 of the target becomes swap" "mkswap /dev/sda3" ext4
+HOLDS=""
 image "$FS"
 touch "$S/mapper/fogluks-sda9"
 deploy "" "${NEW[@]}"

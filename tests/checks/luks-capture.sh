@@ -243,6 +243,16 @@ FS btrfs d1p2.luks.img -"
     [[ $(grep -c '^mount -t btrfs -o ro,rescue=nologreplay,\(subvolid=5,\)\?nodev,nosuid,noexec ' <<< "$ARGS") -eq 2 ]] || add "mount: $(grep ^mount <<< "$ARGS")"
     note "btrfs, crypttab in ${where#fogluks-sda2}" "$why"
 done
+clean; luks sda2 one ext4 "$TAB1"
+# Only for the lines of this function. The rest stores to the share
+capture 'contentUpOn() { [[ ${FUNCNAME[1]} == checkSourceLuks ]]; }' "${KEY1[@]}"
+stored "$NEW"
+[[ $OUT == *"The image is NOT encrypted on the server."* && $OUT != *"(NFS)"* ]] || add "the line about NFS"
+note "over HTTPS: no line about NFS" "$why"
+clean; luks sda2 one ext4 "$TAB1"
+capture 'savePartclone() { [[ $1 == */fogluks-sda2 ]] && echo "OTHER" >> "$imagePath/d1p2.lvm"; }' "${KEY1[@]}"
+[[ $RC -eq 1 && $OUT == *"Could not store the description of the encrypted partition $SANDBOX/dev/sda2"* ]] || add "exit $RC"
+note "the sidecar on the share is not what FOS wrote" "$why"
 clean; luks sda2 one swap
 capture "" "${KEY1[@]}"
 stored "d1p1.img d1p2.img d1p2.lvm d1p2.lvm.vgcfg"
@@ -258,7 +268,7 @@ lvminside() {
 }
 lvminside
 capture "" "${KEY1[@]}"
-stored "d1p1.img d1p2.img d1p2.lvm d1p2.root.img"
+stored "d1p1.img d1p2.img d1p2.lvm d1p2.lvm.vgcfg d1p2.root.img"
 sidecar "${HEAD1/16384/8192}
 PV $PVID /dev/mapper/fogluks-sda2 2097152 2097152
 VG vg0 $PVID 8192
@@ -296,6 +306,15 @@ clean; luks sda2 one ext4; luks sda3 two ext4; T1=0.3
 capture ""
 [[ $(grep -c "$ASK" <<< "$OUT") -eq 1 && $FILES == "d1p1.img d1p2.img d1p3.img " ]] || add "asked $(grep -c "$ASK" <<< "$OUT") times, stored $FILES"
 note "nobody types: no second question" "$why"
+clean; luks sda2 one ext4; luks sda3 two ext4
+capture 'stty() { command stty "$@"; [[ $1 != -echo ]] || sleep 0.3; }' "Type the passphrase" "hold:a"
+[[ $RC -eq 0 && $FILES == "d1p1.img d1p2.img d1p3.img " && $OUT != *"$ASK"* ]] || add "exit $RC, stored $FILES"
+[[ $(grep -c '<warning reported: The encrypted partition .*/dev/sda[23] is copied whole.* Reason: a key of the keyboard is stuck\.>' <<< "$OUT") -eq 2 ]] || add "the reason: $(grep Reason <<< "$OUT")"
+note "a stuck key: as before, with a line" "$why"
+clean; luks sda2 one ext4
+capture 'stty() { command stty "$@"; [[ $1 != -echo ]] || sleep 0.3; }; drainLuksKeys() { [[ $((++drains)) -ne 3 ]]; }' "$ASK" "wrong\n"
+stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2 (at most 512 characters in 10 minutes), so the capture stops."
+note "a key gets stuck after a wrong passphrase: never a raw copy" "$why"
 clean; luks sda2 one ext4
 capture "" "$ASK" "\n"
 raw "Enter was pressed without a passphrase."
@@ -354,7 +373,14 @@ lvminside; PVCOUNT=2; inside "a second PV" "volume group vg0 spans 2 physical vo
 lvminside; LVS+=$'\n  pool thin,pool '; inside "a thin pool" "volume group vg0 contains non-linear volumes (thin/RAID/cache/snapshot)."
 lvminside vfat; inside "FAT in a volume" "FOS cannot store what is in it by its files (swap: vfat)."
 lvminside; LV_FAIL=vg0/swap; inside "a volume that cannot be activated" "FOS cannot read each volume in it."
-lvminside; inside_skip() { capture "skiplvm=1" "${KEY1[@]}"; raw "FOS cannot store what is in it by its files (fogluks-sda2: LVM2_member)."; note "after the passphrase: LVM with skiplvm=1" "$why"; }; inside_skip
+lvminside
+capture "skiplvm=1" "${KEY1[@]}"
+raw "FOS cannot store what is in it by its files (fogluks-sda2: LVM2_member)."
+note "after the passphrase: LVM with skiplvm=1" "$why"
+clean; luks sda2 one ext4 "$TAB1"; mkdir -p "$SANDBOX/roots/x/grub"; touch "$SANDBOX/roots/x/grub/grub.cfg"; ln -s "$SANDBOX/roots/x" "$SANDBOX/roots/fogluks-sda2/boot"
+capture "" "${KEY1[@]}"
+stored "$NEW"
+note "a symlink as /boot is not followed" "$why"
 
 echo "=== 4. Stops"
 clean; luks sda2 one ext4
@@ -363,11 +389,11 @@ stopped "Three wrong passphrases for $SANDBOX/dev/sda2, so the capture stops."
 note "three wrong passphrases" "$why"
 clean; luks sda2 one ext4; T2=0.4
 capture "" "$ASK" "a"
-stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2, so the capture stops."
+stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2 (at most 512 characters in 10 minutes), so the capture stops."
 note "somebody starts and goes away: never a raw copy" "$why"
 clean; luks sda2 one ext4; T2=0.4
 capture "" "$ASK" "wrong\n"
-stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2, so the capture stops."
+stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2 (at most 512 characters in 10 minutes), so the capture stops."
 note "somebody goes away after a wrong passphrase" "$why"
 clean; luks sda2 one ext4; OPEN_FAIL=1
 capture "" "${KEY1[@]}"
@@ -435,6 +461,13 @@ tab ok "root UUID=$U1"
 tab ok "root UUID=$U1 -"
 tab ok "root UUID=$U1 cryptkey luks,keyscript=decrypt_keyctl"
 tab "(fixate-volume-key= in /etc/crypttab)" "root UUID=$U1 none luks,fixate-volume-key=abc"
+tab "only with one key slot (key-slot= or keyslot= in /etc/crypttab). A clone has its passphrase in slot 0" "root UUID=$U1 none luks,key-slot=1,discard"
+tab "only with one key slot" "root UUID=$U1 none keyslot=2"
+tab ok "root UUID=$U1 none luks,keyslot=0,discard"
+tab ok "root UUID=$U1 none luks,key-slot=0"
+tab "with a script (keyscript= in /etc/crypttab)" "root UUID=$U1 none luks,keyscript=/lib/x,discard"
+tab "with a script" "root UUID=$U1 cryptkey luks,keyscript=/x/not_decrypt_keyctl"
+tab ok "root UUID=$U1 cryptkey luks,keyscript=/lib/cryptsetup/scripts/decrypt_keyctl,discard"
 tab unknown "data UUID=$U2 /etc/key luks"
 tab unknown "#root UUID=$U1 /etc/key luks"
 clean; luks sda2 one ext4 "$TAB1"; mkdir -p "$SANDBOX/roots/x"; mv "$SANDBOX/roots/fogluks-sda2/etc/crypttab" "$SANDBOX/roots/x/"; ln -s "$SANDBOX/roots/x/crypttab" "$SANDBOX/roots/fogluks-sda2/etc/crypttab"

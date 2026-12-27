@@ -20,9 +20,10 @@ with another UUID does not start.
 stored. It then stores the file systems inside LUKS2, each with its own partclone. A deploy
 makes a new container (`cryptsetup luksFormat`) with a new passphrase, typed twice.
 
-**Nobody there means the raw copy of before**, after 60 seconds or with Enter, with a line
-in the task log. The first key ends that limit. From then on, a wrong passphrase or a long
-pause stops the capture. It never becomes a raw copy that nobody asked for.
+**Nobody there means the raw copy of before**, after 60 seconds, with Enter or with a stuck
+key, with a line in the task log. The first key ends that limit. From then on, a wrong
+passphrase, a long pause, 512 characters or 10 minutes stop the capture. It never becomes a
+raw copy that nobody asked for.
 
 **The LUKS partition of the source is never written to.**
 - cryptsetup repairs a damaged header copy with each command, `luksDump`, `open --readonly`
@@ -33,23 +34,26 @@ pause stops the capture. It never becomes a raw copy that nobody asked for.
 
 **The passphrase is only in shell variables of FOS.** cryptsetup reads it from the `printf`
 builtin. It is never an argument (`handleError` prints those), a file or a here-string.
-xtrace is off while it is known. `handleError` forgets it first.
+xtrace and `set -a` are off while it is known. `handleError` forgets it first.
 
 **A deploy finds each problem before the first write.** `prepareLuksDeploy` checks the
 sidecar, the size and the passphrase, and makes a trial container in memory. Nobody there,
-or multicast, stops the deploy. There is no deploy without encryption.
+or multicast, stops the deploy. There is no deploy without encryption: `restorePartition`
+stops when the sidecar is not of the kind that was checked. `makeSwapSystem` leaves data
+alone that the deploy wrote: a LUKS partition can have the type of swap.
 
 **The key settings are fixed, not from the image.** A computer that can write to the share
 could make them weak. They are the defaults of cryptsetup. Less than 64 MiB for argon2id
 stops the deploy.
 
 **FOS copies raw, with the reason, what it cannot make again:** LUKS1, another cipher,
-dm-integrity, OPAL, an unfinished reencrypt, no argon2id key, an unknown header flag, a
-partition that GRUB opens, thin or RAID volumes, a second PV, btrfs on several devices, and
-each other type inside.
+dm-integrity, OPAL, an unfinished reencrypt, no argon2id key or one that is not the typed
+one, a header with an unknown flag, an unusual data offset or an error, a partition that GRUB
+opens, thin or RAID volumes, a second PV, a volume group that is empty or that FOS cannot
+activate, LVM with `skiplvm=1`, btrfs on several devices, and each other type inside.
 
-**A key file in `/etc/crypttab` stops the capture.** The key file does not open the new
-container, and Debian then never asks for a passphrase.
+**What would keep a clone from starting stops the capture:** in `/etc/crypttab` a key file,
+`fixate-volume-key=`, a key slot other than 0, or a `keyscript=` other than `decrypt_keyctl`.
 
 The sidecar `d<N>p<M>.lvm`, with a strict pattern for each line (`readLuksSidecar`):
 
@@ -69,11 +73,10 @@ so an older FOS fails and does not leave the partition empty.
 
 ## Considered options
 
-- **The passphrase in the web interface.** The server would keep it. Not in this version.
+- **The passphrase in the web interface.** The server would keep it. Not now.
 - **Keep the volume key.** Each clone could then open the disk of each other. Rejected.
 - **A new UUID.** FOS would have to change crypttab and the initramfs. Rejected.
-- **Replay the journal on a layer (ADR-0029).** It needs memory, and LVM sees the PV twice.
-  Somebody is at the computer and can start Linux. Rejected.
+- **Replay the journal on a layer (ADR-0029).** LVM would see the PV twice. Rejected.
 
 ## Consequences
 
@@ -83,5 +86,4 @@ so an older FOS fails and does not leave the partition empty.
 - TPM, FIDO2 and recovery keys are not in the image. Both tasks say so.
 - The partition does not grow or shrink. In a larger one, LVM gets the free space.
 - FOS does not see a crypttab outside LUKS, `rd.luks.key=`, or an old initramfs.
-- Tests: `luks-prompt.sh`, `luks-deploy.sh`, `luks-capture.sh`, `luks-config.sh`. The
-  mapping needs root, so a VM proves that a clone starts.
+- Tests: `tests/checks/luks-*.sh`. A mapping needs root, so a VM proves that a clone starts.

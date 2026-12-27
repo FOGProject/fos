@@ -962,25 +962,41 @@ checkCaptureBitlocker() {
 # from the printf builtin. It never goes into an argument, a file or a here-string, and
 # handleError prints the arguments of a function, so it is not one of those either.
 #
-# luksReady: startLuksPass ran, so the names above are safe to use
-# luksTrace: xtrace was on before
-# luksTty:   the modes of the terminal before the prompt, empty for no prompt
-# luksOpen:  the name of the mapping that is open now, empty for none
-# luksParts: the partitions that a capture stores by what is inside
-# luksTabs:  the text of each crypttab in them
+# Secret, from startLuksPass to forgetLuksPass:
+# luksPass:      the passphrase of each partition (capture), or [new] for the first of
+#                the two new ones (deploy)
+# luksTyped:     what askLuksPass read last. openLuks and formatLuks use it
+# luksKey:       the last key
+#
+# Not secret:
+# luksInfo:      the first lines of the sidecar of each partition (capture)
+# luksReady:     startLuksPass ran, so the names above are safe to use
+# luksShell:     the options of the shell that startLuksPass turned off
+# luksTty:       the modes of the terminal before the prompt, empty for no prompt
+# luksOldTrap:   the INT trap before the prompt
+# luksOpen:      the name of the mapping that is open now, empty for none
+# luksMap:       the device of the mapping that openLuks opened last
+# luksOptions:   options of cryptsetup, from luksFlagOptions
+# luksParts:     the partitions that are stored by what is inside: /dev/sda3 at a
+#                capture, d1p3 at a deploy
+# luksCrypttabs: the text of each crypttab in them (capture)
+# readLuksSidecar sets luksUuid, luksOffset, luksSector, luksInner, luksLabel, luksOther,
+# luksTabState, luksFs, luksImage and luksSwap
 luksReady=""
-luksTrace=""
+luksShell=""
 luksTty=""
 luksOpen=""
 luksParts=""
-luksTabs=""
+luksCrypttabs=""
 # Makes the names of the passphrase empty and local to this shell. A kernel argument
-# exports its name, and then each child process would get the passphrase.
+# exports its name, and set -a exports each name. Then each child process would get the
+# passphrase.
 startLuksPass() {
     [[ -n $luksReady ]] && return 0
     local name=""
-    [[ $- == *x* ]] && luksTrace=1
-    set +x
+    [[ $- == *x* ]] && luksShell="x"
+    [[ $- == *a* ]] && luksShell="a$luksShell"
+    set +xa
     for name in luksPass luksTyped luksKey luksInfo; do
         contentNamePlain "$name" allowx || handleError "A kernel argument locks the name $name, so FOS cannot keep a passphrase secret. Remove that argument, then try again. (${FUNCNAME[0]})\n   Args Passed: $*"
         unset "$name"
@@ -991,15 +1007,20 @@ startLuksPass() {
 # Forgets each passphrase. handleError runs it, so it must not call handleError.
 forgetLuksPass() {
     endLuksPrompt
-    [[ -z $luksReady$luksTrace ]] && return 0
+    [[ -z $luksReady$luksShell ]] && return 0
     unset luksPass luksTyped luksKey 2>/dev/null
     luksReady=""
-    [[ -n $luksTrace ]] && set -x
-    luksTrace=""
+    [[ -n $luksShell ]] && set "-$luksShell"
+    luksShell=""
 }
-# Drops what is typed already, so no key of a passphrase reaches the next reader
+# Drops what is typed already, so no key of a passphrase reaches the next reader. Returns
+# 1 when keys still come after 2 seconds: a key is stuck, or something lies on it.
 drainLuksKeys() {
-    while IFS= read -rsN1 -t 0.05 luksKey; do :; done
+    local end=$((${EPOCHREALTIME/[.,]/} + 2000000))
+    while IFS= read -rsN1 -t 0.05 luksKey; do
+        [[ ${EPOCHREALTIME/[.,]/} -lt $end ]] || return 1
+    done
+    return 0
 }
 # Puts the terminal and the old INT trap back
 endLuksPrompt() {
@@ -1011,8 +1032,11 @@ endLuksPrompt() {
     eval "$luksOldTrap"
 }
 # Reads a passphrase into luksTyped and shows nothing. Returns 0 for a passphrase, 1 for
-# Enter alone, 2 when nobody is there (no key in time, or no console), and 3 when
-# somebody started to type and did not finish.
+# Enter alone, 2 when nobody is there (no key in time, or no console), 3 when somebody
+# started to type and did not finish, and 4 when a key was stuck before the prompt.
+#
+# A key that gets stuck later must end too. So there are at most 512 bytes, the limit of
+# cryptsetup itself, and 10 minutes for one prompt.
 #
 # It reads key by key: in line mode, a read that ends by its limit loses the text and
 # turns the echo on again. So it also handles Backspace and Ctrl-U itself.
@@ -1026,15 +1050,24 @@ askLuksPass() {
     local limit="$2"
     local begun=""
     local status=0
+    local end=$((SECONDS + 600))
+    local left=0
     luksTyped=""
     luksOldTrap=$(trap -p INT)
     # No terminal, no person
     luksTty=$(stty -g 2>/dev/null) || return 2
     trap 'endLuksPrompt; echo; kill -INT $BASHPID' INT
     stty -echo -icanon min 1 time 0
-    drainLuksKeys
+    if ! drainLuksKeys; then
+        endLuksPrompt
+        return 4
+    fi
     echo -n "$1"
     while :; do
+        left=$((end - SECONDS))
+        # A limit of 0 would read nothing and succeed
+        [[ $left -gt 0 ]] || { status=1; break; }
+        [[ ${limit%.*} -lt $left ]] || limit="$left"
         IFS= read -rsN1 -t "$limit" luksKey
         status=$?
         # Ctrl-C ended the prompt, and the old trap did not end FOS
@@ -1057,6 +1090,7 @@ askLuksPass() {
                 luksTyped=""
                 ;;
             *)
+                [[ ${#luksTyped} -lt 512 ]] || { status=1; break; }
                 luksTyped+="$luksKey"
                 ;;
         esac
@@ -1119,6 +1153,13 @@ luksNote() {
     reportToServer warning "$1"
     debugPause
 }
+# Says that a partition is copied whole, and why
+#
+# $1 is the partition
+# $2 is the reason
+luksRaw() {
+    luksNote "The encrypted partition $1 is copied whole, so each clone has the encryption key and the passphrase of this computer. Reason: $2."
+}
 # Sets luksOptions to the options of cryptsetup open for the flags in a LUKS header.
 # Returns 1 for a flag that FOS does not know.
 #
@@ -1164,6 +1205,7 @@ luksHeader() {
 checkSourceLuks() {
     local part=""
     local part_number=0
+    # Why FOS does not ask any more. checkLuksPart sets it
     local luksNobody=""
     for part in "$@"; do
         getPartitionNumber "$part"
@@ -1187,7 +1229,6 @@ checkLuksPart() {
     local part="$1"
     local reason="" header="" offset="" sector="" flags="" slots="" tokens=""
     local key="" status=0 try=0 slot="" label=""
-    local clones="is copied whole, so each clone has the encryption key and the passphrase of this computer. Reason:"
     if blkid -po udev "$part" | grep -q '^ID_FS_VERSION=1$'; then
         reason="it is LUKS version 1"
     else
@@ -1200,7 +1241,7 @@ checkLuksPart() {
         fi
     fi
     if [[ -n $reason ]]; then
-        luksNote "The encrypted partition $part $clones $reason."
+        luksRaw "$part" "$reason"
         return 0
     fi
     startLuksPass
@@ -1225,14 +1266,15 @@ checkLuksPart() {
             fi
             status=$?
         fi
-        if [[ $status -eq 3 || $status -eq 2 && $try -gt 1 ]]; then
-            handleError "Nobody finished typing the passphrase for $part, so the capture stops. Capture again. For a raw copy, press Enter at the passphrase, or type nothing. (${FUNCNAME[0]})\n   Args Passed: $*"
-        elif [[ $status -eq 2 ]]; then
-            luksNobody=1
-            luksNote "The encrypted partition $part $clones nobody typed its passphrase."
+        if [[ $status -eq 3 || $status -ge 2 && $try -gt 1 ]]; then
+            handleError "Nobody finished typing the passphrase for $part (at most 512 characters in 10 minutes), so the capture stops. Check that no key of the keyboard is stuck, then capture again. For a raw copy, press Enter at the passphrase, or type nothing. (${FUNCNAME[0]})\n   Args Passed: $*"
+        elif [[ $status -ge 2 ]]; then
+            [[ $status -eq 4 ]] && luksNobody="a key of the keyboard is stuck"
+            luksNobody="${luksNobody:-nobody typed its passphrase}"
+            luksRaw "$part" "$luksNobody"
             return 0
         elif [[ $status -eq 1 ]]; then
-            luksNote "The encrypted partition $part $clones Enter was pressed without a passphrase."
+            luksRaw "$part" "Enter was pressed without a passphrase"
             return 0
         fi
         openLuks "$part" --readonly
@@ -1256,7 +1298,7 @@ FLAGS ${flags:--}
 OTHERKEYS $((slots - 1))"
     closeLuks || handleError "Could not close the encrypted partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
     if [[ -n $reason ]]; then
-        luksNote "The encrypted partition $part $clones $reason."
+        luksRaw "$part" "$reason"
         return 0
     fi
     luksParts="$luksParts $part"
@@ -1268,10 +1310,10 @@ OTHERKEYS $((slots - 1))"
 # $1 is the partition
 # $2 is the exit code
 luksOpenFailed() {
-    handleError "FOS could not open the encrypted partition $1. This is not a wrong passphrase (cryptsetup exit code $2). (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    handleError "FOS could not open the encrypted partition $1. This is not a wrong passphrase (cryptsetup exit code $2). Restart the computer, then capture again. If it fails again, press Enter at the passphrase for a raw copy. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
 }
 # Looks into the open mapping. Sets reason when FOS cannot make the inside again, adds
-# each crypttab to luksTabs, and stops when Linux was not shut down cleanly.
+# each crypttab to luksCrypttabs, and stops when Linux was not shut down cleanly.
 #
 # $1 is the partition
 lookInsideLuks() {
@@ -1324,8 +1366,8 @@ lookInsideLuks() {
     fi
     closeSourceVolumes
 }
-# Mounts a file system of the source read-only. Adds its crypttab to luksTabs, and sets
-# reason when GRUB starts from it. When it does not mount, nothing is known, and the
+# Mounts a file system of the source read-only. Adds its crypttab to luksCrypttabs, and
+# sets reason when GRUB starts from it. When it does not mount, nothing is known, and the
 # capture warns later. No symlink is followed: it would lead into FOS.
 #
 # $1 is the device
@@ -1339,7 +1381,7 @@ readLuksRoot() {
     mount -t "$2" -o "$3,nodev,nosuid,noexec" "$1" /tmp/fogluks >/dev/null 2>&1 || return 0
     for dir in /tmp/fogluks$4; do
         [[ -d $dir && ! -L $dir ]] || continue
-        [[ -f $dir/etc/crypttab && ! -L $dir/etc/crypttab && ! -L $dir/etc ]] && luksTabs="$luksTabs$(head -c 65536 "$dir/etc/crypttab" | tr -d '\0')"$'\n'
+        [[ -f $dir/etc/crypttab && ! -L $dir/etc/crypttab && ! -L $dir/etc ]] && luksCrypttabs="$luksCrypttabs$(head -c 65536 "$dir/etc/crypttab" | tr -d '\0')"$'\n'
         # The second pattern is for a volume that is /boot itself
         for grub in "$dir"/boot/grub*/grub.cfg "$dir"/grub*/grub.cfg; do
             [[ -f $grub && ! -L $grub && ! -L ${grub%/*} && ! -L $dir/boot ]] && reason="GRUB opens it to start Linux"
@@ -1347,8 +1389,9 @@ readLuksRoot() {
     done
     umount /tmp/fogluks >/dev/null 2>&1 || handleError "Could not unmount $1 (${FUNCNAME[0]})\n   Args Passed: $*"
 }
-# Stops the capture when Linux opens the partition with a key file. The clone has a new
-# key, so it would not start. Adds the result to luksInfo.
+# Stops the capture when a clone would not start: Linux opens the partition with a key
+# file, a script, one fixed volume key or another key slot than 0. The clone has a new
+# key, and only in slot 0. Adds the result to luksInfo.
 #
 # $1 is the partition
 checkLuksCrypttab() {
@@ -1357,7 +1400,7 @@ checkLuksCrypttab() {
     local uuid=$(blkid -p -s UUID -o value "$part")
     local label=$(blkid -p -s LABEL -o value "$part")
     local partuuid=$(blkid -p -s PART_ENTRY_UUID -o value "$part")
-    local again="Or press Enter at the passphrase for a raw copy."
+    local again="rebuild the initramfs (update-initramfs -u -k all or dracut -f --regenerate-all), then capture again. Or press Enter at the passphrase for a raw copy."
     # Not on stdin: the pause of handleError in a debug task reads the keyboard
     while read -r -u 3 name source key options _; do
         [[ -z $source || $name == \#* ]] && continue
@@ -1382,10 +1425,14 @@ checkLuksCrypttab() {
                 ;;
         esac
         state="ok"
-        [[ $options == *fixate-volume-key=* ]] && handleError "Linux opens $part only with its present key (fixate-volume-key= in /etc/crypttab). A clone has a new key and would not start. Remove that option from /etc/crypttab, rebuild the initramfs (update-initramfs -u -k all or dracut -f --regenerate-all), then capture again. $again (${FUNCNAME[0]})\n   Args Passed: $*"
-        # With this keyscript the field is only a name for the passphrase
-        [[ $key == @(""|none|-) || $options == *keyscript=*decrypt_keyctl* ]] || handleError "Linux opens $part with the key file ${key//\\/}. A clone has a new key and would not start. Set the key to none in /etc/crypttab, rebuild the initramfs (update-initramfs -u -k all or dracut -f --regenerate-all), then capture again. $again (${FUNCNAME[0]})\n   Args Passed: $*"
-    done 3<<< "$luksTabs"
+        options=",$options,"
+        [[ $options == *,fixate-volume-key=* ]] && handleError "Linux opens $part only with its present key (fixate-volume-key= in /etc/crypttab). A clone has a new key and would not start. Remove that option from /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        # systemd writes key-slot=, Debian keyslot=
+        [[ $options == *,key?(-)slot=!(0|*,*),* ]] && handleError "Linux opens $part only with one key slot (key-slot= or keyslot= in /etc/crypttab). A clone has its passphrase in slot 0 and would not start. Remove that option from /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        # decrypt_keyctl asks for the passphrase, and the key is only a name for it
+        [[ $options == *,keyscript=!(?(*/)decrypt_keyctl|*,*),* ]] && handleError "Linux opens $part with a script (keyscript= in /etc/crypttab). A clone has a new key and would not start. Remove that option and set the key to none in /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        [[ $key == @(""|none|-) || $options == *,keyscript=* ]] || handleError "Linux opens $part with the key file ${key//\\/}. A clone has a new key and would not start. Set the key to none in /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+    done 3<<< "$luksCrypttabs"
     luksInfo[$part]="${luksInfo[$part]}
 CRYPTTAB $state"
     [[ $state == ok ]] || luksNote "FOS found no line for $part in /etc/crypttab of the encrypted partitions. If Linux opens it with a key file, a clone does not start."
@@ -1403,11 +1450,13 @@ saveLuksPartition() {
     local part_number=0
     local lvmfilename=""
     local lvmvgcfgfilename=""
+    local luksimagefilename=""
     local fstype=""
     local uuid=""
     getPartitionNumber "$part"
     lvmFileName "$imagePath" "$disk_number" "$part_number"
     lvmVgcfgFileName "$imagePath" "$disk_number" "$part_number"
+    luksImageFileName "$imagePath" "$disk_number" "$part_number"
     luksTyped="${luksPass[$part]}"
     openLuks "$part" --readonly || luksOpenFailed "$part" $?
     echo "LUKSFORMAT 1
@@ -1415,6 +1464,8 @@ ${luksInfo[$part]}" > "$lvmfilename"
     # An older FOS reads this file instead, and its deploy fails. Without the file it
     # would leave the partition empty and report a success.
     echo "This image needs a newer FOS" > "$imagePath/d${disk_number}p${part_number}.img"
+    # An older FOS stops with a wrong message when this file is missing. LVM fills it
+    : > "$lvmvgcfgfilename"
     fsTypeSetting "$luksMap"
     case $fstype in
         lvm)
@@ -1425,19 +1476,17 @@ ${luksInfo[$part]}" > "$lvmfilename"
             echo "FS swap - ${uuid:--}" >> "$lvmfilename"
             ;;
         *)
-            echo "FS $fstype d${disk_number}p${part_number}.luks.img -" >> "$lvmfilename"
-            savePartclone "$luksMap" "$imagePath/d${disk_number}p${part_number}.luks.img" "$fstype"
+            echo "FS $fstype ${luksimagefilename##*/} -" >> "$lvmfilename"
+            savePartclone "$luksMap" "$luksimagefilename" "$fstype"
             ;;
     esac
-    # An older FOS stops with a wrong message when this file is missing
-    [[ $fstype == lvm ]] || : > "$lvmvgcfgfilename"
     # On a full share it is empty or cut
     readLuksSidecar "$lvmfilename" || handleError "Could not store the description of the encrypted partition $part (${FUNCNAME[0]})\n   Args Passed: $*"
     closeLuks || handleError "Could not close the encrypted partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
 }
 # Reads the sidecar of a LUKS partition into the variables luks*. Returns 1 when a field
 # is not exactly as expected: any computer can write to the share, and the values
-# become arguments.
+# become arguments. It reads the file once, so it uses the text that it checked.
 #
 # $1 is the sidecar
 readLuksSidecar() {
@@ -1446,17 +1495,18 @@ readLuksSidecar() {
     local uuid="[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
     local lvmid="[A-Za-z0-9]{6}(-[A-Za-z0-9]{4}){5}-[A-Za-z0-9]{6}"
     local name="[A-Za-z0-9_+.][A-Za-z0-9_+.-]*"
-    local tags=$(awk '{printf "%s ", $1}' "$1" 2>/dev/null)
+    local text=$(tr -d '\0' 2>/dev/null < "$1")
+    local tags=$(awk '{printf "%s ", $1}' <<< "$text")
     local label=""
     local flags=""
     [[ $tags =~ ^"LUKSFORMAT LUKS LABEL FLAGS OTHERKEYS CRYPTTAB "("FS "|"PV VG "("LV ")+)$ ]] || return 1
-    ! grep -qvxE "LUKSFORMAT 1|LUKS 2 $uuid $number (512|1024|2048|4096) $number|LABEL (-|[A-Za-z0-9+/]+={0,2})|FLAGS (-|[a-z_,-]+)|OTHERKEYS [0-9]{1,2}|CRYPTTAB (ok|unknown)|FS ((extfs|xfs|btrfs) d[0-9]+p[0-9]+\.luks\.img -|swap - (-|$uuid))|PV $lvmid /dev/mapper/fogluks-[a-z0-9]+ $number $number|VG $name $lvmid $number|LV $name $lvmid $number $number ((extfs|xfs|btrfs) d[0-9]+p[0-9]+\.$name\.img -|swap - (-|$uuid))" "$1" || return 1
-    read -r _ _ luksUuid luksOffset luksSector luksInner < <(grep '^LUKS ' "$1")
-    read -r _ label < <(grep '^LABEL ' "$1")
-    read -r _ flags < <(grep '^FLAGS ' "$1")
-    read -r _ luksOther < <(grep '^OTHERKEYS ' "$1")
-    read -r _ luksTab < <(grep '^CRYPTTAB ' "$1")
-    read -r _ luksFs luksImage luksSwap < <(grep '^FS ' "$1")
+    ! grep -qvxE "LUKSFORMAT 1|LUKS 2 $uuid $number (512|1024|2048|4096) $number|LABEL (-|[A-Za-z0-9+/]+={0,2})|FLAGS (-|[a-z_,-]+)|OTHERKEYS [0-9]{1,2}|CRYPTTAB (ok|unknown)|FS ((extfs|xfs|btrfs) d[0-9]+p[0-9]+\.luks\.img -|swap - (-|$uuid))|PV $lvmid /dev/mapper/fogluks-[a-z0-9]+ $number $number|VG $name $lvmid $number|LV $name $lvmid $number $number ((extfs|xfs|btrfs) d[0-9]+p[0-9]+\.$name\.img -|swap - (-|$uuid))" <<< "$text" || return 1
+    read -r _ _ luksUuid luksOffset luksSector luksInner < <(grep '^LUKS ' <<< "$text")
+    read -r _ label < <(grep '^LABEL ' <<< "$text")
+    read -r _ flags < <(grep '^FLAGS ' <<< "$text")
+    read -r _ luksOther < <(grep '^OTHERKEYS ' <<< "$text")
+    read -r _ luksTabState < <(grep '^CRYPTTAB ' <<< "$text")
+    read -r _ luksFs luksImage luksSwap < <(grep '^FS ' <<< "$text")
     [[ $luksOffset -ge 2048 && $luksOffset -le 131072 && $((luksOffset % 8)) -eq 0 ]] || return 1
     [[ $((luksInner * 512 % luksSector)) -eq 0 ]] || return 1
     luksLabel=""
@@ -1480,28 +1530,34 @@ prepareLuksDeploy() {
     [[ $imgPartitionType == mbr || $imgType == dd || ! -d $imagePath ]] && return 0
     local nothing="This deploy wrote nothing to the disk."
     local targets="$hd"
-    local disk="" file="" room="" status=0 try=0 memory=0
+    local disk="" file="" format="" room="" status=0 try=0 memory=0
     local disk_number=0
     local number=0
     local sidecars=()
+    # imageDiskNeed reads it. Empty: only All Disks images have the size of the old disk,
+    # and checkImageDisks has compared it already
     local size=()
     [[ $imgType == mpa ]] && targets="$disks"
     for disk in $targets; do
         disk_number=$((disk_number + 1))
         for file in "$imagePath/d${disk_number}p"*.lvm; do
-            [[ $(head -n 1 "$file" 2>/dev/null) == LUKSFORMAT* ]] || continue
+            format=$(head -n 1 "$file" 2>/dev/null)
+            [[ $format == LUKSFORMAT* ]] || continue
             number="${file##*p}"
             number="${number%.lvm}"
             [[ $imgPartitionType != all && $imgPartitionType != "$number" ]] && continue
             [[ $mc == yes ]] && handleError "Multicast cannot deploy this image. Cancel the session, then deploy it with unicast. $nothing (${FUNCNAME[0]})"
-            [[ $(head -n 1 "$file") == "LUKSFORMAT 1" ]] || handleError "A newer FOS captured the encrypted partition $number of this image. Update FOS, then deploy again. $nothing (${FUNCNAME[0]})"
+            [[ $format == "LUKSFORMAT 1" ]] || handleError "A newer FOS captured the encrypted partition $number of this image. Update FOS, then deploy again. $nothing (${FUNCNAME[0]})"
             readLuksSidecar "$file" || handleError "The description of the encrypted partition $number (${file##*/}) is not valid. Capture the image again. $nothing (${FUNCNAME[0]})"
             [[ $nombr -eq 1 ]] || validateImageSectorSize "$disk" "$disk_number" "$imagePath" check
             [[ $nombr -eq 1 || $imgType == [Nn] || $(blockdev --getsize64 "$disk") -ge $(imageDiskNeed "$disk_number") ]] || handleError "The disk $disk is too small for the image. Use a larger disk. $nothing (${FUNCNAME[0]})"
             room=$(luksPartRoom "$disk" "$disk_number" "$number")
             [[ $room =~ ^[0-9]+$ ]] || handleError "FOS cannot tell how large partition $number is on $disk, or the image does not fit. Use a disk as large as the one of the image. $nothing (${FUNCNAME[0]})"
             [[ $room -ge $((luksOffset + luksInner)) ]] || handleError "The encrypted partition $number needs $(((luksOffset + luksInner + 2047) / 2048)) MiB, but it has only $((room / 2048)) MiB on $disk. Use a larger partition or disk. $nothing (${FUNCNAME[0]})"
+            # cryptsetup refuses to open it otherwise, and that is after the erase
+            [[ $(((room - luksOffset) * 512 % luksSector)) -eq 0 ]] || handleError "The size of partition $number on $disk is not a multiple of $luksSector bytes, as its encryption needs. Change the size of the partition, then deploy again. $nothing (${FUNCNAME[0]})"
             sidecars+=("$file")
+            luksParts="$luksParts d${disk_number}p$number"
         done
     done
     [[ ${#sidecars[@]} -eq 0 ]] && return 0
@@ -1520,17 +1576,19 @@ prepareLuksDeploy() {
         elif [[ $status -eq 1 ]]; then
             echo " * An empty passphrase is not possible."
         fi
-        [[ $status -gt 1 ]] && handleError "Nobody typed the new passphrase. An image with an encrypted partition needs a person at the computer. $nothing (${FUNCNAME[0]})"
+        [[ $status -eq 4 ]] && handleError "A key of the keyboard is stuck, so nobody can type the new passphrase. Check the keyboard, then deploy again. $nothing (${FUNCNAME[0]})"
+        [[ $status -eq 3 ]] && handleError "Nobody finished typing the new passphrase (at most 512 characters in 10 minutes). Check that no key of the keyboard is stuck, then deploy again. $nothing (${FUNCNAME[0]})"
+        [[ $status -eq 2 ]] && handleError "Nobody typed the new passphrase. An image with an encrypted partition needs a person at the computer. $nothing (${FUNCNAME[0]})"
         [[ $try -ge 3 ]] && handleError "Three tries without the same passphrase twice. $nothing Deploy again. (${FUNCNAME[0]})"
     done
     # The same command on a file: what fails here would fail after the erase
     dots "Testing the encryption"
     for file in "${sidecars[@]}"; do
         rm -f /tmp/fogluks.trial
-        readLuksSidecar "$file" && truncate -s $((luksOffset * 512 + 1048576)) /tmp/fogluks.trial && formatLuks /tmp/fogluks.trial || handleError "This computer cannot make the encrypted partition. $nothing (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)"
+        readLuksSidecar "$file" && truncate -s $((luksOffset * 512 + 1048576)) /tmp/fogluks.trial && formatLuks /tmp/fogluks.trial || handleError "This computer cannot make the encrypted partition. $nothing Restart the computer, then deploy again. If it fails again, the text below says why. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)"
         memory=$(cryptsetup luksDump --dump-json-metadata /tmp/fogluks.trial 2>/dev/null | jq -r '.keyslots["0"].kdf.memory')
         rm -f /tmp/fogluks.trial
-        [[ $memory =~ ^[0-9]+$ && $memory -ge 65536 ]] || handleError "This computer has too little free memory to protect the passphrase well. $nothing (${FUNCNAME[0]})"
+        [[ $memory =~ ^[0-9]+$ && $memory -ge 65536 ]] || handleError "This computer has too little free memory to protect the passphrase well. $nothing Use a computer with more memory, or an image without an encrypted partition. (${FUNCNAME[0]})"
     done
     echo "Done"
     [[ $memory -lt 524288 ]] && echo " * The passphrase protection uses $((memory / 1024)) MiB of memory, less than normal."
@@ -1559,7 +1617,7 @@ luksPartRoom() {
     fi
     sfdiskOriginalPartitionFileName "$imagePath" "$2"
     if [[ $imgType == [Nn] ]]; then
-        # As fillDiskWithPartitions does it, which runs after the erase
+        # The same choice of files as in fillDiskWithPartitions, which runs after the erase
         fixedSizePartitionsFileName "$imagePath" "$2"
         [[ -r $fixed_size_file ]] && fixed=$(tr -d '\0' < "$fixed_size_file")
         sfdiskMinimumPartitionFileName "$imagePath" "$2"
@@ -1621,7 +1679,7 @@ restoreLuksPartition() {
     esac
     closeLuks || handleError "Could not close the encrypted partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
     [[ $luksOther -gt 0 ]] && luksNote "The captured computer had $luksOther more key slots on $part (TPM, FIDO2, recovery or another passphrase). Set them up again on this computer."
-    [[ $luksTab == ok ]] || luksNote "The capture could not check /etc/crypttab for $part. If Linux opens it with a key file, this computer does not start."
+    [[ $luksTabState == ok ]] || luksNote "The capture could not check /etc/crypttab for $part. If Linux opens it with a key file, this computer does not start."
     return 0
 }
 # Sets lvmReadOnly to the option that activates the volumes of a group read-only when
@@ -7496,6 +7554,12 @@ lvmVgcfgFileName() {
     lvmFileName "$1" "$2" "$3"
     lvmvgcfgfilename="${lvmfilename}.vgcfg"
 }
+# The file system in a LUKS partition
+luksImageFileName() {
+    local lvmfilename=""
+    lvmFileName "$1" "$2" "$3"
+    luksimagefilename="${lvmfilename%.lvm}.luks.img"
+}
 lvmLVImageFileName() {
     local imagePath="$1"  # e.g. /net/dev/foo
     local disk_number="$2"    # e.g. 1
@@ -8453,9 +8517,15 @@ restorePartition() {
     esac
     # A partition captured as LVM has a sidecar instead of a dNpM.img.
     local lvmfilename=""
+    local isluks=""
+    local wasluks=""
     [[ -d $imagePath ]] && lvmFileName "$imagePath" "$disk_number" "$part_number"
+    [[ -n $lvmfilename && $(head -n 1 "$lvmfilename" 2>/dev/null) == LUKSFORMAT* ]] && isluks=1
+    [[ " $luksParts " == *" d${disk_number}p$part_number "* ]] && wasluks=1
+    # Else a change on the share would deploy it without encryption, or without a check
+    [[ $isluks == "$wasluks" ]] || handleError "The description of the encrypted partition $part changed during the deploy. Deploy again. (${FUNCNAME[0]})\n   Args Passed: $*"
     if [[ -n $lvmfilename && -r $lvmfilename ]]; then
-        if [[ $(head -n 1 "$lvmfilename") == LUKSFORMAT* ]]; then
+        if [[ -n $isluks ]]; then
             restoreLuksPartition "$part" "$disk_number" "$imagePath" "$mc"
         else
             restoreLVMPartition "$part" "$disk_number" "$imagePath" "$mc"
@@ -9034,7 +9104,7 @@ saveLVMPartition() {
     local pvsize="$lvm_pvsize"
     if [[ -n $lvm_unsupported ]]; then
         # Raw would be the open data of a LUKS partition, as if it had no encryption
-        [[ -n $luksOpen ]] && handleError "FOS cannot read the LVM volumes in the encrypted partition any more: $lvm_unsupported (${FUNCNAME[0]})\n   Args Passed: $*"
+        [[ -n $luksOpen ]] && handleError "FOS cannot read the LVM volumes in the encrypted partition any more: $lvm_unsupported. Capture again. If it fails again, press Enter at the passphrase for a raw copy. (${FUNCNAME[0]})\n   Args Passed: $*"
         echo " * LVM layout is not supported for per-LV capture: $lvm_unsupported"
         echo " * Falling back to raw capture of the whole physical volume"
         debugPause

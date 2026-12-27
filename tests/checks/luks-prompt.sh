@@ -116,6 +116,22 @@ run "" 'startLuksPass; ask 5 5; next' "ASK: " 'x\nlate\n'
 check "keys after Enter do not reach the next reader" "$RESULT" "status=0 typed=78 next= exit=0 "
 check "   and not the screen" "$SCREEN" "ASK: "
 
+# A stuck key. The sleep lets the first keys come before the prompt
+slow='stty() { command stty "$@"; [[ $1 != -echo ]] || { echo READY; sleep 0.3; }; }; SECONDS=0'
+run "" "$slow; startLuksPass; ask 5 5; [[ \$SECONDS -lt 8 ]] || echo slow >> \"\$S/result\"" "" 'hold:a'
+check "a key that is stuck before the prompt" "$RESULT" "status=4 typed= exit=0 "
+run "" 'startLuksPass; ask 5 5' "ASK: " "$(printf 'a%.0s' {1..512})\n"
+check "512 characters" "$RESULT" "status=0 typed=$(printf '61%.0s' {1..512}) exit=0 "
+run "" 'startLuksPass; ask 5 5' "ASK: " "$(printf 'a%.0s' {1..513})\n"
+check "513 characters" "$RESULT" "status=3 typed= exit=0 "
+# 10 minutes, here 2 seconds. Ctrl-U never makes the text longer
+run "" 'eval "$(declare -f askLuksPass | sed "s/600/2/")"; startLuksPass; ask 5 5' "ASK: " 'hold:\x15'
+check "a key that is stuck later ends too" "$RESULT" "status=3 typed= exit=0 "
+run "" 'eval "$(declare -f askLuksPass | sed "s/600/-1/")"; startLuksPass; ask 5 5'
+check "   and past the limit, read gives no error" "$RESULT$SCREEN" "status=2 typed= exit=0 ASK: "
+run "" 'eval "$(declare -f askLuksPass | sed "s/600/2/")"; startLuksPass; SECONDS=0; ask 9 9; [[ $SECONDS -lt 6 ]] || echo slow >> "$S/result"' "ASK: " 'a'
+check "the limit of the prompt cuts the limit of a key" "$RESULT" "status=3 typed= exit=0 "
+
 # 5. Other ways out
 run "" 'startLuksPass; ask 5 5; echo "after the prompt" >> "$S/result"' "ASK: " 'marker' 0.3 '\x03'
 check "Ctrl-C ends FOS" "$RESULT" "exit=130 "
@@ -135,6 +151,8 @@ check "a kernel argument exports the names: the prompt works" "${RESULT%% typed*
 check "   no child has the passphrase, no trace of set -x has it" "$(grep -c marker "$S/env" "$S/trace" | tr '\n' ' ')" "$S/env:0 $S/trace:0 "
 check "   nothing is left after forgetLuksPass" "${RESULT#* typed=* }" "exit=0 "
 check "   and set -x is on again" "$(grep -c '^+* : traced$' "$S/trace")" 1
+run "" 'set -a; startLuksPass; ask 5 5; luksPass[/dev/sda3]="$luksTyped"; env > "$S/env"; forgetLuksPass; after=1; env | grep ^after >> "$S/result"' "ASK: " 'marker\n'
+check "set -a exports nothing of it, and comes back" "$(grep -c marker "$S/env") ${RESULT#* typed=* }" "0 after=1 exit=0 "
 # closeLayer is the first thing that handleError runs after it
 run "" 'closeLayer() { declare -p luksPass luksTyped 2>/dev/null | wc -l >> "$S/result"; }; startLuksPass; ask 5 5; luksPass[/dev/sda3]="$luksTyped"; handleError "it broke"' "ASK: " 'marker\n'
 check "handleError forgets it first" "${RESULT#* typed=* }" "0 exit=1 "

@@ -5,7 +5,8 @@
 
 It waits until the output has the text <wait for> (after what it matched before), then
 types <keys>, with the escapes of Python (\\x7f, \\n). A number as <wait for> is a pause
-in seconds. The output goes to the file. The exit status is that of the command, or 128
+in seconds. Keys that start with hold: are sent again and again until the end, as from a
+stuck key. The output goes to the file. The exit status is that of the command, or 128
 plus the signal. A text that does not come in 60 seconds is status 124.
 
 The keys come from the arguments of this script, which is only for tests, so a check
@@ -23,7 +24,9 @@ steps = list(zip(sys.argv[3::2], sys.argv[4::2]))
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp("bash", ["bash", "-c", command])
+os.set_blocking(fd, False)
 out = b""
+held = b""
 seen = 0
 pause = 0.0
 deadline = time.time() + 60
@@ -43,8 +46,17 @@ while True:
             steps.pop(0)
             pause = 0.0
             deadline = time.time() + 60
-            os.write(fd, keys.encode().decode("unicode_escape").encode("latin1"))
+            typed = keys.removeprefix("hold:").encode().decode("unicode_escape").encode("latin1")
+            if keys.startswith("hold:"):
+                held = typed
+            else:
+                os.write(fd, typed)
             continue
+    if held:
+        try:
+            os.write(fd, held)
+        except OSError:
+            pass  # nobody reads it, or the command ended
     if select.select([fd], [], [], 0.02)[0]:
         try:
             data = os.read(fd, 65536)
