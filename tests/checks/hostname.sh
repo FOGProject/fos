@@ -115,6 +115,19 @@ name imgType=mpa 'disks=/dev/sda /dev/sdb'
 check "two disks: what the image holds on each" \
     "$(mounts)|$(hive sda2)|$(hive sdb1)|$(hive sdb2)" "/dev/sda2 /dev/sda3 /dev/sdb1|change done|set2 done|change"
 
+# The hives here are names, not registry files, so the state comes from a double.
+# capture-layer.sh has the cases of isHiveClosed().
+echo 'isHiveClosed() { return ${HIVE_STATE:-0}; }' >> "$S/doubles.sh"
+OPENWARN="Windows on /dev/sda2 was not fully shut down when this image was captured. At its first start it can undo the new computer name. Capture the image again after a restart or a full shutdown of Windows, or let the FOG agent set the name."
+fresh change
+HIVE_STATE=1 name
+check "the registry was open at the capture: the name is written, a warning, no Done" \
+    "$(hive sda2)|$(said)|$(grep '^ \* Windows' "$S/out")|$(calls '^REPORT\|^HANDLE\|^BAD')|$(ends)" \
+    "change done| * Changing hostname Warning| * $OPENWARN|REPORT type=warning|REPORT text=$OPENWARN|COMPLETE END"
+fresh change
+HIVE_STATE=1 REGED_NOWRITE=0 name
+warned "the registry was open and reged writes nothing"
+
 for class in vista winother win7; do
     fresh change
     name osClass=$class

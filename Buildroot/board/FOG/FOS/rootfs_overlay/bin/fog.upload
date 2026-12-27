@@ -51,6 +51,7 @@ beginUpload() {
             for part in $parts; do
                 checkCaptureBitlocker "$part"
             done
+            checkFastStartup $parts
             checkSourceLuks $parts
             for part in $parts; do
                 checkHibernatedLinux "$part"
@@ -117,8 +118,9 @@ beginUpload() {
                         getPartitionNumber "$part"
                         fsTypeSetting "$part"
                         [[ $fstype != ntfs ]] && continue
-                        # A clear key BitLocker partition is never mounted (fogproject#3764)
-                        if ! isClearKeyPart "$part"; then
+                        # Not one that FOS only reads: a clear key BitLocker partition
+                        # (fogproject#3764), or a disk with Fast Startup (ADR-0029)
+                        if ! isReadOnlyPart "$part"; then
                             dots "Mounting partition ($part)"
                             if [[ ! -d /bcdstore ]]; then
                                 mkdir -p /bcdstore >/dev/null 2>&1
@@ -225,10 +227,11 @@ beginUpload() {
             dots "Restoring Original Partition Layout"
             restoreOriginalPartitions "$hd" "$imagePath" 1
             runPartprobe "$hd"
-            echo "Done"
+            # A warning in there has already closed the line
+            [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
             debugPause
-            # It rewrites sector 0, and a disk with a clear key partition is only read (ADR-0029)
-            [[ $osClass == vista && -z $clearKeyParts ]] && correctVistaMBR "$hd"
+            # It rewrites sector 0
+            [[ $osClass == vista ]] && ! isReadOnlyDisk "$hd" && correctVistaMBR "$hd"
             getPartitions "$hd"
             for part in $parts; do
                 expandPartition "$part" "$fixed_size_partitions"

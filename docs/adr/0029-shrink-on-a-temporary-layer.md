@@ -8,6 +8,10 @@ Implemented for a BitLocker partition with a clear key in a resizable capture
 always kept its size. Tested in a VM (Windows 11). "Checks on a real machine" lists
 what is open.
 
+Also implemented for a Windows that was shut down with Fast Startup, in the same
+image type: `checkFastStartup()` in `funcs.sh`. See "Fast Startup". The whole
+capture is not tested in a VM yet, only its steps.
+
 ## Context
 
 A resizable capture shrinks each NTFS on the source disk, stores it, and grows
@@ -37,7 +41,7 @@ layer, says why on the screen, and stores the whole partition as ADR-0028 does.
 After partclone started, a failure stops the capture. The reasons to keep the
 size are: no kernel support, not enough memory, a journal that Windows has to
 replay or a volume with errors, a failed mount, a failed volume check, a failed shrink, and a volume that
-cannot get smaller. FOS never empties the journal of such a volume.
+cannot get smaller. FOS empties the journal of a volume only for Fast Startup (below).
 
 **partclone reads a device that ends at the new size.** An image of the whole
 mapping does not restore into a smaller partition. The size is a multiple of
@@ -63,8 +67,9 @@ the original table back in every case, and `sfdisk` then changes the protective
 MBR. It now writes only after a step of the capture wrote the table. The same
 holds for the move back.
 
-**What FOS writes on such a disk, and what not.** This decision protects one
-partition, not the whole disk.
+**What FOS writes on such a disk, and what not.** For a clear key partition, this
+decision protects one partition, not the whole disk. With Fast Startup, FOS writes
+nothing to the disk (see below).
 
 | Part of the disk | Written? |
 |---|---|
@@ -78,6 +83,72 @@ partition, not the whole disk.
 `layermax=<MiB>` on the kernel line makes the layer smaller. It is for tests.
 Under 256 MiB there is no layer.
 
+## Fast Startup
+
+Fast Startup signs every user out and then hibernates Windows. Windows goes on
+from there at its next start, and counts on each NTFS of the disk as it left it.
+`ntfs-3g` refuses to write to such a volume, so a resizable capture stopped.
+
+**FOS writes nothing to such a disk.** It cleans a copy of the volume on a layer:
+`ntfsfix` empties the journal, a mount removes `hiberfil.sys`, and the shrink is
+the one above. `ntfsfix` exits 1 for a hibernated Windows and empties the journal
+all the same (as measured), so the mount after it is the test. This rule holds for
+every partition of the disk, not only for NTFS. An ext file system keeps its size.
+A Linux with an open journal, a table that needs a repair, and a hybrid MBR stop
+the capture, because FOS would have to write.
+
+**The decision is for the whole disk, before anything is stored.** A volume with
+changes in the cache of Windows has a `$LogFile` of version 2.0. No volume with
+that version means that nothing changes, also with an old `hiberfil.sys`.
+
+| `$LogFile` 2.0, and `hiberfil.sys` | FOS |
+|---|---|
+| starts with `HIBR` or `hibr` | captures when `windowsSession()` says that nobody is signed in, else stops |
+| has no such start, and another partition of the disk passed that test | cleans the volume too |
+| has no such start, and no partition passed | stops: its Windows is on another disk, or did not shut down cleanly |
+| the same, and only clear key partitions have version 2.0 | stores them whole from their mapping, as ADR-0028 does |
+
+On a disk with version 2.0 somewhere, an NTFS without it goes one of two ways:
+
+| `hiberfil.sys` | FOS |
+|---|---|
+| starts with `HIBR` or `hibr`: an older hibernation | makes the same test, then cleans the volume too |
+| has no such start | shrinks it on a layer when it is not fixed in size, and never empties its journal. A fixed one is read as it is |
+
+**The partition table is never written.** That also holds when `sfdisk` cannot read
+the disk at the end or after an error. FOS then says that it did not write the table.
+
+**A user who is signed in stops the capture.** The memory of a full hibernation
+holds open files, and the image would lose them. `windowsSession()` alone decides
+it, from two signs:
+
+- The Hiberboot field in the header of `hiberfil.sys`. It is 1 after Fast Startup
+  and 0 after a hibernation. Its place depends on the length of the header.
+- The two sequence numbers of each `NTUSER.DAT` and `UsrClass.dat` under `Users`.
+  They are equal after the user signed out.
+
+Hiberboot 0 means that a user is signed in. Hiberboot 1 with equal numbers in at
+least one profile, not counting `Default`, means that nobody is. In every other
+case FOS cannot tell, and stops. That includes `hibr` in small letters, a header
+length that the table in `windowsSession()` does not have, a folder that cannot be
+listed, and a link in `Users` that Windows does not make itself.
+
+This is measured on Windows 11 build 26300 only, with the header length 0x4F0. The
+other lengths in the table come from `PO_MEMORY_IMAGE` in Microsoft's public
+symbols, for Windows 10 1507 to Windows 11 26H1.
+
+**A volume that is not clean is never stored.** When the shrink does not work, FOS
+cleans the volume on a new layer and stores it with its whole size. When there is
+no layer, or the volume check fails, it stops.
+
+**The registry in such an image is still open.** The two sequence numbers of the
+`SYSTEM` file differ, and its log files hold newer changes. At its first start,
+Windows can write those over a change that a deploy made. So when the numbers differ
+(`isHiveClosed()`), FOS sets the computer name and turns off Fast Startup as always,
+but it warns and does not say `Done`. FOS does not replay the log files, and never
+changes them or the numbers: that would be a second implementation of the registry
+recovery of Windows.
+
 ## What it beat
 
 - **A writable mapping.** `ntfsresize` would move data on the only copy of the
@@ -86,6 +157,8 @@ Under 256 MiB there is no layer.
   blocks at their places. A block near the end does not exist on a smaller disk.
 - **The layer on the FOG server or on another disk.** The speed of a network
   share decides then, and an HTTPS capture has no share.
+- **`ntfsfix` and `remove_hiberfile` on the disk itself**, for Fast Startup. The
+  source would lose what Windows left in memory, before anyone has an image.
 
 ## Consequences
 
@@ -109,3 +182,9 @@ Under 256 MiB there is no layer.
 - A layer that runs full while the shrink writes: `dmsetup status` says
   `Invalid`, and the partition is stored at its full size.
 - Ctrl-C in a debug task, then a second capture without a restart.
+- Fast Startup, with a D: that Windows keeps in its cache: the whole disk has the
+  same hash before and after, the source goes on, and `chkdsk` passes on all
+  volumes. The image starts on a disk of the same size and on a smaller one.
+- A deploy of that image with a new computer name and with `faststartupoff=1`. The
+  `SYSTEM` registry file was not closed, so Windows may replay its log files over
+  a change that FOS made (its sequence numbers were 410 and 409 in a VM).

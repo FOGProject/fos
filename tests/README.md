@@ -194,7 +194,10 @@ tests/checks/capture-layer.sh
                               # and d1.mbr have it too, each reason to keep the
                               # full size has its text, an error or a leftover
                               # layer is closed, and the disk is the same before
-                              # and after. The table tools are the real ones on
+                              # and after. A Windows that was shut down with Fast
+                              # Startup is cleaned on such a layer; a signed-in
+                              # user, or any doubt, stops the capture. The table
+                              # tools are the real ones on
                               # an image file; the NTFS tools and partclone too
                               # where the host has them. dmsetup, losetup and
                               # mount are doubles
