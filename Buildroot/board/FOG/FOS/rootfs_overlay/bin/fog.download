@@ -366,6 +366,7 @@ restoreHybridMBROnly() {
 }
 # checkImageDisks sets it. Empty here, so a kernel argument of that name does not count
 imageDisks=""
+closeStaleLuks
 findHDDInfo
 # Which disk gets which disk of the image, before every step that uses $disks
 [[ $imgType == mpa ]] && checkImageDisks
@@ -375,6 +376,9 @@ if [[ $imgType == mpa ]]; then
 else
     diskHealthCheck "$hd"
 fi
+# It can wait for a person, so it comes before the check of the chosen disk, and
+# before a multicast session starts
+prepareLuksDeploy
 # The disk chosen at the client must still be the disk in $hd before the first write (#2419)
 verifySelectedDisk
 # The partition IDs that this deploy is about to replace, for the boot entry
@@ -411,7 +415,9 @@ if [[ $imgPartitionType != mbr && -z $restoredParts ]]; then
     handleError "This deploy restored no partition. The image $img has no data for the partitions that it had to restore ($0)\n   Args Passed: $*"
 fi
 # completeTasking sources the post-download scripts in this shell. They must not
-# see the token, the ct* variables or the mirror, and they read imagePath.
+# see the new passphrase, the token, the ct* variables or the mirror, and they read
+# imagePath.
+forgetLuksPass
 contentCleanup
 # HTTPS deploy: the share is mounted read-only, best effort, only for data the
 # post-download scripts read outside their own folder (such as
