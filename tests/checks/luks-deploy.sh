@@ -229,7 +229,7 @@ PREPARE"
 open="cryptsetup -v open --type luks2 --disable-locks --key-file=- /dev/sda3 fogluks-sda3"
 image "$FS"
 deploy "" "${NEW[@]}"
-check "a file system: all steps in order" "$(grep -v '^REREAD \[\]' <<< "$CALLS")" "$start
+check "a file system: all steps in order" "$(grep -v '^REREAD \[\]\|^REPORT' <<< "$CALLS")" "$start
 $format /dev/sda3
 $open
 wipefs -a mapper/fogluks-sda3
@@ -255,7 +255,7 @@ image "${lvmlines[@]}"
 sed "s#/dev/\${vggroup}/#$S/vg/#; s#\"/dev/\$vggroup#\"$S/vg#" "$S/lib/funcs.sh" > "$S/lib/new" && mv "$S/lib/new" "$S/lib/funcs.sh"
 mkdir -p "$S/vg" && touch "$S/vg/root" "$S/vg/swap_1"
 PART=47104 deploy "" "${NEW[@]}"
-check "LVM of the same size: the metadata comes back" "$(grep -vE 'luksDump|luksFormat|^(REREAD|VERIFY|PREPARE|CLEANUP|COMPLETE|END)' <<< "$CALLS")" "$open
+check "LVM of the same size: the metadata comes back" "$(grep -vE 'luksDump|luksFormat|^(REREAD|REPORT|VERIFY|PREPARE|CLEANUP|COMPLETE|END)' <<< "$CALLS")" "$open
 vgchange -an
 wipefs -a mapper/fogluks-sda3
 pvcreate -ff -y --uuid $PVID --restorefile image/d1p3.lvm.vgcfg mapper/fogluks-sda3
@@ -279,7 +279,11 @@ for flag in allow-discards:--allow-discards same-cpu-crypt:--perf-same_cpu_crypt
 done
 OTHER=2 TAB=unknown image "$FS"
 deploy "" "${NEW[@]}"
-check "the warnings of the capture come again, in the task log too" "$(grep -c 'REPORT text=The captured computer had 2 more key slots\|REPORT text=The capture could not check /etc/crypttab' <<< "$CALLS") $(grep -c 'had 2 more key slots\|could not check /etc/crypttab' <<< "$SCREEN")" "2 2"
+check "the warnings of the capture come again, in the task log too" "$(grep -c 'REPORT text=Other key slots of /dev/sda3 on the captured computer: 2\.\|REPORT text=FOS could not find in /etc/crypttab how Linux opens /dev/sda3\.' <<< "$CALLS") $(grep -c 'Other key slots of\|could not find in /etc/crypttab' <<< "$SCREEN")" "2 2"
+check "NFS: a line on the screen and in the task log" "$(grep -c 'REPORT text=The files of the encrypted partitions cross .*(NFS)\.' <<< "$CALLS") $(grep -c 'without encryption (NFS)' <<< "$SCREEN")" "1 1"
+image "$FS"
+deploy 'contentOn() { [[ ${FUNCNAME[1]} == prepareLuksDeploy ]]; }' "${NEW[@]}"
+check "over HTTPS: no line about NFS" "$RC $(grep -c '(NFS)' <<< "$SCREEN")" "0 0"
 image "$FS"
 deploy "imgType=n" "${NEW[@]}"
 check "a resizable image" "$RC $(grep -c '^WRITE' <<< "$CALLS")" "0 1"
@@ -307,7 +311,7 @@ deploy "" "New passphrase: " "$SECRET\n"
 refused "nobody types it again" "Nobody typed the new passphrase."
 image "$FS"
 deploy "" "New passphrase: " "a"
-refused "somebody does not finish" "Nobody finished typing the new passphrase (at most 512 characters in 10 minutes)."
+refused "somebody does not finish" "Nobody finished typing the new passphrase, for example 5 minutes without a key."
 mv "$S/lib/long" "$S/lib/funcs.sh"
 image "$FS"
 deploy 'stty() { command stty "$@"; [[ $1 != -echo ]] || { echo READY; sleep 0.3; }; }' "" 'hold:a'
@@ -365,7 +369,7 @@ for how in "" "imgType=n"; do
 done
 image "$FS"
 SECTOR=4096 deploy ""
-check "another sector size of the disk" "$RC $(grep -c 'Sector size mismatch' <<< "$SCREEN") $(grep -c PREPARE <<< "$CALLS")" "1 1 0"
+check "another sector size of the disk" "$RC $(grep -c 'Sector size mismatch' <<< "$SCREEN") $(grep -c 'No disk was erased\.' <<< "$SCREEN") $(grep -c PREPARE <<< "$CALLS")" "1 1 1 0"
 bad() {
     local name="$1"
     deploy "" 2>/dev/null
@@ -400,7 +404,10 @@ CLOSE_FAIL=1 deploy "" "${NEW[@]}"
 check "it does not close: the deploy fails" "$RC $(grep -c 'Could not close the encrypted partition /dev/sda3' <<< "$SCREEN")" "1 1"
 image "$FS"
 deploy 'preparePartitions() { say PREPARE; sed -i "s/ 32768 512/ 32768 --x/" "$S/image/d1p3.lvm"; }' "${NEW[@]}"
-check "the share changes the sidecar after the checks" "$RC $(grep -c 'changed during the deploy' <<< "$SCREEN") $(grep -c '^WRITE\|luksFormat.*sda3' <<< "$CALLS")" "1 1 0"
+check "the share changes the sidecar after the checks" "$RC $(grep -c 'changed during the deploy\. The disk is erased already\. Deploy again when no capture or replication of this image runs\.' <<< "$SCREEN") $(grep -c '^WRITE\|luksFormat.*sda3' <<< "$CALLS")" "1 1 0"
+image "$FS"
+deploy 'imgPartitionType=3 nombr=1; verifySelectedDisk() { rm "$S/image/d1p3.lvm"; }' "${NEW[@]}"
+check "the same with one partition: the disk is not erased" "$RC $(grep -c 'changed during the deploy\. Deploy again when' <<< "$SCREEN") $(grep -c '^WRITE\|luksFormat.*sda3' <<< "$CALLS")" "1 1 0"
 for change in 'rm "$S/image/d1p3.lvm"' 'sed -i 1s/.*/LVMFORMAT\ 2/ "$S/image/d1p3.lvm"'; do
     image "$FS"
     deploy "preparePartitions() { say PREPARE; $change; }" "${NEW[@]}"

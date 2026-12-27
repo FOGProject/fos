@@ -195,12 +195,13 @@ fewer() {
     OUT="${OUT//has fewer disks than the image/}"
     to "$@"
 }
-# stops <text>...: nothing was touched, and the error has each text
+# stops <text>...: nothing was touched, and the error has each text. NOTHING is the
+# sentence that says so, when it is another one
 stops() {
     local text
     [[ $RC -eq 1 ]] || add "exit $RC"
     [[ ! -s $SANDBOX/calls ]] || add "did: $(tr '\n' ' ' < "$SANDBOX/calls")"
-    for text in "No change was made to any disk." "$@"; do
+    for text in "${NOTHING:-No change was made to any disk.}" "$@"; do
         [[ $OUT == *"$text"* ]] || add "not in the error: $text"
     done
 }
@@ -657,7 +658,7 @@ SATA4K="$SATA1T||4096"
 computer "$NVME256" "$SATA1T"
 for only in all mbr; do
     deploy imgPartitionType=$only
-    stops "Image was captured on a disk with 4096-byte logical sectors, but /dev/sda uses 512-byte logical sectors."
+    NOTHING="No disk was erased." stops "Image was captured on a disk with 4096-byte logical sectors, but /dev/sda uses 512-byte logical sectors."
     note "Image Partition $only: disk 2 has another sector size: disk 1 is not erased" "$why"
     why=""
 done
@@ -676,7 +677,7 @@ table 1 gpt 4096 256,1000
 computer "$NVME256" "$SATA1T"
 LBAF='lbaf  1 : ms:0   lbads:12 rp:0x1'
 deploy
-stops "but /dev/sda uses 512-byte logical sectors."
+NOTHING="No disk was erased." stops "but /dev/sda uses 512-byte logical sectors."
 note "disk 1 can be reformatted, and disk 2 cannot: disk 1 is not reformatted" "$why"
 computer "$NVME256" "$SATA4K"
 deploy

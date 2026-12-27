@@ -223,7 +223,7 @@ FS extfs d1p2.luks.img -"
     cmp -s "$SANDBOX/read.fogluks-sda2" "$M/ext4" || add "partclone read something else"
     [[ $(cat "$SANDBOX/images/d1p2.img") == "This image needs a newer FOS" && ! -s $SANDBOX/images/d1p2.lvm.vgcfg ]] || add "the files for an older FOS"
     grep -q '^mount -t ext4 -o ro,noload,nodev,nosuid,noexec mapper/fogluks-sda2 ' <<< "$ARGS" || add "mount: $(grep ^mount <<< "$ARGS")"
-    [[ $OUT == *"The image is NOT encrypted on the server."*"without encryption (NFS)"* ]] || add "no line about the image"
+    [[ $OUT == *"<warning reported: FOS stores the files of the encrypted partition $SANDBOX/dev/sda2. The image is NOT encrypted on the server."*"<warning reported: The files also cross the network to the storage node without encryption (NFS)."* ]] || add "no line about the image"
     [[ $OUT == *"Keyboard layout: us"* ]] || add "no keyboard layout"
     note "$t: ext4, its files, the sidecar and the trace" "$why"
 done
@@ -258,7 +258,7 @@ capture "" "${KEY1[@]}"
 stored "d1p1.img d1p2.img d1p2.lvm d1p2.lvm.vgcfg"
 sidecar "${HEAD1/ ok/ unknown}
 FS swap - $SWAPID"
-[[ $OUT == *"<warning reported: FOS found no line for $SANDBOX/dev/sda2 in /etc/crypttab"* ]] || add "no warning"
+[[ $OUT == *"<warning reported: FOS could not find in /etc/crypttab how Linux opens $SANDBOX/dev/sda2."* ]] || add "no warning"
 note "swap, and no crypttab: a warning" "$why"
 lvminside() {
     clean; luks sda2 one lvm
@@ -282,7 +282,7 @@ capture "" "${KEY1[@]}"
 stored "$NEW"
 sidecar "$(sed 's/FLAGS -/FLAGS allow-discards,no-read-workqueue/; s/OTHERKEYS 0/OTHERKEYS 2/' <<< "$HEAD1")
 FS extfs d1p2.luks.img -"
-[[ $OUT == *"<warning reported: $SANDBOX/dev/sda2 has 2 more key slots (systemd-recovery, systemd-tpm2). They are not in the image."* ]] || add "the other keys are not named"
+[[ $OUT == *"<warning reported: Other key slots of $SANDBOX/dev/sda2: 2 (systemd-recovery, systemd-tpm2). They are not in the image."* ]] || add "the other keys are not named"
 note "flags of the header, and other key slots" "$why"
 clean; DISKS="sda sdb" IMGTYPE=mpa; luks sda2 one ext4 "$TAB1"$'\n'"data /dev/disk/by-uuid/$U2 - luks"; luks sdb1 two ext4
 capture "" "$ASK $SANDBOX/dev/sda2" "$SECRET\n" "$ASK $SANDBOX/dev/sdb1" "wrong\n" "$ASK $SANDBOX/dev/sdb1" "$OTHER\n"
@@ -313,7 +313,7 @@ capture 'stty() { command stty "$@"; [[ $1 != -echo ]] || sleep 0.3; }' "Type th
 note "a stuck key: as before, with a line" "$why"
 clean; luks sda2 one ext4
 capture 'stty() { command stty "$@"; [[ $1 != -echo ]] || sleep 0.3; }; drainLuksKeys() { [[ $((++drains)) -ne 3 ]]; }' "$ASK" "wrong\n"
-stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2 (at most 512 characters in 10 minutes), so the capture stops."
+stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2, for example 5 minutes without a key, so the capture stops."
 note "a key gets stuck after a wrong passphrase: never a raw copy" "$why"
 clean; luks sda2 one ext4
 capture "" "$ASK" "\n"
@@ -375,7 +375,7 @@ lvminside vfat; inside "FAT in a volume" "FOS cannot store what is in it by its 
 lvminside; LV_FAIL=vg0/swap; inside "a volume that cannot be activated" "FOS cannot read each volume in it."
 lvminside
 capture "skiplvm=1" "${KEY1[@]}"
-raw "FOS cannot store what is in it by its files (fogluks-sda2: LVM2_member)."
+raw "the kernel argument skiplvm=1 is set, so FOS does not store the LVM volumes in it."
 note "after the passphrase: LVM with skiplvm=1" "$why"
 clean; luks sda2 one ext4 "$TAB1"; mkdir -p "$SANDBOX/roots/x/grub"; touch "$SANDBOX/roots/x/grub/grub.cfg"; ln -s "$SANDBOX/roots/x" "$SANDBOX/roots/fogluks-sda2/boot"
 capture "" "${KEY1[@]}"
@@ -389,11 +389,11 @@ stopped "Three wrong passphrases for $SANDBOX/dev/sda2, so the capture stops."
 note "three wrong passphrases" "$why"
 clean; luks sda2 one ext4; T2=0.4
 capture "" "$ASK" "a"
-stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2 (at most 512 characters in 10 minutes), so the capture stops."
+stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2, for example 5 minutes without a key, so the capture stops."
 note "somebody starts and goes away: never a raw copy" "$why"
 clean; luks sda2 one ext4; T2=0.4
 capture "" "$ASK" "wrong\n"
-stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2 (at most 512 characters in 10 minutes), so the capture stops."
+stopped "Nobody finished typing the passphrase for $SANDBOX/dev/sda2, for example 5 minutes without a key, so the capture stops."
 note "somebody goes away after a wrong passphrase" "$why"
 clean; luks sda2 one ext4; OPEN_FAIL=1
 capture "" "${KEY1[@]}"
@@ -417,13 +417,18 @@ clean; luks sda2 one dirty
 capture "" "${KEY1[@]}"
 stopped "Linux on $SANDBOX/dev/sda2 was not shut down cleanly ($SANDBOX/mapper/fogluks-sda2). Start Linux, shut it down with: systemctl poweroff, then capture again. Or press Enter at the passphrase for a raw copy."
 note "an open journal" "$why"
+# The passphrase of sda2 opens sda3, so there was no question for sda3
+clean; luks sda2 one ext4 "$TAB1"; luks sda3 one dirty
+capture "" "${KEY1[@]}"
+stopped "Linux on $SANDBOX/dev/sda3 was not shut down cleanly ($SANDBOX/mapper/fogluks-sda3). Start Linux, shut it down with: systemctl poweroff, then capture again. Or press Enter at each passphrase question for a raw copy."
+note "an open journal, and no question for this partition" "$why"
 lvminside; cp "$M/dirty" "$SANDBOX/lv/root"
 capture "" "${KEY1[@]}"
 stopped "was not shut down cleanly ($SANDBOX/dev/vg0/root)."
 note "an open journal in LVM" "$why"
 clean; IMGTYPE=n; luks sda2 one ext4 "root UUID=$U1 /key"
 capture "" "${KEY1[@]}"
-stopped "Linux opens $SANDBOX/dev/sda2 with the key file /key."
+stopped "Linux opens $SANDBOX/dev/sda2 with the key file /key, so a clone would not start. First check that a passphrase opens it (cryptsetup open --test-passphrase $SANDBOX/dev/sda2), and add one if not (cryptsetup luksAddKey $SANDBOX/dev/sda2, with --key-file if only a key file opens it). Then set the key to none in /etc/crypttab,"
 note "n: a key file stops before the shrink" "$why"
 clean; IMGTYPE=n; luks sda2 one ext4 "$TAB1"
 capture "" "${KEY1[@]}"
@@ -455,17 +460,17 @@ tab() {
 }
 for source in "UUID=$U1" "UUID=\"${U1^^}\"" "/dev/disk/by-uuid/$U1" "LABEL=x" "PARTUUID=abcd-01" "/dev/disk/by-partuuid/abcd-01" "$SANDBOX/dev/sda2"; do
     [[ $source == LABEL=x ]] && { tab unknown "root LABEL=x /etc/key"; continue; }
-    tab "with the key file /etc/key. A clone has a new key and would not start." "root $source /etc/key luks"
+    tab "with the key file /etc/key, so a clone would not start. First check" "root $source /etc/key luks"
 done
 tab ok "root UUID=$U1"
 tab ok "root UUID=$U1 -"
 tab ok "root UUID=$U1 cryptkey luks,keyscript=decrypt_keyctl"
-tab "(fixate-volume-key= in /etc/crypttab)" "root UUID=$U1 none luks,fixate-volume-key=abc"
-tab "only with one key slot (key-slot= or keyslot= in /etc/crypttab). A clone has its passphrase in slot 0" "root UUID=$U1 none luks,key-slot=1,discard"
+tab "(fixate-volume-key= in /etc/crypttab), so a clone would not start. First check" "root UUID=$U1 none luks,fixate-volume-key=abc"
+tab "only with one key slot (key-slot= or keyslot= in /etc/crypttab), but a clone has its passphrase in slot 0 and would not start. First check" "root UUID=$U1 none luks,key-slot=1,discard"
 tab "only with one key slot" "root UUID=$U1 none keyslot=2"
 tab ok "root UUID=$U1 none luks,keyslot=0,discard"
 tab ok "root UUID=$U1 none luks,key-slot=0"
-tab "with a script (keyscript= in /etc/crypttab)" "root UUID=$U1 none luks,keyscript=/lib/x,discard"
+tab "with a script (keyscript= in /etc/crypttab), so a clone would not start. First check" "root UUID=$U1 none luks,keyscript=/lib/x,discard"
 tab "with a script" "root UUID=$U1 cryptkey luks,keyscript=/x/not_decrypt_keyctl"
 tab ok "root UUID=$U1 cryptkey luks,keyscript=/lib/cryptsetup/scripts/decrypt_keyctl,discard"
 tab unknown "data UUID=$U2 /etc/key luks"
@@ -485,7 +490,7 @@ grep -qx "CRYPTTAB unknown" "$SANDBOX/images/d1p2.lvm" || add "no unknown"
 note "a file system that does not mount: goes on, unknown" "$why"
 clean; IMGTYPE=mpa DISKS="sda sdb"; luks sda2 one ext4 "$TAB1"$'\n'"data UUID=$U2 /etc/data.key"; luks sdb1 two ext4
 capture "" "$ASK" "$SECRET\n" "$ASK" "$OTHER\n"
-stopped "Linux opens $SANDBOX/dev/sdb1 with the key file /etc/data.key."
+stopped "Linux opens $SANDBOX/dev/sdb1 with the key file /etc/data.key, so a clone would not start."
 note "a crypttab on one disk that has the key file of the other" "$why"
 
 echo "=== 5. The partition is only read"
