@@ -28,6 +28,10 @@
 #      needs it.
 #   7. A read of the table decides if a write worked, not the exit code.
 #   8. All of this holds for an MBR disk too, which has no moves.
+#   9. After the error is reported, the file systems that the capture shrank
+#      grow back, when the kernel has the original partition sizes again.
+#  10. A small file of the image that cannot be written stops the capture:
+#      sgdisk -b exits 0 then.
 #
 # Mechanism: the real beginUpload() of bin/fog.upload and the real libraries in
 # a sandbox, with PATH doubles. The sfdisk double keeps the table in a file and
@@ -83,7 +87,15 @@ STUB
 cat > "$STUBBIN/sfdisk" <<'STUB'
 #!/bin/bash
 case $1 in
-    -d) cat "$SANDBOX/table"; exit 0 ;;
+    -d)
+        # A dump into a file on a full share is cut
+        if [[ -n $FAKE_SHARE_FULL && $(readlink /proc/$$/fd/1) == */images/d1.minimum.partitions ]]; then
+            head -n -1 "$SANDBOX/table"
+            exit 1
+        fi
+        cat "$SANDBOX/table"
+        exit 0
+        ;;
     -l) exit 0 ;;
 esac
 cat > "$SANDBOX/table.new"
@@ -104,6 +116,8 @@ cat > "$STUBBIN/sgdisk" <<'STUB'
 #!/bin/bash
 if [[ $1 == -b ]]; then
     [[ -n $FAKE_BACKUP_FAIL ]] && { echo "Error 28" >&2; exit 2; }
+    # What sgdisk 1.0.10 prints for a folder that it cannot write. It exits 0.
+    [[ -n $FAKE_BACKUP_NONE ]] && { echo "Unable to open file '$2' for writing! Aborting!" >&2; exit 0; }
     echo mbr > "$2"
 fi
 exit 0
@@ -130,14 +144,27 @@ case $1 in
         echo "You might resize at 5368709120 bytes or 5369 MB (freeing 16106 MB)."
         ;;
     -fns) echo "The read-only test run ended successfully." ;;
+    "$FAKE_GROW_FAIL") echo "ERROR: Extended record needed (1480 > 1024), not yet supported!"; exit 1 ;;
     *) echo "RESIZE $* start=$(sed -n 's/^.*start= *\([0-9]*\),.*/\1/p' "$SANDBOX/table" | tr '\n' ' ')" >> "$SANDBOX/calls" ;;
 esac
 exit 0
 STUB
+# The kernel has the table that it read last. FAKE_BUSY: a program holds the disk,
+# so it does not read it again. FAKE_STUCK: partprobe cannot change a size either.
+cat > "$STUBBIN/partprobe" <<'STUB'
+#!/bin/bash
+echo PARTPROBE >> "$SANDBOX/calls"
+[[ -n $FAKE_STUCK ]] && exit 1
+cp "$SANDBOX/table" "$SANDBOX/kernel"
+STUB
 cat > "$STUBBIN/blockdev" <<'STUB'
 #!/bin/bash
 case $1 in
-    --getsz) echo 104857600 ;;
+    --rereadpt) [[ -n $FAKE_BUSY && -e $SANDBOX/clone ]] && exit 1; cp "$SANDBOX/table" "$SANDBOX/kernel" ;;
+    --getsz)
+        [[ $2 == *[0-9] ]] || { echo 104857600; exit 0; }
+        awk -v p="$2" '$1 == p {sub(/^.*size= */, ""); print $0 + 0}' "$SANDBOX/kernel"
+        ;;
     --getsize64) echo 53687091200 ;;
     --getss|--getpbsz) echo 512 ;;
 esac
@@ -195,6 +222,8 @@ sector-size: 512
 TAB
     fi
     cp "$SANDBOX/table" "$SANDBOX/orig"
+    cp "$SANDBOX/table" "$SANDBOX/kernel"
+    rm -f "$SANDBOX/clone"
     OUT="$(
         set +u
         export PATH="$STUBBIN:$PATH"
@@ -239,7 +268,8 @@ restored() {
     note "$1" "$why"
 }
 export FAKE_WRITE_FAIL FAKE_WRITE_FAIL_ALL FAKE_BACKUP_FAIL FAKE_SHARE_GONE_AT FAKE_NOOP FAKE_RC
-defaults() { FAKE_NOOP="" FAKE_RC="";FAKE_WRITE_FAIL="" FAKE_WRITE_FAIL_ALL="" FAKE_BACKUP_FAIL="" FAKE_SHARE_GONE_AT=""; }
+export FAKE_BACKUP_NONE FAKE_BUSY FAKE_STUCK FAKE_GROW_FAIL FAKE_SHARE_FULL
+defaults() { FAKE_SHARE_FULL="";FAKE_BACKUP_NONE="" FAKE_BUSY="" FAKE_STUCK="" FAKE_GROW_FAIL="";FAKE_NOOP="" FAKE_RC="";FAKE_WRITE_FAIL="" FAKE_WRITE_FAIL_ALL="" FAKE_BACKUP_FAIL="" FAKE_SHARE_GONE_AT=""; }
 
 # 1. No error. The write numbers below come from this order.
 defaults
@@ -452,6 +482,80 @@ for LABEL in gpt dos; do
     [[ $(grep -c '^/dev/sda[12] : start= .*size= *41943040,' <<< "${OUT#*could not be put back}") -eq 2 ]] || add "the original table is not printed"
     note "$LABEL: two last writes did nothing: the original table is printed" "$why"
 done
+
+# 9. The file systems that the capture shrank grow back after the error
+# (growSourceBackOnError). source-file-systems-back.sh has the cases with real
+# file systems, and needs more tools.
+LABEL=gpt
+CLONE='savePartition() { : > "$SANDBOX/clone"; handleError "stop"; }'
+# The calls after the report: which partitions were expanded, in order
+grown() { sed -n '/^REPORT/,$p' <<< "$CALLS" | sed -n 's/^RESIZE \([^ ]*\) -fbP .*/\1/p' | tr '\n' ' '; }
+defaults
+run_upload "$CLONE"
+restored "a partition cannot be saved"
+why=""
+[[ $(grown) == "/dev/sda1 /dev/sda2 " ]] || add "expanded after the report: '$(grown)'"
+[[ $(grep -c 'RESIZE .*-fbP' <<< "$CALLS") -eq 2 ]] || add "$(grep -c 'RESIZE .*-fbP' <<< "$CALLS") expands"
+note "... and the two file systems expand after the report, the fixed one does not" "$why"
+defaults; FAKE_BUSY=1
+run_upload "$CLONE"
+why=""
+grep -q PARTPROBE <<< "$CALLS" || add "partprobe did not run"
+[[ $(grown) == "/dev/sda1 /dev/sda2 " ]] || add "expanded: '$(grown)'"
+note "the disk is in use: partprobe changes the sizes first" "$why"
+defaults; FAKE_BUSY=1 FAKE_STUCK=1
+run_upload "$CLONE"
+why=""
+[[ -z $(grown) ]] || add "expanded: '$(grown)'"
+[[ $(grep -c 'is still smaller than its partition.*extend filesystem' <<< "$OUT") -eq 2 ]] || add "not one line for each"
+note "the kernel keeps the small sizes: no expand, one line for each" "$why"
+defaults; FAKE_GROW_FAIL=/dev/sda1
+run_upload "$CLONE"
+restored "one file system cannot expand"
+why=""
+[[ $(grown) == "/dev/sda2 " ]] || add "expanded: '$(grown)'"
+[[ $(grep -c 'sda1 is still smaller than its partition: Could not resize /dev/sda1' <<< "$OUT") -eq 1 ]] || add "no line about it"
+note "... one line about it, and the next one expands" "$why"
+defaults; FAKE_WRITE_FAIL=1
+run_upload
+restored "sfdisk refuses the first smaller table"
+why=""
+[[ $(grown) == "/dev/sda1 " ]] || add "expanded: '$(grown)'"
+note "... and only that file system expands, after the report" "$why"
+defaults; FAKE_WRITE_FAIL=$BACK FAKE_WRITE_FAIL_ALL=1
+run_upload
+why=""
+[[ -z $(grown) ]] || add "expanded: '$(grown)'"
+note "the table is not back: no expand" "$why"
+
+# 10. A file of the image that cannot be written stops the capture. sgdisk -b
+# exits 0 then, and so did the other writes, because nothing read their status.
+defaults; FAKE_BACKUP_NONE=1
+run_upload
+restored "sgdisk makes no file and exits 0"
+why=""
+[[ $OUT == *"Could not save the GPT of /dev/sda to $SANDBOX/images/d1.mbr."* ]] || add "the message is wrong"
+note "... and the message names the file" "$why"
+defaults; FAKE_BACKUP_NONE=1
+run_upload 'saveGRUB() { echo old > "$SANDBOX/images/d1.mbr"; }'
+restored "... also when saveGRUB made that file before"
+for LABEL in gpt dos; do
+    # A full share cuts the file
+    defaults; FAKE_SHARE_FULL=1
+    run_upload
+    restored "$LABEL: the shrunken table does not fit on the share"
+    why=""
+    [[ $OUT == *"Could not save the partition table of /dev/sda to $SANDBOX/images/d1.minimum.partitions."* ]] || add "the message is wrong"
+    note "... and the message names the file" "$why"
+    defaults
+    run_upload 'dd() { [[ $* != *of=*d1.mbr* ]]; }'
+    restored "$LABEL: the boot loader cannot be saved"
+done
+LABEL=gpt
+defaults
+run_upload 'eval "$(declare -f savePartitionTablesAndBootLoaders | sed "1s/save/realSave/")"
+    savePartitionTablesAndBootLoaders() { getPartitionTableType() { table_type=GPT-HYBRID; }; saveHybridMBR() { :; }; dd() { [[ $* != *d1.mbr*count=64* ]]; }; realSavePartitionTablesAndBootLoaders "$@"; }'
+restored "the protective MBR of a hybrid disk cannot be saved"
 
 echo "----"
 echo "$PASS passed, $FAIL failed"

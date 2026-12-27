@@ -75,32 +75,15 @@ restoreUUIDInformation() {
 }
 # $1 is the name of the disk drive
 # $2 is name of file to load from.
-# $3 is optional: a partition whose filesystem the caller already shrank. When
-#    sfdisk fails, nothing was written, so the table is unchanged and the
-#    filesystem is grown back to fill its partition before the error is raised.
-#    sfdisk can also exit non-zero after it wrote the table (an fsync failure).
-#    Its output then says "The partition table has been altered". The partition
-#    is already smaller, so the filesystem stays at its shrunk size.
 applySfdiskPartitions() {
     local disk="$1"
     local file="$2"
-    local regrow="$3"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to receive from passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local sfdiskout
     local sfdiskrc
     sfdiskout=$(flock $disk sfdisk $disk < $file 2>&1)
     sfdiskrc=$?
-    if [[ ! $sfdiskrc -eq 0 && -n $regrow ]]; then
-        # The caller's dots() line is still open: close it before the next line.
-        [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
-        if [[ $sfdiskout == *"The partition table has been altered"* ]]; then
-            echo " * sfdisk wrote the partition table before it failed, so the filesystem on $regrow stays at its shrunk size"
-        else
-            echo " * Restoring the filesystem on $regrow to its original size"
-            expandPartition "$regrow"
-        fi
-    fi
     [[ ! $sfdiskrc -eq 0 ]] && handleError "sfdisk failed to apply the partition table to $disk (${FUNCNAME[0]})\n$sfdiskout"
 }
 # $1 is the name of the disk drive
@@ -369,8 +352,9 @@ resizeSfdiskPartition() {
         cat $tmp_file2
         majorDebugPause
     fi
-    # The filesystem is already shrunk: if the write fails, grow it back.
-    applySfdiskPartitions "$disk" "$tmp_file2" "$part"
+    # The filesystem is already shrunk: if the write fails, handleError grows it
+    # back (growSourceBackOnError).
+    applySfdiskPartitions "$disk" "$tmp_file2"
 }
 # $1 is the disk device (e.g. /dev/sda)
 # $2 is the name of the original sfdisk -d output file used as a template
@@ -786,6 +770,102 @@ restoreSourceTableOnError() {
     # /tmp is RAM and FOS reboots after an error, so print the table
     echo "The original partition table of $disk could not be put back. Write these lines to $disk with sfdisk before you start this computer:"
     cat $sourceTableFile 2>/dev/null
+    return 0
+}
+#
+# The partition entries of a dump from sfdisk -d. Without the names, as in
+# sameSfdiskPartitions, and without the header: correctVistaMBR changes the
+# disk ID in it, and that moves no partition.
+#
+sfdiskEntries() {
+    grep 'start=' | sed 's/, name="[^"]*"//'
+}
+#
+# True when the disk has the original partitions of the source again and the
+# kernel sees the original size of the partition. restoreSourceTableOnError
+# writes the table with --no-reread, and the kernel refuses to read it again
+# while a program, a mount or a volume group holds the disk. partprobe then
+# changes the size of each partition alone, also of one that is in use.
+#
+# $1 : partition
+#
+sourcePartitionIsBack() {
+    local part="$1"
+    local disk=""
+    local want=""
+    local size=""
+    getDiskFromPartition "$part"
+    want=$(sfdiskEntries < $sourceTableFile 2>/dev/null)
+    [[ -n $want && $(flock $disk sfdisk -d $disk 2>/dev/null | sfdiskEntries) == "$want" ]] || return 1
+    # The dump counts logical sectors, blockdev --getsz counts 512 bytes
+    size=$(awk -v p="$part" '$1 == "sector-size:" {ss = $2} $1 == p {sub(/^.*size= */, ""); printf("%d", $0 * (ss ? ss : 512) / 512)}' $sourceTableFile)
+    [[ -n $size ]] || return 1
+    udevadm settle
+    [[ $(blockdev --getsz $part 2>/dev/null) == "$size" ]] && return 0
+    blockdev --rereadpt $disk >/dev/null 2>&1 || partprobe $disk >/dev/null 2>&1
+    udevadm settle
+    [[ $(blockdev --getsz $part 2>/dev/null) == "$size" ]]
+}
+#
+# Prints the one line about a file system that stays smaller than its partition
+#
+# $1 : partition
+# $2 : its type, as in $shrunkParts
+# $3 : the reason
+#
+growBackHelp() {
+    local how=""
+    case $2 in
+        ntfs)
+            # Disk Management cannot do it: there is no free space after the partition
+            how="In Windows, start diskpart as administrator, select the volume and run: extend filesystem"
+            ;;
+        extfs)
+            how="In a debug task, run: e2fsck -f $1 && resize2fs $1"
+            ;;
+        btrfs)
+            how="Mount it and run: btrfs filesystem resize max <mount point>"
+            ;;
+        lvm)
+            how="In a debug task, run vgchange -ay, then e2fsck -f and resize2fs on each ext volume"
+            ;;
+    esac
+    echo " * The file system on $1 is still smaller than its partition: ${3%%\\n*}. $how"
+}
+#
+# Runs from handleError, after the error is shown and reported, because it can
+# take minutes. Grows each file system that this capture shrank back to its
+# partition. $shrunkParts has them as " <partition>:<type>". shrinkPartition
+# adds one before it changes it, so a shrink that stopped half way counts, and
+# expandPartition removes it. So nothing happens on a deploy, on a capture that
+# does not shrink, or before the first shrink.
+#
+growSourceBackOnError() {
+    [[ -z $shrunkParts ]] && return 0
+    local todo="$shrunkParts"
+    local entry=""
+    shrunkParts=""
+    echo " * Growing the file systems that this capture shrank. Do not turn off this computer."
+    # What the failed step left mounted. A mounted ext or NTFS partition cannot grow.
+    umount /ntfs /bcdstore /tmp/btrfs >/dev/null 2>&1
+    for entry in $todo; do
+        # expandPartition calls handleError. In this subshell that prints one
+        # line and ends the subshell, so the next partition still gets its turn
+        # and the first error stays the only one.
+        (
+            shrunkParts=" $entry"
+            handleError() {
+                growBackHelp "${entry%:*}" "${entry##*:}" "$1"
+                exit 1
+            }
+            # The kernel has the right table here, and a disk that is still busy
+            # must not make a resize that worked look like a failure
+            runPartprobe() { :; }
+            sourcePartitionIsBack "${entry%:*}" || handleError "the disk does not have its original partitions back, or is still in use, so correct that first"
+            expandPartition "${entry%:*}"
+            [[ -z $shrunkParts ]] || handleError "FOS could not read it"
+        )
+    done
     return 0
 }
 #

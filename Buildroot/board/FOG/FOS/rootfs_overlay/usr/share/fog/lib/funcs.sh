@@ -569,6 +569,9 @@ expandPartition() {
             debugPause
             ;;
     esac
+    # It is as large as its partition again, so growSourceBackOnError has no
+    # work here. expandLVMPartition does nothing on a layout it does not support.
+    [[ $fstype == lvm && -n $lvm_unsupported ]] || shrunkParts="${shrunkParts/ $part:$fstype/}"
     debugPause
     runPartprobe "$disk"
 }
@@ -965,6 +968,9 @@ shrinkPartition() {
                     ;;
             esac
             [[ ! $ntfsstatus -eq 0 ]] && handleError "Resize test failed!\n    Info: $tmpoutput\n    (${FUNCNAME[0]})\n    Args Passed: $*"
+            # For growSourceBackOnError. Also when the volume is small already: an
+            # earlier capture that stopped can have left it so.
+            [[ $do_resizepart -eq 1 ]] && shrunkParts="$shrunkParts $part:$fstype"
             if [[ $do_resizefs -eq 1 ]]; then
                 debugPause
                 dots "Resizing filesystem"
@@ -1006,6 +1012,7 @@ shrinkPartition() {
             local sizeadd=$(calculate "${percent}/100*${size}")
             sizeextresize=$(calculate "${size}+${sizeadd}")
             [[ -z $sizeextresize || $sizeextresize -lt 1 ]] && handleError "Error calculating the new size of extfs ($part) (${FUNCNAME[0]})\n   Args Passed: $*"
+            shrunkParts="$shrunkParts $part:$fstype"
             dots "Shrinking $fstype volume ($part)"
             resize2fs $part -M >/tmp/resize2fs.txt 2>&1
             checkStatus $? "done" "Could not shrink $fstype volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
@@ -1040,6 +1047,7 @@ shrinkPartition() {
             local fsize_pct=$(calculate_float "${percent}/100")
             local mult_val=$(calculate_float "1-${fsize_pct}")
             local free_size=$(calculate "${mult_val}*${free_size_original}")
+            shrunkParts="$shrunkParts $part:$fstype"
             while ! btrfs filesystem resize -${free_size} /tmp/btrfs >>/tmp/btrfslog.txt 2>&1; do
                 [[ $(echo "${mult_val} <= 0" | bc -l) -gt 0 ]] && break || mult_val=$(calculate_float "${mult_val} - 0.05")
                 free_size=$(calculate "${mult_val}*${free_size_original}")
@@ -5384,6 +5392,8 @@ handleError() {
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'
+    # The source of a resizable capture: after the message, because it is slow
+    growSourceBackOnError
     #
     # expand the file systems in the restored partitions
     #
@@ -7085,6 +7095,8 @@ shrinkLVMPartition() {
             local sizeadd=$(calculate "${percent}/100*${size}")
             local sizeextresize=$(calculate "${size}+${sizeadd}")
             [[ -z $sizeextresize || $sizeextresize -lt 1 ]] && handleError "Error calculating the minimum size of extfs ($lvdev) (${FUNCNAME[0]})\n   Args Passed: $*"
+            # One entry for the partition: expandLVMPartition grows all its volumes
+            [[ "$shrunkParts " == *" $part:lvm "* ]] || shrunkParts="$shrunkParts $part:lvm"
             dots "Shrinking $fstype volume ($lvdev)"
             resize2fs $lvdev -M >/tmp/resize2fs.txt 2>&1
             checkStatus $? "done" "Could not shrink $fstype volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
