@@ -113,7 +113,9 @@ cat > "$STUBBIN/sgdisk" <<'STUB'
 if [[ $1 == -b ]]; then
     log-call "sgdisk $1 ${*: -1}"
     [[ $3 == *foglayer-snap && -n $FAKE_BACKUP_FAIL ]] && { echo "Error 28" >&2; exit 2; }
-    [[ $SS == 512 ]] || { echo mbr > "$2"; exit 0; }
+    # A backup has units of 512 bytes for every disk: 3 of them, then 128 entries
+    # of 128 bytes. The number of entries is at byte 592.
+    [[ $SS == 512 ]] || { truncate -s 0 "$2"; truncate -s 17920 "$2"; printf '\200' | dd of="$2" bs=1 seek=592 conv=notrunc 2>/dev/null; exit 0; }
 fi
 [[ $SS == 512 ]] || exit 0
 exec "$REAL_SGDISK" "${@/#\/dev\/sda/$SANDBOX/disk.img}"

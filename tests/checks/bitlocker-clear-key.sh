@@ -106,8 +106,12 @@ if [[ $dev == "$SANDBOX/mapper/"* ]]; then
 fi
 awk -v d="$dev" '$1 == d {if ($2 != "-") print "ID_FS_TYPE=" $2; print "ID_PART_ENTRY_SCHEME=gpt"; print "ID_PART_ENTRY_OFFSET=2048"}' "$SANDBOX/parts"
 STUB
+# dd: there is no disk to read, but a copy of a local file is a real one
+REAL_DD="$(command -v dd)"
+export REAL_DD
 cat > "$STUBBIN/dd" <<'STUB'
 #!/bin/bash
+[[ $1 == if=$SANDBOX/* ]] && exec "$REAL_DD" "$@"
 for a in "$@"; do
     case $a in
         if=${FAKE_DD_FAIL:-none}) echo "dd: error reading '${a#if=}': Input/output error" >&2; exit 1 ;;
@@ -203,7 +207,8 @@ cat > "$STUBBIN/sgdisk" <<'STUB'
 #!/bin/bash
 case $1 in
     -v) exit "${FAKE_SGDISK_V:-0}" ;;
-    -b) echo mbr > "$2" ;;
+    # The size of a real backup: 128 entries, a number at byte 80 of the header
+    -b) { head -c 592 /dev/zero; printf '\x80'; head -c 17327 /dev/zero; } > "$2" ;;
     *) log-table "sgdisk $*" ;;
 esac
 exit 0
@@ -466,8 +471,9 @@ for t in n mps mpa; do
     [[ $RC -eq 1 && $OUT == *"Failed to complete capture"* ]] || add "exit $RC"
     last=$(sed -n '/^partclone.*fogbitlk-sda4/,$p' <<< "$CALLS" | tail -n +2)
     want="cryptsetup close fogbitlk-sda4"
-    # n: the mapping is closed first, then the original table goes back
-    [[ $t == n ]] && want+=$'\n'"TABLE[] sfdisk --no-reread /dev/sda"
+    # n: the mapping is closed first, then the original table goes back and the
+    # kernel reads it. TABLE[] has the open mappings at that time: none.
+    [[ $t == n ]] && want+=$'\n'"TABLE[] sfdisk --no-reread /dev/sda"$'\n'"TABLE[] blockdev --rereadpt /dev/sda"
     [[ $last == "$want" && -z $(open_maps) ]] || add "after partclone: $last"
     cmp -s "$SANDBOX/table.sda" "$SANDBOX/table.orig" || add "the source table is not the original one"
     [[ $t != n ]] || cmp -s "$SANDBOX/tmp/original.partitions" "$SANDBOX/table.orig" || add "no local copy of the original table"
@@ -506,8 +512,9 @@ why=""
 grep -q '^TABLE\[[^]]' <<< "$CALLS" && add "table change with the mapping open"
 note "a mapping that does not close stops the capture" "$why"
 
-# 6. handleError with the expand option, and fixparts.
-expand_on_error() { checkCaptureBitlocker /dev/sda4; resetFlag /dev/sda4; handleError "case 6" yes; }
+# 6. handleError with the expand option, and fixparts. In a capture the option
+# does nothing, so the type is a deploy here.
+expand_on_error() { checkCaptureBitlocker /dev/sda4; resetFlag /dev/sda4; type=down; handleError "case 6" yes; }
 defaults
 run_lib expand_on_error
 why=""

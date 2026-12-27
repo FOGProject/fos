@@ -82,7 +82,7 @@ export PATH="$STUBBIN:$PATH"
 # shellcheck disable=SC1090
 . "$SANDBOX/funcs.sh" >/dev/null 2>&1
 runPartprobe() { :; }
-saveSfdiskPartitions() { echo "saveSfdisk $*" >> "$SANDBOX/saves"; }
+saveImageTable() { echo "saveImageTable $*" >> "$SANDBOX/saves"; }
 saveLocalTableCopy() { :; }
 # Record the error and end the case, as the real handleError ends the task.
 handleError() { echo "handleError: $*" >> "$SANDBOX/errors"; exit 1; }

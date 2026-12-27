@@ -151,6 +151,42 @@ displayBanner() {
     echo "   Version: $version"
     echo "   Init Version: $initversion"
     echo "   Kernel Version: $(uname -r)"
+    printClientAddresses
+}
+# Prints the global addresses of one interface, or of all of them, with commas
+# and without the prefix length.
+interfaceAddresses() {
+    ip -o addr show ${1:+dev} ${1:+"$1"} 2>/dev/null | awk '
+        ($3 == "inet" || $3 == "inet6") && / scope global / {
+            split($4, a, "/")
+            if (a[1] !~ /^(127\.|169\.254\.|fe80:|::1$)/) list = list (list == "" ? "" : ", ") a[1]
+        }
+        END {if (list != "") print list}' || :
+}
+# Prints the addresses a technician can read to somebody on the phone
+# (fogproject#4012): those of the interface that reaches the server, else of
+# every interface. No address prints nothing. It runs on the error screens, so
+# no failed command may end the script, also with "set -e".
+# Only a numeric web= host picks the interface. A host name needs a DNS lookup,
+# and that can block.
+clientAddresses() {
+    local server="${web-}" iface="" found=""
+    server=${server#*://}
+    server=${server%%/*}
+    if [[ $server =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})(:[0-9]+)?$ || $server =~ ^\[([0-9A-Fa-f:.]+)\](:[0-9]+)?$ ]]; then
+        iface=$(ip -o route get "${BASH_REMATCH[1]}" 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}') || :
+        [[ -z $iface ]] || found=$(interfaceAddresses "$iface") || :
+    fi
+    # A client that has the server's own address by mistake gets "dev lo" here.
+    # That is when a technician needs the address most, so list them all.
+    [[ -n $found ]] || found=$(interfaceAddresses) || :
+    [[ -z $found ]] || echo "$found"
+}
+# The screen line for clientAddresses(). No address, no line.
+printClientAddresses() {
+    local addresses=""
+    addresses=$(clientAddresses) || :
+    [[ -z $addresses ]] || echo "   IP Address: $addresses"
 }
 # Gets all system mac addresses except for loopback
 #getMACAddresses() {
@@ -538,6 +574,9 @@ expandPartition() {
             debugPause
             ;;
     esac
+    # It is as large as its partition again, so growSourceBackOnError has no
+    # work here. expandLVMPartition does nothing on a layout it does not support.
+    [[ $fstype == lvm && -n $lvm_unsupported ]] || shrunkParts="${shrunkParts/ $part:$fstype/}"
     debugPause
     runPartprobe "$disk"
 }
@@ -1364,6 +1403,9 @@ shrinkPartition() {
                     ;;
             esac
             [[ ! $ntfsstatus -eq 0 ]] && handleError "Resize test failed!\n    Info: $tmpoutput\n    (${FUNCNAME[0]})\n    Args Passed: $*"
+            # For growSourceBackOnError. Also when the volume is small already: an
+            # earlier capture that stopped can have left it so.
+            [[ $do_resizepart -eq 1 ]] && shrunkParts="$shrunkParts $part:$fstype"
             if [[ $do_resizefs -eq 1 ]]; then
                 debugPause
                 dots "Resizing filesystem"
@@ -1406,6 +1448,7 @@ shrinkPartition() {
             local sizeadd=$(calculate "${percent}/100*${size}")
             sizeextresize=$(calculate "${size}+${sizeadd}")
             [[ -z $sizeextresize || $sizeextresize -lt 1 ]] && handleError "Error calculating the new size of extfs ($part) (${FUNCNAME[0]})\n   Args Passed: $*"
+            shrunkParts="$shrunkParts $part:$fstype"
             dots "Shrinking $fstype volume ($part)"
             resize2fs $part -M >/tmp/resize2fs.txt 2>&1
             checkStatus $? "done" "Could not shrink $fstype volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
@@ -1440,6 +1483,7 @@ shrinkPartition() {
             local fsize_pct=$(calculate_float "${percent}/100")
             local mult_val=$(calculate_float "1-${fsize_pct}")
             local free_size=$(calculate "${mult_val}*${free_size_original}")
+            shrunkParts="$shrunkParts $part:$fstype"
             while ! btrfs filesystem resize -${free_size} /tmp/btrfs >>/tmp/btrfslog.txt 2>&1; do
                 [[ $(echo "${mult_val} <= 0" | bc -l) -gt 0 ]] && break || mult_val=$(calculate_float "${mult_val} - 0.05")
                 free_size=$(calculate "${mult_val}*${free_size_original}")
@@ -4849,11 +4893,16 @@ completeTasking() {
 correctVistaMBR() {
     local disk="$1"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # The correction is for the partition entry of an MBR disk. On a GPT disk
+    # that entry is the protective one (type ee) and must stay as it is.
+    [[ $(xxd -s 450 -l 1 -p "$disk" 2>/dev/null) == ee ]] && return 0
     dots "Correcting Vista MBR"
     dd if=$disk of=/tmp.mbr count=1 bs=512 >/dev/null 2>&1
     checkStatus $? "silent" "Could not create backup (${FUNCNAME[0]})\n   Args Passed: $*"
-    xxd /tmp.mbr /tmp.mbr.txt >/dev/null 2>&1
-    checkStatus $? "silent" "xxd command failed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # fogmbrfix counts characters and expects 7 digits before the colon. xxd
+    # prints 8 since vim 8, which moved every change to the wrong byte.
+    xxd /tmp.mbr 2>/dev/null | sed 's/^0\([0-9a-f]\{7\}:\)/\1/' > /tmp.mbr.txt
+    checkStatus "${PIPESTATUS[0]}" "silent" "xxd command failed (${FUNCNAME[0]})\n   Args Passed: $*"
     rm /tmp.mbr >/dev/null 2>&1
     checkStatus $? "silent" "Couldn't remove /tmp.mbr file (${FUNCNAME[0]})\n   Args Passed: $*"
     fogmbrfix /tmp.mbr.txt /tmp.mbr.fix.txt >/dev/null 2>&1
@@ -5753,6 +5802,14 @@ removeFosSecrets() {
     rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
     return 0
 }
+# Puts the terminal back in its normal modes. partclone turns off onlcr, icanon
+# and echo, and leaves them off when a broken pipe ends it. The lines of the
+# error screen then start where the line before them ended. stdin can be a pipe
+# (the loops over logical volumes), so the console gets it too. No terminal is
+# not an error.
+resetTerminal() {
+    { stty sane; stty sane </dev/console; } >/dev/null 2>&1 || :
+}
 # Prints an error with visible information
 #
 # $1 is the string to inform what went wrong
@@ -5760,6 +5817,7 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    resetTerminal
     # A dots() line is still open: close it so the banner starts on its own line.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
     # An open layer or clear key mapping keeps the disk busy
@@ -5785,13 +5843,18 @@ handleError() {
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'
+    # The source of a resizable capture: after the message, because it is slow
+    growSourceBackOnError
     #
     # expand the file systems in the restored partitions
     #
     # Windows 7, 8, 8.1:
     # Windows 2000/XP, Vista:
     # Linux:
-    if [[ -n $2 ]]; then
+    #
+    # Not in a capture: growSourceBackOnError does that, for what was shrunk
+    # and only when the partitions are back.
+    if [[ -n $2 && $type != up ]]; then
         case $osClass in
             xp|vista|winother|win7|winmodern|linux)
                 if [[ -n "$hd" ]]; then
@@ -5803,6 +5866,8 @@ handleError() {
                 ;;
         esac
     fi
+    # Last, so it is still on the screen while the computer waits (fogproject#4012).
+    printClientAddresses
     if [[ -z $isdebug ]]; then
         echo "##############################################################################"
         echo "#                                                                            #"
@@ -5820,6 +5885,7 @@ handleError() {
 # $1 The string to inform the user what the problem is
 handleWarning() {
     local str="$1"
+    resetTerminal
     # A dots() line is still open: close it so the banner starts on its own line.
     # The task goes on after a warning, so the line reads Warning, not Failed.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Warning"
@@ -5830,6 +5896,8 @@ handleWarning() {
     echo "##############################################################################"
     echo -e "$str"
     reportToServer warning "$str"
+    # For the screen only, so it is not part of the report (fogproject#4012).
+    printClientAddresses
     echo "##############################################################################"
     echo "#                                                                            #"
     echo "#                          Will continue in 1 minute                         #"
@@ -5988,14 +6056,32 @@ saveGRUB() {
     local hasgrubfilename=""
     if [[ -n $has_grub ]]; then
         hasGrubFileName "$imagePath" "$disk_number" "$sgdisk"
-        touch $hasgrubfilename
+        touch $hasgrubfilename >/dev/null 2>&1 || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
     fi
     # Ensure that no more than 1MiB of data is copied (already have this size used elsewhere)
     [[ $count -gt 2048 ]] && count=2048
     [[ $count -eq 8 || $count -eq 63 ]] && count=1
     local mbrfilename=""
     MBRFileName "$imagePath" "$disk_number" "mbrfilename" "$sgdisk"
-    dd if=$disk of=$mbrfilename count=$count bs=512 >/dev/null 2>&1
+    # Without a count the disk has no partitions, and there is nothing to save
+    local dderror=""
+    dderror=$(dd if=$disk of=$mbrfilename count=$count bs=512 2>&1 >/dev/null)
+    [[ $? -eq 0 || -z $count ]] && return 0
+    # dd names the side that failed. A source with a bad sector here does not
+    # stop the capture, as before, but says so.
+    [[ $dderror == *"$disk"* ]] || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
+    echo
+    echo " * Could not read all of the boot loader of $disk, so the image does not have all of it. Check this disk."
+}
+# Stops a capture that could not write one of the small files of the image
+#
+# $1 is what the file holds
+# $2 is the disk
+# $3 is the file
+captureFileFailed() {
+    echo "Failed"
+    debugPause
+    handleError "Could not save $1 of $2 to $3. Check the free space and the permissions of the image folder. (${FUNCNAME[1]})"
 }
 # Checks for the existence of the grub embedding area in the image directory.
 # Echos 1 for true, and 0 for false.
@@ -6229,6 +6315,45 @@ lvmLVImageFileName() {
     [[ -z $lv_name ]] && handleError "No logical volume name passed (${FUNCNAME[0]})\n   Args Passed: $*"
     lvmlvimagefilename="$imagePath/d${disk_number}p${part_number}.${lv_name}.img"
 }
+# Saves the partition table of the disk to a file of the image, and reads the
+# file back: on a full share it is empty or cut, and that is no image.
+#
+# $1 is the disk
+# $2 is the file
+saveImageTable() {
+    flock $1 sfdisk -d $1 2>/dev/null > $2
+    [[ $(flock $1 sfdisk -d $1 2>/dev/null) == "$(cat $2 2>/dev/null)" ]] || captureFileFailed "the partition table" "$1" "$2"
+}
+# Writes the backup of a GPT over the start of d<N>.mbr. The rest of that file
+# must stay: without GRUB, saveGRUB put the sectors before the first partition in
+# it, and a deploy writes them all back (restoreGRUB). sgdisk exits 0 when it
+# cannot write or when a full disk cuts its file, so it writes to RAM first.
+#
+# $1 is the disk
+# $2 is the file
+saveGPTBackup() {
+    local disk="$1"
+    local file="$2"
+    local backup="/tmp/gpt.backup"
+    local entries=""
+    local size=0
+    rm -f $backup >/dev/null 2>&1
+    if sgdisk -b $backup $disk >/dev/null 2>&1; then
+        # Three sectors (the MBR and both headers), then the entries of 128
+        # bytes. The first header has their number at byte 80.
+        entries=$(od -An -tu4 -j592 -N4 $backup 2>/dev/null)
+        size=$(stat -c %s $backup 2>/dev/null)
+    fi
+    if [[ -z $entries || $size -lt $((1536 + entries * 128)) ]]; then
+        echo "Failed"
+        debugPause
+        handleError "Error trying to save GPT partition tables: sgdisk could not read $disk or could not write $backup. (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    # fsync: a full share can report the error late
+    dd if=$backup of=$file bs=512 conv=notrunc,fsync >/dev/null 2>&1
+    [[ $? -eq 0 && $(head -c $size $file 2>/dev/null | md5sum) == "$(md5sum < $backup)" ]] || captureFileFailed "the GPT" "$disk" "$file"
+    rm -f $backup >/dev/null 2>&1
+}
 #
 # Works for MBR/DOS or GPT style partition tables
 # Only saves PT information if the type is "all" or "mbr"
@@ -6273,7 +6398,7 @@ savePartitionTablesAndBootLoaders() {
             esac
             dots "$strdots"
             saveGRUB "$disk" "$disk_number" "$imagePath"
-            flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
+            saveImageTable "$disk" "$sfdiskfilename"
             echo "Done"
             debugPause
             [[ $have_extended_partition -ge 1 ]] && saveAllEBRs "$disk" "$disk_number" "$imagePath"
@@ -6282,12 +6407,7 @@ savePartitionTablesAndBootLoaders() {
         1)
             dots "Saving Partition Tables (GPT)"
             saveGRUB "$disk" "$disk_number" "$imagePath" "true"
-            sgdisk -b "$imagePath/d${disk_number}.mbr" $disk >/dev/null 2>&1
-            if [[ ! $? -eq 0 ]]; then
-                echo "Failed"
-                debugPause
-                handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
-            fi
+            saveGPTBackup "$disk" "$imagePath/d${disk_number}.mbr"
             # fos#283: a hybrid MBR is recorded in d<N>.hybrid, and d<N>.mbr
             # keeps a protective one so a deploy never writes the source's
             # hybrid LBAs. A resizable capture recorded it already.
@@ -6296,8 +6416,10 @@ savePartitionTablesAndBootLoaders() {
             getPartitionTableType "$disk"
             hybridMBRFileName "$imagePath" "$disk_number"
             [[ ! -f $hybridmbrfilename && $table_type == GPT-HYBRID ]] && saveHybridMBR "$disk" "$imagePath" "$disk_number"
-            [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
-            flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
+            if [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]]; then
+                writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")" || captureFileFailed "the protective MBR" "$disk" "$imagePath/d${disk_number}.mbr"
+            fi
+            saveImageTable "$disk" "$sfdiskfilename"
             echo "Done"
             ;;
     esac
@@ -7475,6 +7597,8 @@ shrinkLVMPartition() {
             local sizeadd=$(calculate "${percent}/100*${size}")
             local sizeextresize=$(calculate "${size}+${sizeadd}")
             [[ -z $sizeextresize || $sizeextresize -lt 1 ]] && handleError "Error calculating the minimum size of extfs ($lvdev) (${FUNCNAME[0]})\n   Args Passed: $*"
+            # One entry for the partition: expandLVMPartition grows all its volumes
+            [[ "$shrunkParts " == *" $part:lvm "* ]] || shrunkParts="$shrunkParts $part:lvm"
             dots "Shrinking $fstype volume ($lvdev)"
             resize2fs $lvdev -M >/tmp/resize2fs.txt 2>&1
             checkStatus $? "done" "Could not shrink $fstype volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
@@ -7618,7 +7742,7 @@ saveLayeredTables() {
             $2 == ":" { n = number($1); sub(/^[^ ]+/, ""); print names[n] $0; next }
             { print }' "$want" - > "$got"
         [[ -n $(sfdiskEntries "$got") && $(sfdiskEntries "$got") == "$(sfdiskEntries "$want")" ]] || handleError "The temporary copy does not have the smaller partition table (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
-        sgdisk -b "$imagePath/d${disk_number}.mbr" "$layerSnap" >>/tmp/foglayer.txt 2>&1 || handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        saveGPTBackup "$layerSnap" "$imagePath/d${disk_number}.mbr"
         layerStatus || handleError "The temporary copy of the partition table failed (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
         closeLayer || handleError "Could not close the temporary copy of the partition table (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
         # fos#283: savePartitionTablesAndBootLoaders recorded a hybrid MBR, and
@@ -7629,7 +7753,7 @@ saveLayeredTables() {
         echo "Done"
         debugPause
     fi
-    cat "$want" > "$sfdiskminimumpartitionfilename" && cmp -s "$want" "$sfdiskminimumpartitionfilename" || handleError "Could not save the smaller partition table (${FUNCNAME[0]})\n   Args Passed: $*"
+    cat "$want" > "$sfdiskminimumpartitionfilename" && cmp -s "$want" "$sfdiskminimumpartitionfilename" || captureFileFailed "the smaller partition table" "$disk" "$sfdiskminimumpartitionfilename"
     rm -f "$want"
 }
 # Rewrites each shrunken PV partition's size in the minimum-size sfdisk dump
