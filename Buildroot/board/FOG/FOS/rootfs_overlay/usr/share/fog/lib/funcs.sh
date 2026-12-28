@@ -7057,6 +7057,9 @@ serverTransport() {
 #                   header is absent or not 0/1 (fogproject#2286)
 #   serverNext    "firmware" from the X-FOG-Next response header, "" when the
 #                 header is absent or names anything else (fogproject#3147)
+#   serverTask    "none" from the X-FOG-Task response header: the server has
+#                 no active task for this computer. "" for any other value,
+#                 and for a failed call
 #
 # GET when $2 is omitted or empty, POST otherwise -- the two are the same
 # exchange and splitting them would duplicate all of the parsing below.
@@ -7091,15 +7094,17 @@ callServer() {
     serverShutdown=""
     # The task that the server queued behind the one that just completed.
     serverNext=""
-    # The write-out appends three lines after the body: two header values, then
+    # A missing task, as the server names it. checkin() counts these.
+    serverTask=""
+    # The write-out appends four lines after the body: three header values, then
     # the status. %header{} prints nothing when the header is absent, so the line
     # is still there, empty, and the status stays the last field.
     if [[ -n $data && ${4-} == stdin ]]; then
-        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
+        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     elif [[ -n $data ]]; then
-        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     else
-        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     serverCurlRc=$rc
@@ -7114,12 +7119,17 @@ callServer() {
     fi
     serverStatus="${raw##*$'\n'}"
     serverBody="${raw%$'\n'*}"
-    # The header values are the last two lines left of the body; the body itself
+    # The header values are the last three lines left of the body; the body itself
     # may hold newlines, so peel from the end only.
     serverShutdown="${serverBody##*$'\n'}"
     serverBody="${serverBody%$'\n'*}"
     serverNext="${serverBody##*$'\n'}"
     serverBody="${serverBody%$'\n'*}"
+    serverTask="${serverBody##*$'\n'}"
+    serverBody="${serverBody%$'\n'*}"
+    # The server sets the header before it looks the task up, so an error reply
+    # can carry it. That is not a missing task.
+    [[ $serverTask == none && $serverStatus -lt 400 ]] || serverTask=""
     # Only 0 and 1 mean anything. Whitespace or a CR from the header is dropped
     # by the match failing, which leaves "" (no change to the shutdown choice).
     [[ $serverShutdown == [01] ]] || serverShutdown=""

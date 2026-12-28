@@ -8,6 +8,7 @@
 #   curl_writeout <http_code> <x-fog-shutdown value> <curl argv...>
 #
 # FAKE_NEXT is the x-fog-next value, empty when unset (an absent header).
+# FAKE_TASK is the x-fog-task value, the same way.
 #
 # Prints the -w string with its variables expanded, and nothing when there is no
 # -w. Returns 99 when the string uses a variable the double does not know. The
@@ -23,6 +24,7 @@ curl_writeout() {
     done
     out="${fmt//'%header{x-fog-shutdown}'/$shut}"
     out="${out//'%header{x-fog-next}'/${FAKE_NEXT-}}"
+    out="${out//'%header{x-fog-task}'/${FAKE_TASK-}}"
     out="${out//'%{http_code}'/$code}"
     if [[ $out == *'%{'* || $out == *'%header{'* ]]; then
         echo "curl double: unknown write-out variable in: $fmt" >&2

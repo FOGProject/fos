@@ -686,6 +686,15 @@ tests/checks/shutdown-at-checkout.sh
                               # in reboot -f. The curl doubles build their reply
                               # from the -w string callServer passes
                               # (tests/lib/curl-writeout.sh)
+tests/checks/checkin-no-task.sh
+                              # the check-in of a task that is gone. The shipped
+                              # checkin() and callServer() run: 12 replies in a
+                              # row with X-FOG-Task: none stop FOS with the
+                              # server's text. A queue place, ##@WAIT, an error
+                              # that carries the header, an empty reply and a
+                              # failed connection start the count again. With no
+                              # header (an older server) FOS waits without a
+                              # limit
 tests/checks/tls-trust.sh
                               # fog.curl, the TLS trust decision on every FOS
                               # call to the FOG server (fos#102, ADR-0020). Runs
@@ -1193,7 +1202,8 @@ Sourced by the scripts in `checks/`, never run on their own.
   `linux-journal.sh`, `all-disks-image.sh` and `capture-small-files.sh` use it.
 - `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
   the tail of a curl reply from the `-w` string the caller really passed.
-  `FAKE_NEXT` sets the `X-FOG-Next` value. The
+  `FAKE_NEXT` sets the `X-FOG-Next` value and `FAKE_TASK` the `X-FOG-Task`
+  value. The
   curl doubles in `checks/` use it, so a change to callServer's `-w` string
   changes what every double prints. A write-out variable it does not know makes
   the double exit 99, which callServer reports as a transport failure, so the

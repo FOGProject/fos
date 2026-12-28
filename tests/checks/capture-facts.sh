@@ -261,6 +261,7 @@ BODY="sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=02:00:00:00:0e:11&type=up
 PLAINARGS="-Ls
 -w
 
+%header{x-fog-task}
 %header{x-fog-next}
 %header{x-fog-shutdown}
 %{http_code}
