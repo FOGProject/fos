@@ -22,7 +22,7 @@ for t in openssl python3 curl; do
     command -v "$t" >/dev/null || { echo "ERROR: $t is required" >&2; exit 2; }
 done
 
-SANDBOX=$(mktemp -d)
+SANDBOX=$(mktemp -d) || exit 1
 SERVER_PID=""
 cleanup() {
     [[ -n $SERVER_PID ]] && kill "$SERVER_PID" 2>/dev/null

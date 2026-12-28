@@ -19,7 +19,7 @@ fails=0
 ok() { echo "  ok: $1"; }
 bad() { echo "FAIL: $1"; fails=$((fails + 1)); }
 
-work=$(mktemp -d)
+work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT
 cd "$work" || exit 1
 git init -q .

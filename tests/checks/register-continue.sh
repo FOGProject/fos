@@ -38,7 +38,8 @@ REPO_BIN="$OVERLAY/bin"
 
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-export SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
+export SANDBOX
 trap 'rm -rf "$SANDBOX"' EXIT
 
 MAC="02:00:00:00:0E:11"

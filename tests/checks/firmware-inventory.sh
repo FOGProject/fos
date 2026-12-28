@@ -27,7 +27,7 @@ FW="${FIRMWARE_SCRIPT:-$OVERLAY/bin/fog.firmware}"
 
 [[ -f $REPO_LIB/funcs.sh && -f $FW ]] || { echo "ERROR: cannot find funcs.sh or fog.firmware" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"

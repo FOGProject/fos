@@ -31,7 +31,7 @@ fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 pass() { echo "  ok  $*"; }
 
 # 1. The post-build script removes the RUN line and keeps the rest of the rule.
-tmp=$(mktemp -d)
+tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/usr/lib/udev/rules.d"
 rule="$tmp/usr/lib/udev/rules.d/69-dm-lvm.rules"

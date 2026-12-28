@@ -46,7 +46,7 @@ same() {
     ck "$1 (got '$2', want '$3')" "$([[ $2 == "$3" ]] && echo 1 || echo 0)"
 }
 
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d)" || exit 1
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/dev/vg"
 

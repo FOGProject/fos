@@ -33,7 +33,7 @@ FIXTURE="$HERE/fixtures/golden.txt"
 generate() (
     set +u
     local SANDBOX STUBBIN
-    SANDBOX="$(mktemp -d)"
+    SANDBOX="$(mktemp -d)" || exit 1
     trap 'rm -rf "$SANDBOX"' EXIT
     STUBBIN="$SANDBOX/bin"
     mkdir -p "$STUBBIN"

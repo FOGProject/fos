@@ -25,7 +25,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER="${1:-$HERE/../run-all.sh}"
 [[ -f $RUNNER ]] || { echo "ERROR: cannot find $RUNNER" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/tests/checks"
 cp "$RUNNER" "$SANDBOX/tests/run-all.sh"

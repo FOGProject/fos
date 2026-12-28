@@ -26,7 +26,7 @@ OVERLAY="${OVERLAY:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
 [[ -f $OVERLAY/usr/share/fog/lib/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $OVERLAY" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is not installed"; exit 1; }
 
-S="$(mktemp -d)"
+S="$(mktemp -d)" || exit 1
 trap 'rm -rf "$S"' EXIT
 export S
 mkdir -p "$S/lib" "$S/tmp"

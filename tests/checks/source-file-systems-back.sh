@@ -44,7 +44,7 @@ for t in ntfsresize mkfs.ntfs ntfsfix mke2fs resize2fs e2fsck dumpe2fs blkid sfd
     command -v $t >/dev/null || { echo "FAIL: $t is not installed (on Debian the check needs ntfs-3g, e2fsprogs, gdisk, fdisk, util-linux, bc and gawk)"; exit 1; }
 done
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export SANDBOX
 STUBBIN="$SANDBOX/bin"

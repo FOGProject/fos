@@ -43,7 +43,7 @@ capture_source() {
     for t in blkid gawk "$@"; do
         command -v "$t" >/dev/null || { echo "FAIL: $t is not installed (on Debian the checks need util-linux, fdisk, gdisk, gawk, e2fsprogs, xfsprogs, btrfs-progs, ntfs-3g and python3)"; exit 1; }
     done
-    SANDBOX="$(mktemp -d)"
+    SANDBOX="$(mktemp -d)" || exit 1
     trap 'rm -rf "$SANDBOX"' EXIT
     export SANDBOX
     STUBBIN="$SANDBOX/bin"

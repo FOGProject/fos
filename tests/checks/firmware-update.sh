@@ -94,7 +94,7 @@ FWLIB="${FWUPD_FUNCS:-$REPO_LIB/fwupd-funcs.sh}"
 [[ -f $REPO_LIB/funcs.sh && -f $FWU && -f $FWLIB ]] || { echo "ERROR: cannot find funcs.sh, fwupd-funcs.sh or fog.fwupdate" >&2; exit 2; }
 REAL_DD=$(command -v dd)
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"

@@ -21,7 +21,7 @@ S40="$OVERLAY/etc/init.d/S40network"
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 [[ -f $S40 ]] || { echo "ERROR: cannot find S40network at $S40" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/tmp"
 

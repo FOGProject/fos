@@ -25,7 +25,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="${OVERLAY:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
 [[ -f $OVERLAY/usr/share/fog/lib/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $OVERLAY" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is not installed"; exit 1; }
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 sed "s#/usr/share/fog/lib#$OVERLAY/usr/share/fog/lib#g" "$OVERLAY/usr/share/fog/lib/funcs.sh" > "$SANDBOX/funcs.sh"
 
