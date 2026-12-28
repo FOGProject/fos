@@ -247,12 +247,9 @@ fwNvramStage() {
     [[ ! -e $nextPath && ! -e $dir ]] || { echo "An EFI handoff or the task ESP directory already exists"; return 1; }
     before=$(fwNvramHex "$orderPath") || return 1
     mkdir -p -- "${dir%/*}" && mkdir -- "$dir" || return 1
+    # Without this, fwupd refuses a device that has the restriction, and says why.
     unset FWUPD_FOS_BOOTNEXT_TESTED
-    if fwNvramBootNextTested; then
-        export FWUPD_FOS_BOOTNEXT_TESTED=1
-    else
-        fwNvramSay "BootNext has not been tested for this exact Lenovo machine type, model and BIOS; fwupd will retain its BootOrder restriction."
-    fi
+    fwNvramBootNextTested && export FWUPD_FOS_BOOTNEXT_TESTED=1
     # No --force. --no-safety-check skips one question only, the one about disk
     # encryption (fwupd 2.0.4, src/fu-tool.c). fwupd asks it again and again when
     # stdin has ended, and FOS checks for BitLocker before this.
