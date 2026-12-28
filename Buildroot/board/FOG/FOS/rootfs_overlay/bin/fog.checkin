@@ -46,11 +46,11 @@ checkin() {
     local count=0
     local res=""
     local waittime=0
-    # No bail-out, and that is deliberate: a host waiting its turn in a queue
-    # must keep waiting however long that takes. What was NOT deliberate is that
-    # a dead server looked identical to a queue position -- $res was empty, so
-    # this printed " *  (In line for 5s)" forever with nothing to diagnose.
-    # serverReason distinguishes them; the waiting behavior is unchanged.
+    # A queue wait has no limit, and that is deliberate: a host waiting its turn
+    # must keep waiting however long that takes. The same is true for a hold and
+    # for a server that does not answer; serverReason tells that one apart from a
+    # queue position. Only a task that is gone stops the loop: the server says
+    # so 12 times in a row (about one minute), and then no try can work.
     while [[ $res != "##@GO" ]]; do
         if [[ $poststring == *'&fogreporttoken='* ]]; then
             callServer "${web}service/$php_post" "$poststring" "" stdin
@@ -58,6 +58,16 @@ checkin() {
             callServer "${web}service/$php_post" "$poststring"
         fi
         res="$serverBody"
+        # Every other reply starts the count again, an empty one too.
+        if [[ $serverTask == none && -n $res ]]; then
+            let count+=1
+        else
+            count=0
+        fi
+        if [[ $count -ge 12 ]]; then
+            echo "Failed"
+            handleError "The server has no active task for this computer, so FOS stops. It answered: $serverBody"
+        fi
         if [[ $res == "##@WAIT "* ]]; then
             # A hold: the server keeps a firmware-first deploy outside its
             # firmware window or over its limit of running updates
