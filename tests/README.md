@@ -1102,6 +1102,16 @@ tests/checks/nothing-written.sh
                               # multicast and "everything" with some files
                               # missing still finish. Same sandbox
                               # (tests/lib/deploy-end.sh)
+tests/checks/deploy-screen.sh
+                              # four texts of the task screen (fos#349): the
+                              # extended partitions end in Skipped and a reason
+                              # when the table of the image ends past the end of
+                              # the disk, and in Failed for another error; one
+                              # banner with two check-ins; "Send method" names
+                              # HTTPS, NFS or multicast, and an inventory task
+                              # prints none; the last line of S99fog says "after
+                              # an error" after handleError. Same sandbox
+                              # (tests/lib/deploy-end.sh)
 tests/checks/os-class.sh
                               # osClass (ADR-0022): a truth table of the osid
                               # lists each site had before the change, run
