@@ -85,6 +85,22 @@ else
     contentDeploy=0
     [[ $contentDeploy == 0 ]]
 fi || handleError "The variable contentDeploy did not keep the value fog.download assigned. Remove contentDeploy from the kernel arguments ($0)\n   Args Passed: $*"
+dots "Send method"
+case $mc in
+    yes)
+        echo "UDPCAST"
+        ;;
+    bt)
+        echo "Torrent-CAST"
+        ;;
+    *)
+        if [[ $contentDeploy == 1 ]]; then
+            echo "HTTPS"
+        else
+            echo "NFS"
+        fi
+        ;;
+esac
 # The post-download scripts come from the FOG server, before any disk is
 # written, on every deploy: unicast or multicast, NFS or HTTPS.
 # /tmp/fogscripts is outside /tmp/fogcontent.*, so contentCleanup keeps it.
@@ -364,13 +380,23 @@ restoreHybridMBROnly() {
         restoreHybridMBR "$hd" 1 "$imagePath"
     fi
 }
+# checkImageDisks sets it. Empty here, so a kernel argument of that name does not count
+imageDisks=""
+closeStaleLuks
 findHDDInfo
+# Which disk gets which disk of the image, before every step that uses $disks
+[[ $imgType == mpa ]] && checkImageDisks
+# The same for an image of one disk: it must fit, or the disk keeps its data (fos#340)
+checkImageFits
 # SMART health before anything is written. Always recorded; warns or stops only when the server sends diskcheck (#2354)
 if [[ $imgType == mpa ]]; then
     diskHealthCheck $disks
 else
     diskHealthCheck "$hd"
 fi
+# It can wait for a person, so it comes before the check of the chosen disk, and
+# before a multicast session starts
+prepareLuksDeploy
 # The disk chosen at the client must still be the disk in $hd before the first write (#2419)
 verifySelectedDisk
 # The partition IDs that this deploy is about to replace, for the boot entry
@@ -390,6 +416,8 @@ mcFirstOpen=""
 if [[ $mc == yes && $imgPartitionType != mbr && $isdebug != @([Yy][Ee][Ss]|[Yy]) ]]; then
     mcConnectFirst "$imagePath"
 fi
+# The last step before the first write
+[[ $imgType == mpa ]] && verifyImageDisks
 [[ $nombr -eq 1 ]] && echo " * Skipping partition layout (Single Partition restore)" || preparePartitions
 # restorePartition() adds each partition it wrote. Set here, so a kernel argument
 # of that name does not count.
@@ -405,7 +433,9 @@ if [[ $imgPartitionType != mbr && -z $restoredParts ]]; then
     handleError "This deploy restored no partition. The image $img has no data for the partitions that it had to restore ($0)\n   Args Passed: $*"
 fi
 # completeTasking sources the post-download scripts in this shell. They must not
-# see the token, the ct* variables or the mirror, and they read imagePath.
+# see the new passphrase, the token, the ct* variables or the mirror, and they read
+# imagePath.
+forgetLuksPass
 contentCleanup
 # HTTPS deploy: the share is mounted read-only, best effort, only for data the
 # post-download scripts read outside their own folder (such as

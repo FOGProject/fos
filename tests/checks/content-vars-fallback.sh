@@ -3,7 +3,7 @@
 set -e
 
 lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib" && pwd)"
-sandbox=$(mktemp -d)
+sandbox=$(mktemp -d) && [[ -n $sandbox ]] || exit 1
 trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/tmp"
 cp "$lib/partition-funcs.sh" "$lib/ipv6-funcs.sh" "$sandbox/"
@@ -69,5 +69,37 @@ expect "$(decision readContentUpVars)" nfs 'dangling upload symlink has no reply
 touch "$sandbox/tmp/fogcontentup.asked"
 expect "$(decision readContentUpVars)" stop 'a pending upload request overrides a missing reply'
 expect "$(decision readContentUpVars usb)" nfs 'USB ignores the pending upload marker'
+rm "$sandbox/tmp/fogcontentup.asked"
+
+# A capture that is started again in the same boot. contentCleanup() removed the
+# settings, and the server can still hold the token, so a missing file must not
+# read as "nothing offered".
+# again <offer|empty|fail> [type] [boottype]: the decision of the second run,
+# and the number of requests it made.
+again() {
+    rm -f "$sandbox/asks" "$sandbox/tmp/fogcontentup".*
+    bash -c '
+        . "$sandbox/funcs.sh" >/dev/null 2>&1
+        handleError() { printf "stop"; exit 0; }
+        fetchHostInfo() {
+            [[ $2 == *"&contentup=1"* ]] && echo ask >> "$sandbox/asks"
+            [[ $answer != fail ]] || return 1
+            printf "[[ -z \$mac ]] && export mac=%s\n" "'"'02:00:00:00:0e:11'"'" > "$sandbox/tmp/hinfo.txt"
+            cp "$sandbox/$answer" "$sandbox/tmp/fogcontentup.vars"
+        }
+        answer=$1 type=$2 boottype=$3 fogpin=abc taskinfo=1
+        contentCleanup
+        contentUpAskAgain
+        if readContentUpVars; then printf https; else printf nfs; fi
+    ' _ "$1" "${2:-up}" "${3:-pxe}" 2>/dev/null
+    printf ' %s' "$(cat "$sandbox/asks" 2>/dev/null | wc -l)"
+}
+offer fogcontentup "$pin" >"$sandbox/offer"
+printf "export fogcontentup%s=''\n" url pin token >"$sandbox/empty"
+expect "$(again offer)" 'https 1' 'second capture with a new offer'
+expect "$(again empty)" 'nfs 1' 'second capture with an empty offer'
+expect "$(again fail)" 'stop 1' 'second capture with a failed request'
+expect "$(again offer up usb)" 'nfs 0' 'USB asks for nothing on a second capture'
+expect "$(again offer down)" 'nfs 0' 'a deploy leaves no marker'
 
 printf 'PASS content-vars-fallback\n'

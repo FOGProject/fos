@@ -21,7 +21,7 @@ REPO_LIB="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib"
 
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
@@ -41,8 +41,11 @@ cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" > "$SANDBOX/curl.argv"
 # Every call, one line each: the disk health POSTs and the error report both
-# go through here, and curl.argv keeps only the last one.
-echo "$*" >> "$SANDBOX/curl.all"
+# go through here, and curl.argv keeps only the last one. A body on stdin
+# follows the arguments.
+data=""
+[[ " $* " == *" --data-binary @- "* ]] && data=$(cat)
+echo "$* $data" >> "$SANDBOX/curl.all"
 exit 0
 EOF
 chmod +x "$STUBBIN/curl"

@@ -39,7 +39,9 @@ against `/dev/<vg>/<lv>` instead of `/dev/sdXN`:
    `applyLVMMinimumSizes` rewrites the PV entry's `size=` in that dump to
    `PARTMIN` (converted into the dump's logical-sector units). Starts are
    left alone — the fill engine repacks them at deploy. On disks with no
-   supported PV the helper is a no-op.
+   supported PV the helper is a no-op. The GPT backup `d1.mbr` keeps the
+   original PV size. When a disk is too small for it, the deploy restores a
+   temporary copy in which the PV partition has the minimum size (fos#342).
 5. The sidecar becomes `LVMFORMAT 2`: the `PV` line gains a minimum-size
    column and each `LV` line gains a minimum-size column after the size.
    `mps`/`mpa` captures never run the shrink path, so their format-2
@@ -49,6 +51,8 @@ against `/dev/<vg>/<lv>` instead of `/dev/sdXN`:
    (`expandLVMPartition`): activate the VG, `resize2fs` each ext LV back to
    the LV boundary, deactivate. On the source this undoes step 2; on the
    deploy target it grows each filesystem into its (possibly extended) LV.
+   On the deploy target only, it also mounts each XFS and btrfs LV and grows
+   it (fos#346).
 
 With the PV no longer forcibly fixed, fstype `lvm` joins the resizable set
 in `beginUpload`'s classification and partition count — a disk that is only
@@ -60,10 +64,12 @@ EFI + PV now satisfies imgType `n` (`skiplvm=1` still yields fstype
 The fill engine sizes the PV partition somewhere between the recorded
 minimum and proportional-fill of the target disk. `restoreLVMPartition`
 compares the actual partition (`blockdev --getsz`, 512-byte sectors — the
-same unit `pvs`/`lvs --units s` report) against the recorded PV size:
+same unit `pvs`/`lvs --units s` report) against the recorded PV size plus
+`pe_start`, the space before the first extent, which `pv_size` leaves out:
 
 - **Equal** — byte-for-byte the Phase 1 path: `pvcreate --uuid
-  --restorefile` + `vgcfgrestore`. Every UUID preserved.
+  --restorefile` + `vgcfgrestore`. Every UUID preserved. Free extents of
+  the captured volume group go to its volumes, as for a larger target.
 - **Larger** — Phase 1 path, then `pvresize` to claim the new space and
   `lvextend` distributing the free extents across non-swap LVs
   proportionally to their original sizes (the same policy the sfdisk fill
@@ -94,14 +100,17 @@ All failure modes stay fatal per
 [ADR-0003](0003-fail-loud-on-partition-table-failure.md) — a proportional
 computation that cannot fit the minimums into the actual VG (`vg_free_count`
 is consulted, not assumed) stops the task rather than truncating an LV.
+The one exception is the growth of XFS and btrfs (`growMounted`, fos#346): it
+warns and the deploy goes on. The image is complete then, and the admin can
+grow the filesystem on the running computer.
 
 ## Known gaps (deliberate)
 
 - **Only ext filesystems shrink.** xfs/f2fs cannot shrink by design; btrfs
   and NTFS inside LVs are captured at full size (their minimum = original).
-  They still *grow* on larger targets only in the LV dimension, not the
-  filesystem — growing non-ext filesystems inside LVs can be added to
-  `expandLVMPartition` case-by-case if demand appears.
+  XFS and btrfs grow with their LV on larger targets. The others (f2fs, NTFS)
+  still *grow* only in the LV dimension, not the filesystem; they can be
+  added to `expandLVMPartition` case-by-case if demand appears.
 - **Swap LVs never resize.** Original size on every target. Grow-with-RAM
   policies are the admin's job post-deploy.
 - **Smaller targets regenerate VG/LV UUIDs.** Documented behavior of the

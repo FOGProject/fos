@@ -30,7 +30,7 @@ ND="${NETDISCOVERY_SCRIPT:-$OVERLAY/bin/fog.netdiscovery}"
 [[ -f $REPO_LIB/funcs.sh && -f $ND ]] || { echo "ERROR: cannot find funcs.sh or fog.netdiscovery" >&2; exit 2; }
 
 REALSLEEP="$(command -v sleep)"
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"
@@ -76,6 +76,7 @@ cat > "$STUBBIN/curl" <<'EOF'
 data="" url="" prev=""
 for a in "$@"; do
     [[ $prev == --data ]] && data="$a"
+    [[ $prev == --data-binary && $a == @- ]] && data=$(cat)
     prev="$a"
     url="$a"
 done
@@ -309,6 +310,7 @@ note "normal run: table rows, posted JSON has eth1 with no neighbors, null speed
 post="$SANDBOX/tmp/fog.netdiscovery.post"
 line=$(grep -F 'service/netdiscovery.php' "$SANDBOX/curl.log")
 why=""
+[[ $(stat -c %a "$post") == 600 ]] || why="others can read the post file, and it holds a token"
 [[ $(ndposts) -eq 1 ]] || why="posts: $(ndposts)"
 [[ $line == "http://fog.example/fog/service/netdiscovery.php @$post" ]] || why="${why:+$why; }curl got '$line'"
 [[ $(tr -cd '\n' < "$post" | wc -c) -eq 0 ]] || why="${why:+$why; }the post file holds a newline"

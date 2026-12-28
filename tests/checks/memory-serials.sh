@@ -30,7 +30,7 @@ FUNCS="${1:-$OVERLAY/usr/share/fog/lib/funcs.sh}"
 # Absolute, because the check works from inside the sandbox below.
 FUNCS="$(realpath "$FUNCS")"
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 ENTRIES="$SANDBOX/entries"
 # getMemSerials sorts the entry paths with sort -t- -k2 -n, which is right

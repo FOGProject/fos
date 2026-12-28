@@ -33,7 +33,7 @@ FIXTURE="$HERE/fixtures/golden.txt"
 generate() (
     set +u
     local SANDBOX STUBBIN
-    SANDBOX="$(mktemp -d)"
+    SANDBOX="$(mktemp -d)" || exit 1
     trap 'rm -rf "$SANDBOX"' EXIT
     STUBBIN="$SANDBOX/bin"
     mkdir -p "$STUBBIN"
@@ -97,6 +97,8 @@ generate() (
         echo "lvmFileName($ip,$dn,3)=$lvmfilename"
         lvmVgcfgFileName "$ip" "$dn" 3
         echo "lvmVgcfgFileName($ip,$dn,3)=$lvmvgcfgfilename"
+        luksImageFileName "$ip" "$dn" 3
+        echo "luksImageFileName($ip,$dn,3)=$luksimagefilename"
         lvmLVImageFileName "$ip" "$dn" 3 root
         echo "lvmLVImageFileName($ip,$dn,3,root)=$lvmlvimagefilename"
         type=up; mbrout=""

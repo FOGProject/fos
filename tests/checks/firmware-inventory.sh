@@ -27,7 +27,7 @@ FW="${FIRMWARE_SCRIPT:-$OVERLAY/bin/fog.firmware}"
 
 [[ -f $REPO_LIB/funcs.sh && -f $FW ]] || { echo "ERROR: cannot find funcs.sh or fog.firmware" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"
@@ -90,10 +90,12 @@ cat > "$STUBBIN/curl" <<'EOF'
 data="" url="" prev=""
 for a in "$@"; do
     [[ $prev == --data ]] && data="$a"
+    [[ $prev == --data-binary && $a == @- ]] && data=$(cat)
     prev="$a"
     url="$a"
 done
 echo "$url $data" >> "$SANDBOX/curl.log"
+echo "${*//$'\n'/ }" >> "$SANDBOX/curl.args"
 body="##" code=200
 case $url in
     *Pre_Stage1.php) body="##@GO" ;;
@@ -154,7 +156,7 @@ note() {
 }
 
 reset() {
-    rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/timeout.calls \
+    rm -f "$SANDBOX"/curl.log "$SANDBOX"/curl.args "$SANDBOX"/fwupdtool.calls "$SANDBOX"/timeout.calls \
           "$SANDBOX"/complete.marker "$SANDBOX"/tmp/*
     FAKE_FW_OUT="" FAKE_FW_RC="" FAKE_FW_ERR="" FAKE_TIMEOUT="" FAKE_FWPOST=ok NOFW=""
     fwmaintenance="" fogtoken="" FAKE_META=""
@@ -265,6 +267,7 @@ why=""
 [[ $(fwposts) -eq 1 ]] || why="posts: $(fwposts)"
 [[ $line == "http://fog.example/fog/service/firmware.php @$post" ]] || why="${why:+$why; }curl got '$line'"
 [[ -f $post ]] || why="${why:+$why; }no post file"
+[[ $(stat -c %a "$post") == 600 ]] || why="${why:+$why; }others can read the post file, and it holds a token"
 [[ $(tr -cd '\n' < "$post" | wc -c) -eq 0 ]] || why="${why:+$why; }the post file holds a newline"
 body=$(cat "$post")
 [[ $body == mac=02%3A00%3A00%3A00%3A0E%3A11\&firmware=* ]] || why="${why:+$why; }body starts '${body:0:40}'"
@@ -340,15 +343,20 @@ dec=$(printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null)
 why="${why:+$why; }$(needs_complete)"
 note "a notice line before the JSON on stdout: scan Done, same JSON posted" "${why%; }"
 
+PROOF=$(printf 'd%.0s' {1..64})
 for metadata in verified unavailable; do
     reset
-    FAKE_FW_OUT=devices.json fwmaintenance=availability fogtoken=sample-boot-proof FAKE_META=$metadata
+    FAKE_FW_OUT=devices.json fwmaintenance=availability fogtoken=$PROOF FAKE_META=$metadata
     run_fw
     why=""
-    grep -q 'Pre_Stage1.php .*&fogtoken=sample-boot-proof' "$SANDBOX/curl.log" || why="proof missing at check-in"
-    grep -q "&fogtoken=sample-boot-proof&maintenance_status=metadata-$metadata" "$SANDBOX/tmp/fog.firmware.post" ||
+    grep -q "Pre_Stage1.php .*&fogtoken=$PROOF" "$SANDBOX/curl.log" || why="proof missing at check-in"
+    grep -q "&fogtoken=$PROOF&maintenance_status=metadata-$metadata" "$SANDBOX/tmp/fog.firmware.post" ||
         why="${why:+$why; }missing proof or metadata outcome in report"
     [[ $(cat "$SANDBOX/fwupdtool.calls") == "get-devices --json" ]] || why="${why:+$why; }called more than the scanner"
+    # The proof is in no argument list, and no request follows a redirect.
+    grep -q "$PROOF" "$SANDBOX/curl.args" && why="${why:+$why; }the proof is in the arguments of curl"
+    grep -v 'service/' "$SANDBOX/curl.args" | grep -q . && why="${why:+$why; }an unexpected request"
+    grep -qE -- '(^| )(-[a-zA-Z]*L[a-zA-Z]*|--location)( |$)' "$SANDBOX/curl.args" && why="${why:+$why; }a request follows redirects"
     why="${why:+$why; }$(needs_complete)"
     note "temporary availability with $metadata metadata reports through Inventory" "${why%; }"
 done

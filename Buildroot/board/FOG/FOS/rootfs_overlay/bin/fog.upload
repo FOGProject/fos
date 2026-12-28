@@ -1,6 +1,9 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
 . /bin/fog.checkin
+# An earlier capture of this boot ended, so its upload settings are gone but the
+# server can still wait for the HTTPS folder. Ask again before the decision.
+contentUpAskAgain
 # Decided before the mount (fogproject#3028): when the server offered an upload
 # token, the capture goes to the storage node over HTTPS. Then there is no NFS
 # mount and no NFS free-space check, and the image path is a local staging folder.
@@ -13,6 +16,12 @@ else
     . /bin/fog.checkmount
     . /bin/fog.checkmountdrivesize
     imagePath="/images/$macWinSafe"
+fi
+dots "Send method"
+if contentUpOn; then
+    echo "HTTPS"
+else
+    echo "NFS"
 fi
 . /bin/fog.checkimgvar
 parts=""
@@ -47,9 +56,19 @@ beginUpload() {
             parts=""
             getPartitions "$hd"
             [[ ${#parts} -lt 1 ]] && handleError "No partitions found ($0)\n   Args Passed: $*"
+            startCaptureFacts "$hd" 1
             [[ $osClass == @(xp|vista|winother|win7|winmodern) ]] && win7partcnt=$(echo $parts | wc -w)
             for part in $parts; do
                 checkCaptureBitlocker "$part"
+            done
+            checkFastStartup $parts
+            checkSourceLuks $parts
+            for part in $parts; do
+                checkHibernatedLinux "$part"
+            done
+            checkHibernatedOtherDisks
+            for part in $parts; do
+                replaySourceJournal "$part"
             done
             dots "Checking for fixed partitions"
             part_number=0
@@ -109,8 +128,9 @@ beginUpload() {
                         getPartitionNumber "$part"
                         fsTypeSetting "$part"
                         [[ $fstype != ntfs ]] && continue
-                        # A clear key BitLocker partition is never mounted (fogproject#3764)
-                        if ! isClearKeyPart "$part"; then
+                        # Not one that FOS only reads: a clear key BitLocker partition
+                        # (fogproject#3764), or a disk with Fast Startup (ADR-0029)
+                        if ! isReadOnlyPart "$part"; then
                             dots "Mounting partition ($part)"
                             if [[ ! -d /bcdstore ]]; then
                                 mkdir -p /bcdstore >/dev/null 2>&1
@@ -151,7 +171,8 @@ beginUpload() {
             # All:
             #  save the list of fixed size partitions
             fixed_size_partitions=$(echo $fixed_size_partitions | tr ':' '\n' | grep -v "^$" | sort -n | uniq | tr '\n' ':' | sed 's/:$//g')
-            echo "$fixed_size_partitions" > "$imagePath/d1.fixed_size_partitions"
+            # 2>/dev/null first, here and below: it then also hides the error of a file that does not open
+            echo "$fixed_size_partitions" 2>/dev/null > "$imagePath/d1.fixed_size_partitions" && [[ $(cat "$imagePath/d1.fixed_size_partitions" 2>/dev/null) == "$fixed_size_partitions" ]] || captureFileFailed "the list of fixed size partitions" "$hd" "$imagePath/d1.fixed_size_partitions"
             # Windows 2000/XP, Vista, 7, 8, 8.1, Linux:
             #  Save unmodified partition table for download use
             #  Start filesytem type record
@@ -159,11 +180,15 @@ beginUpload() {
             saveOriginalPartitions "$hd" "$imagePath" 1
             swapuuidfilename=""
             swapUUIDFileName "$imagePath" 1
-            echo -n "" > "$imagePath/d1.original.fstypes"
-            echo -n "" > $swapuuidfilename
+            echo -n "" 2>/dev/null > "$imagePath/d1.original.fstypes" || captureFileFailed "the file system types" "$hd" "$imagePath/d1.original.fstypes"
+            echo -n "" 2>/dev/null > "$swapuuidfilename" || captureFileFailed "the swap UUIDs" "$hd" "$swapuuidfilename"
             # A warning inside saveOriginalPartitions may already have closed the line
             [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
             debugPause
+            # Before the tables are saved: only then is it known which partition keeps its size
+            for part in $parts; do
+                storeOnLayer "$part" 1 "$imagePath" "$fixed_size_partitions"
+            done
             echo " * Shrinking Partitions on disk"
             debugPause
             for part in $parts; do
@@ -171,31 +196,39 @@ beginUpload() {
                 removePageFile "$part"
                 shrinkPartition "$part" "$imagePath/d1.original.fstypes" "$fixed_size_partitions"
             done
-            local hasgpt=0
-            hasGPT "$hd"
-            if [[ $hasgpt -eq 1 ]]; then
-                echo " * Moving Partitions on disk $hd"
+            if [[ -s $layerSizes ]]; then
+                # A partition is stored with a size that this disk does not have
+                echo " * Saving shrunken partition table"
                 debugPause
-                saveSfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
-                local movedtablefile="/tmp/before-move.partitions"
-                saveLocalTableCopy "$hd" "$movedtablefile"
-                prevPart=""
-                for part in $parts; do
-                    movePartition "$part" "$prevPart"
-                    prevPart="$part"
-                done
-            fi
-            echo " * Saving shrunken partition table"
-            debugPause
-            sfdiskminimumpartitionfilename=""
-            sfdiskMinimumPartitionFileName "$imagePath" 1
-            savePartitionTablesAndBootLoaders "$hd" 1 "$imagePath" "$osid" "$imgPartitionType" "$sfdiskminimumpartitionfilename"
-            if [[ $hasgpt -eq 1 ]]; then
-                echo " * Moving Partitions back on disk $hd"
+                saveLayeredTables "$hd" 1 "$imagePath" "$osid" "$imgPartitionType"
+            else
+                local hasgpt=0
+                hasGPT "$hd"
+                if [[ $hasgpt -eq 1 ]]; then
+                    echo " * Moving Partitions on disk $hd"
+                    debugPause
+                    saveSfdiskPartitions "$hd" "$imagePath/d1.shrunken.partitions"
+                    local movedtablefile="/tmp/before-move.partitions"
+                    saveLocalTableCopy "$hd" "$movedtablefile"
+                    prevPart=""
+                    for part in $parts; do
+                        movePartition "$part" "$prevPart"
+                        prevPart="$part"
+                    done
+                fi
+                echo " * Saving shrunken partition table"
                 debugPause
-                # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut
-                applySfdiskPartitions "$hd" "$movedtablefile"
-                sameSfdiskPartitions "$hd" "$movedtablefile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
+                sfdiskminimumpartitionfilename=""
+                sfdiskMinimumPartitionFileName "$imagePath" 1
+                savePartitionTablesAndBootLoaders "$hd" 1 "$imagePath" "$osid" "$imgPartitionType" "$sfdiskminimumpartitionfilename"
+                if [[ $hasgpt -eq 1 ]]; then
+                    echo " * Moving Partitions back on disk $hd"
+                    debugPause
+                    # Not from the share: on a full one, d1.shrunken.partitions can be empty or cut.
+                    # No write when nothing on this disk was resized or moved: sfdisk also changes the protective MBR.
+                    [[ -n $sourceTableWritten ]] && applySfdiskPartitions "$hd" "$movedtablefile"
+                    sameSfdiskPartitions "$hd" "$movedtablefile" || handleError "The partition table of $hd is not back as it was before the move ($0)\n   Args Passed: $*"
+                fi
             fi
             applyLVMMinimumSizes "$hd" 1 "$imagePath"
             echo " * Processing Hard Disk: $hd"
@@ -205,9 +238,11 @@ beginUpload() {
             dots "Restoring Original Partition Layout"
             restoreOriginalPartitions "$hd" "$imagePath" 1
             runPartprobe "$hd"
-            echo "Done"
+            # A warning in there has already closed the line
+            [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
             debugPause
-            [[ $osClass == vista ]] && correctVistaMBR "$hd"
+            # It rewrites sector 0
+            [[ $osClass == vista ]] && ! isReadOnlyDisk "$hd" && correctVistaMBR "$hd"
             getPartitions "$hd"
             for part in $parts; do
                 expandPartition "$part" "$fixed_size_partitions"
@@ -219,11 +254,20 @@ beginUpload() {
             parts=""
             getPartitions "$hd"
             [[ ${#parts} -lt 1 ]] && handleError "No partitions found ($0)\n   Args Passed: $*"
+            startCaptureFacts "$hd" 1
             echo " * Processing Hard Disk: $hd"
             debugPause
             # Before the tables: reading them can repair the disk (runFixparts)
             for part in $parts; do
                 checkCaptureBitlocker "$part"
+            done
+            checkSourceLuks $parts
+            for part in $parts; do
+                checkHibernatedLinux "$part"
+            done
+            checkHibernatedOtherDisks
+            for part in $parts; do
+                replaySourceJournal "$part"
             done
             savePartitionTablesAndBootLoaders "$hd" 1 "$imagePath" "$osid" "$imgPartitionType"
             getPartitions "$hd"
@@ -232,12 +276,29 @@ beginUpload() {
             done
             ;;
         mpa)
+            warnDiskNames
             # Every disk first, so a refusal comes before anything is stored
+            withparts=""
+            for disk in $disks; do
+                [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+                getPartitions "$disk"
+                withparts="$withparts${parts:+ $parts}"
+                for part in $parts; do
+                    checkCaptureBitlocker "$part"
+                done
+                # Swap can also fill a disk that has no partitions
+                for part in ${parts:-$disk}; do
+                    checkHibernatedLinux "$part"
+                done
+            done
+            [[ -z $withparts ]] && handleError "No disk of this computer has partitions, so an All Disks image would be empty. FOS stored nothing. To capture one disk as it is, use an image of the type Raw Image. ($0)\n   Args Passed: $*"
+            checkSourceLuks $withparts
+            # The first write to a disk. No disk may have a hibernated Linux
             for disk in $disks; do
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
                 getPartitions "$disk"
                 for part in $parts; do
-                    checkCaptureBitlocker "$part"
+                    replaySourceJournal "$part"
                 done
             done
             disk_number=1
@@ -245,14 +306,22 @@ beginUpload() {
                 [[ $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
                 parts=""
                 getPartitions "$disk"
-                [[ ${#parts} -lt 1 ]] && continue
+                if [[ ${#parts} -lt 1 ]]; then
+                    # A disk with only a file system or an LVM volume has none either
+                    skipped="$(diskLabel "$disk") has no partitions, so it is not in the image."
+                    echo " * $skipped"
+                    reportToServer warning "$skipped"
+                    debugPause
+                    continue
+                fi
+                startCaptureFacts "$disk" "$disk_number"
                 debugPause
                 echo " * Processing Hard Disk: $disk"
                 debugPause
                 echo " * Saving disk size, partition table and boot loader information"
                 debugPause
-                echo -n "${disk_number}:" > ${imagePath}/d${disk_number}.size
-                blockdev --getsize64 $disk >> ${imagePath}/d${disk_number}.size
+                disksize="${disk_number}:$(blockdev --getsize64 "$disk")"
+                echo "$disksize" 2>/dev/null > "$imagePath/d${disk_number}.size" && [[ $(cat "$imagePath/d${disk_number}.size" 2>/dev/null) == "$disksize" ]] || captureFileFailed "the size" "$disk" "$imagePath/d${disk_number}.size"
                 savePartitionTablesAndBootLoaders "$disk" "$disk_number" "$imagePath" "$osid" "$imgPartitionType"
                 runPartprobe "$disk"
                 getPartitions "$disk"
@@ -277,10 +346,23 @@ beginUpload() {
             [[ ! $exitcode -eq 0 ]] && handleError "Failed to complete capture (beginUpload dd)\n   Exit code: $exitcode$(captureSpaceLine)"
             rm /tmp/pigz1 >/dev/null 2>&1
             clearScreen
+            getPartitions "$hd"
+            startCaptureFacts "$hd" 1
+            for part in $parts; do
+                getPartType "$part"
+                # An extended partition is only a container, as in savePartition
+                [[ $parttype == +(0x5|0xf) ]] && continue
+                rawFact "$part" "the image type is Raw Image"
+                addCaptureFact "$part" 1 "$part" imager
+            done
             ;;
     esac
 }
+# The layer first: it keeps a clear key mapping open
+closeStaleLayer
+resetCaptureFacts
 closeStaleClearKeyParts
+closeStaleLuks
 findHDDInfo
 # Record the SMART health of the disks this capture reads. Never warns or stops a capture (#2354)
 if [[ $imgType == mpa ]]; then
@@ -291,6 +373,9 @@ fi
 echo " * Now FOG will attempt to capture the image using Partclone"
 debugPause
 beginUpload
+forgetLuksPass
+# Before contentPutStaged, which deletes the files that it sends
+finishCaptureFacts
 # Send the small files the capture staged locally (d1.mbr, d1.partitions, ...).
 if contentUpOn; then
     echo " * Sending the image information files to the storage node"

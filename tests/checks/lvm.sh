@@ -22,7 +22,7 @@ REPO_LIB="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib"
 
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 # --- sandbox copy of the library with host-absolute paths rewritten ---
@@ -84,7 +84,8 @@ echo "lvs $*" >> "$CALLS"
 prev=""; field=""
 for a in "$@"; do [[ $prev == "-o" ]] && field="$a"; prev="$a"; done
 case $field in
-    lv_layout) printf '%s\n' "$FAKE_LAYOUTS" ;;
+    lv_layout) awk '{print "  " $1}' <<< "$FAKE_LAYOUTS" ;;
+    lv_layout,lv_role) printf '%s\n' "$FAKE_LAYOUTS" ;;
     lv_name,lv_uuid,lv_size) printf '%s\n' "$FAKE_LVS" ;;
     lv_name,lv_size) printf '%s\n' "$FAKE_LVS" | awk '{print "  "$1" "$3}' ;;
     lv_name) printf '%s\n' "$FAKE_LVS" | awk '{print "  "$1}' ;;
@@ -219,8 +220,30 @@ for a in "$@"; do [[ $prev == "-n" ]] && name="$a"; prev="$a"; vg="$a"; done
 exit 0
 EOF
 
+# pvcreate --restorefile refuses a partition that ends before the last extent, as
+# LVM does: the extents start at pe_start, and pv_size does not include that space.
+cat > "$STUBBIN/pvcreate" <<'EOF'
+#!/bin/bash
+echo "pvcreate $*" >> "$CALLS"
+[[ " $* " != *" --restorefile "* || $FAKE_PARTSIZE -ge $((${FAKE_PVSIZE%.*} + ${FAKE_PESTART%.*})) ]] || {
+    echo "  Physical extents end beyond end of device" >&2
+    exit 5
+}
+EOF
+
+# The image folder keeps no owner, as an NFS share with all_squash. mv into it moves
+# the file, but warns.
+cat > "$STUBBIN/mv" <<EOF
+#!/bin/bash
+[[ \${*: -1} == "$SANDBOX"/img.* ]] && {
+    echo "mv \$*" >> "\$CALLS"
+    echo "mv: failed to preserve ownership for '\${*: -1}': Operation not permitted" >&2
+}
+exec "$(command -v mv)" "\$@"
+EOF
+
 # Log-and-succeed doubles for everything else the paths shell out to.
-for tool in vgscan vgchange pvcreate vgcfgrestore pvresize lvextend vgcreate \
+for tool in vgscan vgchange vgcfgrestore pvresize lvextend vgcreate \
             e2fsck wipefs mkswap udevadm umount usleep; do
     printf '#!/bin/bash\necho "%s $*" >> "$CALLS"\nexit 0\n' "$tool" > "$STUBBIN/$tool"
 done
@@ -253,7 +276,7 @@ assert_no_call() { ! grep -qF "$2" "$CALLS" 2>/dev/null && ok "$1" || ko "$1 (un
 # (single-PV VG "fakevg" with a linear ext4 root and a swap LV) per case.
 # The default sizes give exact integer arithmetic everywhere: extent size
 # 8192 sectors (4 MiB), root 20971520 (10 GiB), swap 4194304 (2 GiB),
-# PV 41940992 (~20 GiB), pe_start 2048; the minimum ext root is 262144
+# PV 41940992 (~20 GiB), pe_start 2048, so the partition has 41943040; the minimum ext root is 262144
 # 4 KiB blocks (1 GiB), which at percent=25 shrinks to exactly 2621440
 # sectors (320 extents).
 new_case() {
@@ -276,7 +299,7 @@ new_case() {
     FAKE_LAYOUTS=$'  linear\n  linear'
     FAKE_LVS=$'  root ROOT-uuid 20971520.00\n  swap_1 SWAP-uuid 4194304.00'
     FAKE_SWAPUUID="SWAPUUID-test"
-    FAKE_PARTSIZE="41940992"
+    FAKE_PARTSIZE="41943040"
     FAKE_FREE="0"
     FAKE_EXTMIN="262144"
     FAKE_BLOCKSIZE="4096"
@@ -300,7 +323,7 @@ VG fakevg VGUUID-test 8192
 LV root ROOT-uuid 20971520 extfs d1p3.root.img -
 LV swap_1 SWAP-uuid 4194304 swap - SWAPUUID-test
 SIDE
-    echo "# fake vgcfg backup" > "$IMGDIR/d1p3.lvm.vgcfg"
+    printf '\t\t\tpe_start = %s\n\t\t\tpe_count = 5119\t# 19.9961 Gigabytes\n' "${FAKE_PESTART%.*}" > "$IMGDIR/d1p3.lvm.vgcfg"
     echo "IMGDATA" > "$IMGDIR/d1p3.root.img"
     touch "$SANDBOX/dev/fakevg/root" "$SANDBOX/dev/fakevg/swap_1"
 }
@@ -317,7 +340,7 @@ LV root ROOT-uuid 20971520 2621440 extfs d1p3.root.img -
 LV home HOME-uuid 8388608 1048576 extfs d1p3.home.img -
 LV swap_1 SWAP-uuid 4194304 4194304 swap - SWAPUUID-test
 SIDE
-    echo "# fake vgcfg backup" > "$IMGDIR/d1p3.lvm.vgcfg"
+    printf '\t\t\tpe_start = %s\n\t\t\tpe_count = 5119\t# 19.9961 Gigabytes\n' "${FAKE_PESTART%.*}" > "$IMGDIR/d1p3.lvm.vgcfg"
     echo "IMGDATA" > "$IMGDIR/d1p3.root.img"
     echo "IMGDATA" > "$IMGDIR/d1p3.home.img"
     touch "$SANDBOX/dev/fakevg/root" "$SANDBOX/dev/fakevg/home" "$SANDBOX/dev/fakevg/swap_1"
@@ -426,6 +449,24 @@ assert_out "non-linear capture falls back" "non-linear"
 assert_file "non-linear fallback writes raw blob" "$IMGDIR/d1p3.img"
 assert_no_file "non-linear fallback writes no sidecar" "$IMGDIR/d1p3.lvm"
 
+# 6b. A thick snapshot and its origin: the layout is linear, only the role differs.
+# The names are those of _lv_layout_and_role_thick_origin_snapshot() in LVM 2.03.31.
+# The raw way never activates the group, in the shrink, the capture and the expand.
+for role in origin,thickorigin origin,thickorigin,multithickorigin snapshot,thicksnapshot; do
+    new_case 6b
+    FAKE_LAYOUTS=$'  linear     public\n  linear     public,'$role
+    echo "/dev/sdb3 LVM2_member" > "$SANDBOX/blkid.map"
+    echo "1:2" > "$IMGDIR/d1.fixed_size_partitions"
+    run 'imagePath="$IMGDIR"; shrinkLVMPartition /dev/sdb3; saveLVMPartition /dev/sdb3 1 "$IMGDIR"; expandPartition /dev/sdb3 ""'
+    assert_out "$role: captured raw" "LVM layout is not supported for per-LV capture: volume group fakevg contains non-linear volumes (thin/RAID/cache/snapshot)"
+    assert_out "$role: not expanded" "Not expanding (/dev/sdb3)"
+    assert_call "$role: the PV is captured raw" "partclone.imager" "/dev/sdb3"
+    assert_no_file "$role: no sidecar" "$IMGDIR/d1p3.lvm"
+    [[ $(cat "$IMGDIR/d1.fixed_size_partitions") == "1:2:3" ]] && ok "$role: fixed size" || ko "$role: not on the fixed-size list"
+    assert_no_call "$role: the group is not activated" "vgchange"
+    assert_no_call "$role: no volume is activated" "lvchange"
+done
+
 # 7. A PV nested inside an LV is captured raw per-LV (imager), not recursed into.
 new_case 7
 FAKE_LVS="  data DATA-uuid 8388608.00"
@@ -518,8 +559,13 @@ sector-size: 512
 /dev/sdb1 : start=2048, size=1048576, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 /dev/sdb3 : start=1050624, size=41940992, type=E6D6D379-F507-44C2-A23C-238F2A3DF928
 DUMP
-run 'applyLVMMinimumSizes /dev/sdb 1 "$IMGDIR"'
+cp "$IMGDIR/d1.minimum.partitions" "$SANDBOX/dump.before"
+run 'applyLVMMinimumSizes /dev/sdb 1 "$IMGDIR" 2>&1'
 assert_out "minimum-dump rewrite completes" "RETURNED"
+assert_out "the line ends in Done" "..Done"
+assert_not_out "no warning about the owner of the file" "failed to preserve ownership"
+assert_no_call "no mv into the image folder" "mv "
+assert_no_file "the temporary dump is gone" "$SANDBOX/lvmmindump.tmp"
 assert_out "rewrite is announced" "Recording LVM minimum size for (/dev/sdb3)"
 grep -q "^/dev/sdb3 : start=1050624, size=6825984," "$IMGDIR/d1.minimum.partitions" \
     && ok "PV minimum size recorded in the dump" \
@@ -527,6 +573,14 @@ grep -q "^/dev/sdb3 : start=1050624, size=6825984," "$IMGDIR/d1.minimum.partitio
 grep -q "^/dev/sdb1 : start=2048, size=1048576," "$IMGDIR/d1.minimum.partitions" \
     && ok "other partitions left untouched" \
     || ko "sdb1 line changed: '$(grep sdb1 "$IMGDIR/d1.minimum.partitions")'"
+
+# 18b. A full share can cut the file without an error. The capture then stops.
+new_case 18b
+echo "PARTMIN 6825984" > "$SANDBOX/sdb3.lvmmin"
+cp "$SANDBOX/dump.before" "$IMGDIR/d1.minimum.partitions"
+run 'cat() { command cat "$@" | head -c 40; }; applyLVMMinimumSizes /dev/sdb 1 "$IMGDIR" 2>&1'
+assert_out "a cut minimum dump stops the capture" "ABORT: Could not save the smaller partition table of /dev/sdb to $IMGDIR/d1.minimum.partitions."
+assert_not_out "a cut minimum dump is not reported as done" "Done"
 
 # 19. Same rewrite on a 4096-byte-sector dump: PARTMIN is 512-byte sectors,
 # the dump's size= is in its own logical sectors (6825984/8 = 853248).
@@ -671,14 +725,13 @@ assert_out "missing-image refusal names the cause" "Logical volume image missing
 # ============================================================
 
 # 21. Format-2 image on a same-size target: the exact Phase 1 vgcfgrestore
-# path, no grow, no rebuild.
+# path, no rebuild. The volume group has no free extents, so no volume grows.
 new_case 21
 lvm_image2
 run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
 assert_out "same-size deploy completes" "RETURNED"
 assert_call "PV recreated with original UUID from backup" "pvcreate" "--uuid PVUUID-test" "--restorefile"
 assert_call "VG metadata restored" "vgcfgrestore" "fakevg"
-assert_no_call "same-size deploy does not grow the PV" "pvresize"
 assert_no_call "same-size deploy does not extend LVs" "lvextend"
 assert_no_call "same-size deploy does not rebuild the VG" "vgcreate"
 assert_call "home LV restored" "partclone.restore" "$SANDBOX/dev/fakevg/home"
@@ -762,6 +815,62 @@ assert_no_call "format-1 extra space stays unallocated" "pvresize"
 assert_no_call "format-1 LVs are not grown" "lvextend"
 assert_call "format-1 fields parse after the shuffle" "mkswap" "-U SWAPUUID-test"
 
+# 31. A target that has room for the size in the sidecar, but not for pe_start
+# too (41940992 to 41943039). A format-2 image with a smaller minimum is
+# rebuilt, because LVM refuses the metadata backup there.
+new_case 31
+lvm_image2
+FAKE_PARTSIZE="41943039"
+FAKE_FREE="5119"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "target without room for pe_start completes" "RETURNED"
+assert_call "it is rebuilt" "pvcreate" "--norestorefile"
+assert_no_call "the metadata backup is not used" "vgcfgrestore"
+
+# 32. The same target, and an image that cannot get smaller: format 1, and
+# format 2 with the full size as its minimum. Both stop before the first write.
+new_case 32
+lvm_image
+FAKE_PARTSIZE="41943039"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "format 1 without room for pe_start refuses" "records no LVM minimum sizes"
+assert_no_call "it wipes nothing" "wipefs"
+lvm_image2
+sed -i 's/ 7874560$/ 41940992/' "$IMGDIR/d1p3.lvm"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "a full volume group without room for pe_start refuses" "smaller than the minimum this image can shrink to (41943040 sectors)"
+assert_no_call "it wipes nothing" "wipefs"
+FAKE_PARTSIZE="41943040"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "with room for pe_start it completes" "RETURNED"
+assert_call "it uses the metadata backup" "pvcreate" "--restorefile"
+
+# 33. No pe_start in the metadata backup: 2048 counts.
+new_case 33
+lvm_image
+echo "# no pe_start" > "$IMGDIR/d1p3.lvm.vgcfg"
+FAKE_PARTSIZE="41943039"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "unreadable pe_start: one sector less refuses" "records no LVM minimum sizes"
+assert_no_call "it wipes nothing" "wipefs"
+FAKE_PARTSIZE="41943040"
+run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+assert_out "unreadable pe_start: the same size completes" "RETURNED"
+
+# 34. Another pe_start than 2048, smaller and larger.
+for pestart in 384 4096; do
+    new_case 34
+    FAKE_PESTART="$pestart.00"
+    lvm_image
+    FAKE_PARTSIZE=$((41940992 + pestart - 1))
+    run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+    assert_out "pe_start $pestart: one sector less refuses" "records no LVM minimum sizes"
+    assert_no_call "it wipes nothing" "wipefs"
+    FAKE_PARTSIZE=$((41940992 + pestart))
+    run 'restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""'
+    assert_out "pe_start $pestart: the exact size completes" "RETURNED"
+done
+
 # ============================================================
 # Deploy-side expand
 # ============================================================
@@ -785,6 +894,74 @@ echo "/dev/sdb3 LVM2_member" > "$SANDBOX/blkid.map"
 run 'expandPartition /dev/sdb3 ""'
 assert_out "unsupported topology is not expanded" "Not expanding (/dev/sdb3)"
 assert_no_call "unsupported expand never resizes" "resize2fs"
+
+# ============================================================
+# Debug tasks: each pause reads the keyboard, never the list of volumes
+# ============================================================
+
+# 29. isdebug=yes and Enter on stdin, through the real functions: every volume is
+# shrunk, stored, grown, made again and written, as without debug.
+debug_case() {
+    new_case "$1"
+    FAKE_LVS=$'  root ROOT-uuid 20971520.00\n  home HOME-uuid 8388608.00\n  data DATA-uuid 4194304.00\n  swap SWAP-uuid 4194304.00'
+    printf '%s\n' /dev/sdb3\ LVM2_member "$SANDBOX/dev/fakevg/"{root,home,data}\ ext4 "$SANDBOX/dev/fakevg/swap swap" > "$SANDBOX/blkid.map"
+    touch "$SANDBOX/dev/fakevg/"{root,home,data,swap}
+}
+# The sidecar of the capture below. Each ext4 has a minimum of 2621440 sectors, so the
+# PV has 2048 + (3*320+512+1)*8192 = 12068864.
+debug_image() {
+    cat > "$1" <<'SIDE'
+LVMFORMAT 2
+PV PVUUID-test /dev/sdb3 41940992 12068864
+VG fakevg VGUUID-test 8192
+LV root ROOT-uuid 20971520 2621440 extfs d1p3.root.img -
+LV home HOME-uuid 8388608 2621440 extfs d1p3.home.img -
+LV data DATA-uuid 4194304 2621440 extfs d1p3.data.img -
+LV swap SWAP-uuid 4194304 4194304 swap - SWAPUUID-test
+SIDE
+}
+same() { [[ $2 == "$3" ]] && ok "$1" || { ko "$1"; diff <(echo "$3") <(echo "$2") | sed 's/^/      /'; }; }
+# called <pattern>: what the calls that match it were for, in order
+called() { grep -E "$1" "$CALLS" | grep -oE "fakevg/(root|home|data|swap)|-n (root|home|data|swap) " | sed 's#.*/##; s/^-n //; s/ $//' | tr '\n' ' '; }
+
+debug_case 29a
+debug_image "$SANDBOX/expected.lvm"
+run 'isdebug=yes; imagePath="$IMGDIR"; shrinkPartition /dev/sdb3 "$IMGDIR/fstypes" ""; savePartition /dev/sdb3 1 "$IMGDIR"' < <(yes '')
+assert_out "debug: the capture completes" "RETURNED"
+assert_out "debug: the pauses are there" "Press [Enter] key to continue"
+same "debug: every ext4 volume is shrunk" "$(called '^resize2fs .* -M')" "root home data "
+same "debug: every volume is in the sidecar, with the right minimums" "$(cat "$IMGDIR/d1p3.lvm")" "$(cat "$SANDBOX/expected.lvm")"
+same "debug: every image is stored" "$(cd "$IMGDIR" && echo d1p3.*.img)" "d1p3.data.img d1p3.home.img d1p3.root.img"
+run 'isdebug=yes; expandPartition /dev/sdb3 ""' < <(yes '')
+same "debug: every ext4 volume grows" "$(called '^resize2fs [^ ]*$')" "root home data "
+
+for size in larger smaller; do
+    debug_case 29b
+    debug_image "$IMGDIR/d1p3.lvm"
+    printf '\t\t\tpe_start = 2048\n\t\t\tpe_count = 5119\n' > "$IMGDIR/d1p3.lvm.vgcfg"
+    echo IMGDATA | tee "$IMGDIR"/d1p3.{root,home,data}.img > /dev/null
+    if [[ $size == larger ]]; then
+        FAKE_PARTSIZE=83886080
+        FAKE_FREE=5120
+    else
+        FAKE_PARTSIZE=20971520
+        FAKE_FREE=2559
+        # lvcreate makes them
+        rm "$SANDBOX/dev/fakevg/"*
+    fi
+    run 'isdebug=yes; type=down; restoreLVMPartition /dev/sdb3 1 "$IMGDIR" ""; expandPartition /dev/sdb3 ""' < <(yes '')
+    assert_out "debug, $size: the deploy completes" "RETURNED"
+    if [[ $size == larger ]]; then
+        same "debug, larger: every volume but swap gets its share" "$(grep '^lvextend' "$CALLS" | sed 's# /dev/fakevg/# #')" "lvextend -l +3200 root
+lvextend -l +1280 home
+lvextend -l +640 data"
+    else
+        same "debug, smaller: every volume is made again" "$(called '^lvcreate')" "root home data swap "
+    fi
+    same "debug, $size: every image is written" "$(called '^partclone.restore')" "root home data "
+    same "debug, $size: swap is made" "$(called '^mkswap')" "swap "
+    same "debug, $size: every ext4 volume grows" "$(called '^resize2fs')" "root home data "
+done
 
 # ============================================================
 # Valid-partition discovery

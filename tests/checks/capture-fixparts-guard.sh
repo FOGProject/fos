@@ -32,7 +32,7 @@ REPO_LIB="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib"
 
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export SANDBOX
 
@@ -82,7 +82,7 @@ export PATH="$STUBBIN:$PATH"
 # shellcheck disable=SC1090
 . "$SANDBOX/funcs.sh" >/dev/null 2>&1
 runPartprobe() { :; }
-saveSfdiskPartitions() { echo "saveSfdisk $*" >> "$SANDBOX/saves"; }
+saveImageTable() { echo "saveImageTable $*" >> "$SANDBOX/saves"; }
 saveLocalTableCopy() { :; }
 # Record the error and end the case, as the real handleError ends the task.
 handleError() { echo "handleError: $*" >> "$SANDBOX/errors"; exit 1; }
@@ -180,6 +180,16 @@ if [[ $e == *"Disk /dev/sda $GPTMBR_MSG"* && $(fixparts_calls) -eq 0 && ! -f $SA
     verdict "saveOriginalPartitions GPT-MBR, captureautorepair=0: refuses, no fixparts, no retry" ok
 else
     verdict "saveOriginalPartitions GPT-MBR, captureautorepair=0: refuses, no fixparts, no retry" bad "errors='$e' fixparts calls=$(fixparts_calls)"
+fi
+
+# A disk that FOS only reads: no advice to repair the table before Windows is off.
+reset
+( type=up; captureautorepair=0; cachedParts=" /dev/sda3"; getDiskFromPartition() { disk=/dev/sda; }; saveOriginalPartitions /dev/sda /images/x 1 >/dev/null 2>&1 )
+e="$(errors)"
+if [[ $e == *"needs a repair (MBR with leftover GPT data)"*"FOS only reads the disk"* && $e != *fixparts* && $(fixparts_calls) -eq 0 ]]; then
+    verdict "saveOriginalPartitions GPT-MBR, Fast Startup, captureautorepair=0: says to shut Windows down" ok
+else
+    verdict "saveOriginalPartitions GPT-MBR, Fast Startup, captureautorepair=0: says to shut Windows down" bad "errors='$e' fixparts calls=$(fixparts_calls)"
 fi
 
 # Default, fixparts does NOT change the type: exactly one fixparts, one warning,

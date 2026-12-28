@@ -140,7 +140,7 @@ done
 REAL_DD=$(command -v dd)
 REAL_UNAME=$(command -v uname)
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"
@@ -188,6 +188,7 @@ cat > "$STUBBIN/curl" <<'EOF'
 data="" url="" out="" prev=""
 for a in "$@"; do
     [[ $prev == --data ]] && data="$a"
+    [[ $prev == --data-binary && $a == @- ]] && data=$(cat)
     [[ $prev == -o ]] && out="$a"
     prev="$a"
     url="$a"
@@ -274,7 +275,7 @@ case $1 in
         # What the directory held before, for the case that checks it ran in
         # an empty one.
         { echo "cwd=$PWD"; ls -A; } > "$SANDBOX/extract.cwd"
-        x=$(mktemp -d)
+        x=$(mktemp -d) || exit 1
         if ! tar -xf "$2" -C "$x" 2> /dev/null; then
             rm -rf "$x"
             echo "failed to parse file: invalid CAB" >&2
@@ -758,7 +759,7 @@ SB="http://fog.example/fog/service/secureboot"
 blocked() {
     local pe=$1 dir args=() e
     shift
-    dir=$(mktemp -d "$SANDBOX/cb.XXXXXX")
+    dir=$(mktemp -d "$SANDBOX/cb.XXXXXX") || exit 1
     for e; do args+=("$PKI/$e.pem"); done
     ( . "$SANDBOX/fwupd-funcs.sh"; fwCertBlocked "$PE/$pe" "$dir" "${args[@]}" )
     echo $?

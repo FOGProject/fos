@@ -185,20 +185,34 @@ tests/golden/run.sh capture   # (re)write the golden fixture — run BEFORE a re
 tests/golden/run.sh check     # regenerate output and diff against the committed fixture
 tests/golden/run.sh print     # dump current output to stdout, no comparison
 
-tests/checks/sector-size.sh   # validateImageSectorSize() refusal/reformat behavior
+tests/checks/sector-size.sh   # validateImageSectorSize() refusal (mismatch, size not readable) and reformat
 tests/checks/fill-engine.sh   # sfdisk fill engine: 4Kn rescaling, GPT clamp, abort-on-unusable-table
 tests/checks/resize-engine.sh # capture-time shrink: 4Kn units, last-lba passthrough, round-up (ADR-0016)
 tests/checks/move-partition.sh # capture-time gap close: exact device-name lookup, sda1 vs sda14 (fos#189)
-tests/checks/restore-moved-table.sh # an error while a capture has the partitions shrunk or moved: handleError puts the original table back once, from a local copy (GPT and MBR)
+tests/checks/restore-moved-table.sh # an error while a capture has the partitions shrunk or moved: handleError puts the original table back once, from a local copy (GPT and MBR), and grows the shrunken file systems back after the report; an image file that cannot be written stops the capture (sgdisk -b exits 0 then)
+tests/checks/partition-table-read.sh # the source's partition table is read up to three times during a capture; no good read or a cut file stops it before this step writes to the disk; a disk without partitions goes on
+tests/checks/boot-loader-copy.sh # d<N>.mbr has everything before the first partition (1 MiB at most) for 512 and 4096 byte sectors, and a deploy writes it up to the first partition, also a sparse file; without a sector size both stop; an old GPT header on an MBR disk does not make the image a GPT one; needs sgdisk (gdisk), sfdisk (fdisk), else it fails
+tests/checks/source-file-systems-back.sh # the same with real NTFS and ext4 file systems on image files: after any error of a resizable capture they fill their partitions again, or one line says what to do; the boot loader file of the image keeps the sectors after the GPT; needs ntfs-3g, e2fsprogs, gdisk, fdisk, util-linux, bc and gawk (Debian names), else it fails
 tests/checks/overlap-and-tiny-partitions.sh # two-way overlap test, 1-sector partitions in filldisk, refused move kept in place (fos#286)
 tests/checks/mbr-extended.sh  # MBR extended/logical layouts: emission order, EBR gaps, container sizing
 tests/checks/hybrid-mbr.sh    # GPT hybrid MBR: capture records d<N>.hybrid, d<N>.mbr stays protective, a resizable capture puts the source table back; deploy rebuild (fos#283)
 tests/checks/capture-fixparts-guard.sh # a capture (type=up) never runs fixparts on the source; GPT-MBR refuses; deploy and mode tasks still repair (fos#283)
 tests/checks/wipe.sh          # wipeDisk() erase-primitive-per-device-class correctness
-tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths
+tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths; the pauses of a debug task (isdebug=yes) skip no volume
+tests/checks/xfs-grow.sh      # a deploy grows XFS partitions, and XFS and btrfs in LVM: mount, grow, unmount; a failure is one warning and the deploy goes on; a capture mounts nothing, and handleError grows nothing (fos#346)
 tests/checks/e2fsck-exit-codes.sh # checkExtfs(): e2fsck exit < 4 is clean or corrected, >= 4 fails after a -fy pass; the shrinkPartition ext pre-check accepts exit 1
 tests/checks/chromeos-fixed-raw.sh # ChromeOS kernel/rootfs GPT GUIDs (case-insensitive) are fixed size and captured raw with partclone.imager; shrinkPartition never runs e2fsck on them (fos#288)
-tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition, and a hibernated Windows, stops the capture (fogproject#3764)
+tests/checks/bitlocker-clear-key.sh # a BitLocker partition with a clear key is captured through a read-only mapping and never written; every other BitLocker partition stops the capture, and so does a hibernated Windows (after Fast Startup, a resizable capture goes on: capture-layer.sh) (fogproject#3764)
+tests/checks/capture-layer.sh # a resizable capture shrinks a clear key partition on a dm-snapshot in memory: sizes in d1.minimum.partitions and d1.mbr, each reason to keep the full size, errors, leftovers; Fast Startup: which disks are captured, cleaned on the layer, and which stop; the disk is the same before and after (ADR-0029)
+tests/checks/hibernated-linux.sh # a hibernated Linux (a resume image in a swap partition or volume) stops n, mps and mpa before the first write, on all disks; for n and mps the other disks count only next to a Linux; a raw capture goes on; needs mkswap (util-linux), mke2fs, mkntfs, python3 (ADR-0031)
+tests/checks/linux-journal.sh # changes that are only in the journal of a source file system are written before partclone reads it, a clean one is not touched, a failed replay stops the capture (ext3/4, XFS, btrfs); needs e2fsprogs, xfsprogs, btrfs-progs, mkswap, python3 (ADR-0031)
+tests/checks/luks-prompt.sh   # the passphrase prompt on a pseudo terminal: keys, limits, Ctrl-C, terminal modes, what the next reader gets, no trace, export or argument with it; needs python3 (ADR-0032)
+tests/checks/luks-deploy.sh   # a LUKS image: each check stops before the first write, the new container (real cryptsetup), its flags and what goes into it; a raw LUKS image deploys as before; needs cryptsetup, jq, python3 (ADR-0032)
+tests/checks/luks-capture.sh  # a LUKS2 partition is stored by what is inside, copied whole with a reason, or stops the capture; it is never written to; crypttab; needs cryptsetup, jq, mke2fs, xfsprogs, btrfs-progs, mkfs.vfat, python3 (ADR-0032)
+tests/checks/capture-facts.sh # what a capture tells the FOG server about each partition: sizes from before the shrink, file system, encryption, method, reason; a failure there or a refused post never stops the capture, no token in an argument, same image files; needs what luks-capture.sh and capture-layer.sh need (fogproject#4025)
+tests/checks/all-disks-image.sh # mpa: which disk gets which disk of the image, decided before the first erase; stops when that is not certain, a disk is too small or has another sector size, a Host Primary Disk name is for no disk and there are more disks than in the image, a USB disk was meant, or a file is missing; a capture names a disk that it leaves out; needs sfdisk (fdisk), sgdisk (gdisk), mke2fs (ADR-0030)
+tests/checks/all-disks-rules.sh # mpa: the choice of the disks on 300 random layouts (fixed seed) against an independent model of the rules; no disk is written that nothing chose, or that the old choice left alone in a deploy that worked; needs python3 (ADR-0030)
+tests/checks/deploy-size-before-erase.sh # n and mps: a disk that is too small stops the deploy before every write (checkImageFits), exactly when the deploy without the check fails, for a range of disk sizes (GPT, MBR, 512, 4Kn, NVMe reformat) and for images with random sizes; a partition behind the end of an MBR disk gets a warning, and the deploy stops when no partition with a file is left; an old image or a size that is not known goes on; an LVM partition on GPT gets its smaller size on a smaller disk (fos#342); a resizable Windows image on a disk with little free space gets a warning; needs sfdisk (fdisk), sgdisk (gdisk), and uses partclone where the host has it (fos#340)
 tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK staging, Setup Mode db writes
 tests/checks/boot-entries.sh  # cleanbootentries=1: which UEFI boot entries go after a deploy and why the rest stay, through the real end of fog.download and completeTasking(); snapshot before the first write, BootOrder before the deletes, a refused or wrong write deletes nothing (fogproject#3567; ADR-0026)
 tests/checks/fast-startup-off.sh  # faststartupoff=1: HiberbootEnabled goes to 0 in the Windows a Partclone deploy wrote; which partitions, the proven reged commands, read back decides, a failure never holds the deploy; a real reged on PATH adds real hives
@@ -210,6 +224,8 @@ tests/checks/boot-token-reporting.sh  # fogtoken= rides on check-in, progress, c
 tests/checks/replace-host.sh        # bin/fog.replacehost (fogproject#3049): preview before commit, expectmacs, a refusal runs no inventory, a hostile reply is never run, retry only on return 1 or 2
 tests/checks/man-reg-login.sh       # fogLogin() in lib/reg-funcs.sh: password sent byte for byte, asked once, three rejections leave no credential
 tests/checks/register-continue.sh   # continueIntoTask: deploy-now after registration without a reboot, and when it must reboot instead; loadTaskInfo: taskinfo=1 reads the task settings from hostinfo.php (ADR-0023); continueIntoFirmware: a Firmware Update task queued behind a deploy runs before the final action (fogproject#3147)
+tests/checks/secrets-on-stdin.sh    # no token, key or login is an argument of curl; each body is byte for byte the old one, against the real curl and a local server, also through a 307; no post reads the stdin of its caller; needs curl, jq, python3
+tests/checks/upload-token-kept.sh   # no hostinfo.php request without contentup=1 between the one that has it and the end of the capture; a new caller of fetchHostInfo() fails until it is in the list (fogproject#4130)
 tests/checks/tls-trust.sh           # fog.curl: fogpin= pinning, CA-bundle verification, warn-once -k fallback (fos#102)
 tests/checks/partclone-json-progress.sh  # progress from partclone --json-status: no patch file, the partclone.mk hook fails on a changed Makefile.am, every live call has the option, the reporter ends nothing, its old-server line matches the deleted C patch (fos#323)
 
@@ -217,6 +233,8 @@ tests/checks/secureboot-config.sh   # kernel configs carry the Secure Boot harde
 tests/checks/pcie-aspm-config.sh    # kernel configs can control PCIe ASPM (ADR-0013)
 tests/checks/acpi-battery-config.sh # kernel configs build in ACPI AC/battery; x64/x86 keep PM, suspend, hibernation, intel_idle off (fogproject#2802)
 tests/checks/bios-settings-config.sh # x64 builds in think-lmi, dell-wmi-sysman and hp-bioscfg, x86 all but the Dell one, and none of the laptop drivers their menus default to; linux.patch starts the class before the drivers and silences the non-Dell/non-HP lines (fogproject#3137)
+tests/checks/capture-layer-config.sh # all three kernel configs build in loop devices and the dm-snapshot target, for the temporary layer of a capture (ADR-0029)
+tests/checks/luks-config.sh   # all three architectures build in cryptsetup with argon2, jq, dm-crypt and the ciphers and file systems for LUKS (ADR-0032)
 tests/checks/bios-settings.sh       # fog.biossettings on a fake /sys: values, choices, password state, no serial number or password in the output (fogproject#3137)
 tests/checks/initrd-format.sh       # each arch's kernel can unpack the init build.sh ships
 tests/checks/arm64-platform-config.sh  # arm64 kernel describes a real ARM platform (ADR-0015)
@@ -244,7 +262,7 @@ tests/checks/debug-ssh-keys.sh           # debug task installs root SSH keys fro
 tests/checks/client-ip.sh                # the client's IP address on the banner and the error and warning screens: the interface that reaches a numeric web=, else all; no link-local, no name lookup, not in the server reports (fogproject#4012)
 tests/checks/vista-mbr.sh                # correctVistaMBR() on a disk image with the real fogmbrfix (needs g++) and xxd: clears the disk signature, keeps the boot flag and the partition, leaves a GPT disk alone
 tests/checks/https-deploy.sh             # HTTPS image deploy: the four values stay out of hinfo.continue, readContentVars() ignores the kernel line, manifest digest and one re-fetch, staged metadata, hash-checked streams, clean-up before post-download, kernel-line fogcontent* names unset (13), staged 401 re-fetch (14), 503 fail-closed (15), one hostinfo.php call per boot (16) (fos#126; ADR-0020, ADR-0023)
-tests/checks/content-put.sh               # capture upload over HTTPS: contentPut() pieces, offsets, commit size and SHA-256, failures name the file and status (one handleError from the capture path), bare first file name, fogcontentup* lines only in /tmp/fogcontentup.vars (never hinfo.txt), readContentUpVars(), contentup=1 only on the one loadTaskInfo() call, a failed asking call or unusable values stop the task, the 0600 header file (fogproject#3028; ADR-0023)
+tests/checks/content-put.sh               # capture upload over HTTPS: contentPut() pieces, offsets, commit size and SHA-256, failures name the file and status (one handleError from the capture path), bare first file name, fogcontentup* lines only in /tmp/fogcontentup.vars (never hinfo.txt), readContentUpVars(), contentup=1 only at boot (loadTaskInfo()) and before a later capture of the same boot (contentUpAskAgain()), a failed asking call or unusable values stop the task, the 0600 header file (fogproject#3028; ADR-0023)
 tests/checks/fos-scripts.sh              # the scripts FOS runs as root come from the FOG server: fosscripts= post-init mounts nothing and a share copy never runs, an empty list runs nothing, every failure reaches handleError, fosscripts is a plain 1-10 digit global, an http web= fetches from the server too with the same checks, no fosscripts reads the share, post-download is fetched before any disk write on NFS and multicast deploys, a USB boot takes fosscripts from the hostinfo reply, fog.curl --strict refuses without a pin and never uses -k (ADR-0023)
 tests/checks/fos-secrets.sh              # the secrets of the post-init and post-download scripts (fogproject#2607): fetched once by POST body, set as plain FOGSECRET_<NAME> variables around each source and unset after it, never exported; the 0600 file goes at handleError and task end; a refusal or 404 sets nothing; an http:// web= sends no request
 tests/checks/kernel-line.sh              # the kernel-line loop in funcs.sh and S40network: a failing word (a=x;b=1, i915.modeset=0) never ends a set -e shell, and the next word still sets (fos#254)
@@ -257,7 +275,7 @@ tests/checks/network-discovery.sh        # fog.netdiscovery: LLDP listen on ever
 tests/checks/lldpd-no-boot.sh            # lldpd never starts at boot: the post-build script removes S60lldpd; -b <rootfs>: absent from a built rootfs (fogproject#2477)
 
 tests/checks/package-mirrors.sh     # build.sh's package mirror fallback and hash enforcement
-tests/checks/run-all-runner.sh      # tests/run-all.sh runs checks in parallel and reports them in name order (fos#267)
+tests/checks/run-all-runner.sh      # tests/run-all.sh runs checks in parallel and reports them in name order (fos#267), and fails when a check reaches the umount, mount, reboot or poweroff of this computer
 
 sh tests/run-all.sh                 # every check, FOG_TEST_JOBS (default nproc) at a time, then golden check; see tests/README.md
 ```
@@ -310,8 +328,9 @@ and add a new ADR for any similarly hard-to-reverse decision:
   their own code path and must never be threaded through the `/dev/sdXN`
   partition-name machinery (`getPartitions`, `getPartitionNumber`, the sfdisk
   awk). ext filesystems inside LVs can shrink/grow at capture/deploy to fit
-  different target sizes; other filesystem types and swap LVs keep their
-  original size. LVM images currently refuse multicast deploy unless both
+  different target sizes. XFS and btrfs grow at deploy only; when that fails,
+  the deploy warns and goes on (`growMounted`). Other filesystem types and swap
+  LVs keep their original size. LVM images currently refuse multicast deploy unless both
   client and server understand the `.lvm` sidecar ordering contract.
 - **0008 — secure wipe.** The erase primitive `wipeDisk()` selects is keyed
   off **device class** (`diskClass()`: nvme / ssd / hdd / unknown from
@@ -540,6 +559,8 @@ and add a new ADR for any similarly hard-to-reverse decision:
   post up to four times: a post with no complete reply is made again.
   `continueIntoFirmware()` makes one more after a deploy completed, for the
   Firmware Update task that the server queued behind it (fogproject#3147).
+  `contentUpAskAgain()` makes one more before a capture that needs a new upload
+  token (see below).
   Every other call ends the task's token on the server, so do not add a caller. A
   failed HTTPS stream or restore runs
   `wipefs -a` on its target before `handleError`; NFS is unchanged. Do not read
@@ -582,9 +603,16 @@ and add a new ADR for any similarly hard-to-reverse decision:
   (fogproject#3028) adds three more names: `fogcontentupurl`,
   `fogcontentuppin` and `fogcontentuptoken`. They go to
   `/tmp/fogcontentup.vars`, never to `hinfo.continue`, `hinfo.txt` or
-  `fogcontent.vars`. `moveReportToken up` takes them out of the reply. Only the
-  `loadTaskInfo()` call sends `contentup=1`, because each send mints a new
-  token. It is the one call of the boot: no repeat. A failed asking call, or
+  `fogcontent.vars`. `moveReportToken up` takes them out of the reply. Only
+  `readTaskInfo()` sends `contentup=1`, because each send mints a new
+  token: once at boot (`loadTaskInfo()`), and once before each later capture
+  of the same boot (`contentUpAskAgain()`), with no repeat.
+  `contentCleanup()` leaves `/tmp/fogcontentup.ended` for a capture, and
+  `fog.upload` asks again while it is there. Without that request a second
+  capture would use NFS while the server holds the token. A boot
+  request that failed before its post leaves the marker too. An earlier boot
+  can have left a token on the server. When the second request also gets no
+  host key, the capture uses NFS. A failed asking call, or
   upload values that are present but not usable, stop the task: the server
   may hold a token, and then it moves the capture only from the HTTPS staging
   folder. Guarded by
@@ -654,9 +682,46 @@ and add a new ADR for any similarly hard-to-reverse decision:
   whose key is unprotected on the disk, through a read-only mapping
   (`checkCaptureBitlocker()`). The image is plain NTFS and is not encrypted.
   Never write to such a partition and never move its table entry: a new writer
-  on the capture path must skip `isClearKeyPart`. Close the mapping before a
+  on the capture path must skip `isReadOnlyPart`. Close the mapping before a
   table change. Every other BitLocker partition stops the capture. Guarded by
   `tests/checks/bitlocker-clear-key.sh`.
+- **0029 — Shrink on a temporary layer.** A resizable capture shrinks a clear key
+  partition on a `dm-snapshot` whose changes go to memory (`storeOnLayer()`), and
+  makes the smaller table on a copy of the disk (`saveLayeredTables()`). Check
+  `layerStatus` after each step that writes to a layer: a full layer loses writes
+  without an error. Before partclone starts, a failure falls back to the full
+  size; after that it stops the capture. A capture writes the original table back
+  only when a step wrote the table (`sourceTableWritten`). A Windows that was
+  shut down with Fast Startup is captured the same way: `checkFastStartup()` sets
+  `cachedParts`, and then no step may write to any part of the disk. When it is
+  not sure that nobody is signed in (`windowsSession()`), the capture stops.
+  Guarded by `tests/checks/capture-layer.sh`.
+- **0030 — All disks deploy: the target of each disk is decided first.**
+  `checkImageDisks()` runs right after `findHDDInfo` for `mpa`, before every
+  step that uses `$disks`. It uses Host Primary Disk, then the sizes to the
+  byte, then the order. Never use the order with more possible targets than
+  disks in the image, never choose a USB disk next to an internal one, and
+  never let a disk that is too small help to choose: it only stops. A stop is
+  for a disk outside the image that could get erased. If no such disk is at
+  risk, warn and go on, as with a name for a disk that is gone. With fewer
+  disks, the first ones of the image are deployed, with a warning.
+  `verifyImageDisks()` stays just before the first write. Guarded by
+  `tests/checks/all-disks-image.sh` and `tests/checks/all-disks-rules.sh`.
+- **0031 — A capture finishes the journal of the source.** A capture writes the
+  open changes of a Linux file system to their place before partclone reads it.
+  A new step that writes to the source must run after `checkHibernatedLinux()`.
+  Guarded by `tests/checks/hibernated-linux.sh` and
+  `tests/checks/linux-journal.sh`.
+- **0032 — With the passphrase, a LUKS partition is stored by what is inside.**
+  Never write to the LUKS partition of the source: each cryptsetup call on it
+  needs `--disable-locks` (without it, also `luksDump` and `close` repair the
+  header), and LVM on it is activated with `setLvmReadOnly`. The passphrase is
+  only in `luksPass` and `luksTyped`: never in an argument, a file, a
+  here-string or an export, and xtrace stays off until `forgetLuksPass`. A
+  deploy must find each problem in `prepareLuksDeploy`, before the first write.
+  Nobody at the computer means a raw capture and a stopped deploy. Guarded by
+  `tests/checks/luks-prompt.sh`, `luks-deploy.sh`, `luks-capture.sh` and
+  `luks-config.sh`.
 
 General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
 
@@ -668,6 +733,9 @@ General conventions to preserve when editing `funcs.sh`/`partition-funcs.sh`:
   informational ones through `handleWarning`. New failure paths in the
   partition, wipe, or LVM code should be fatal per the ADR-0003 precedent
   unless there's a specific reason to just warn.
+- A `while read` loop whose body can reach `debugPause` (also through
+  `checkStatus` or `handleError`) reads its list on fd 3 (`read -r -u 3 … done 3<`).
+  On stdin, the pause takes the next line of the list, and that item is skipped.
 - `*FileName()` helper functions are the single source of truth for on-disk
   sidecar/metadata filenames — reuse them rather than constructing paths
   inline.

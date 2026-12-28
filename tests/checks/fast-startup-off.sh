@@ -186,6 +186,16 @@ for name in nokey text nohive; do
     warned "hive '$name'" "$NOREG /dev/sda2"
 done
 
+# The hives here are names, not registry files, so the state comes from a double.
+# capture-layer.sh has the cases of isHiveClosed().
+echo 'isHiveClosed() { return ${HIVE_STATE:-0}; }' >> "$S/doubles.sh"
+OPENWARN="Windows on /dev/sda2 was not fully shut down when this image was captured. At its first start it can undo the Fast Startup setting. Capture the image again after a restart or a full shutdown of Windows."
+fresh one
+HIVE_STATE=1 deploy
+check "the registry was open at the capture: written, a warning, no Done" \
+    "$(hive sda2)|$(said | head -1)|$(grep '^ \* Windows' "$S/out")|$(calls '^REPORT\|^HANDLE\|^BAD')|$(ends)" \
+    "one done| * Turning off Fast Startup (/dev/sda2) Warning| * $OPENWARN|REPORT type=warning|REPORT text=$OPENWARN|COMPLETE END"
+
 # ---- failures ---------------------------------------------------------------
 
 for step in select read write after; do

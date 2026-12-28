@@ -788,7 +788,7 @@ beCleanBootEntries() {
             declare -p beSnapshotRan beDisks beUnreadDisks beOldIds \
                 imgType imgPartitionType nombr web mac sysuuid fogtoken \
                 cleanorphanedbootentries 2>/dev/null
-            declare -f mdMembers reportToServer
+            declare -f mdMembers serverTransport reportToServer
         ) || :
         LC_ALL=C bash -p -c ". /usr/share/fog/lib/bootentry-funcs.sh
 $beState

@@ -27,3 +27,19 @@ if [ -f "$LVM_RULE" ]; then
         exit 1
     fi
 fi
+
+# fos#348: lvm2 in FOS is built without udev sync, so libdevmapper makes the
+# device node /dev/mapper/<name> itself. Rule 10-dm.rules then asks for a link of
+# the same name, and eudev logs "conflicting device node" for every volume. So
+# that line is deleted. The other rules stay, and so do the disk/by-id links of
+# 13-dm-disk.rules. The build fails if a link in mapper/ is still there, so an
+# lvm2 upgrade cannot bring it back. tests/checks/lvm-udev-no-systemd-run.sh
+# checks it.
+DM_RULE="$TARGET_DIR/usr/lib/udev/rules.d/10-dm.rules"
+if [ -f "$DM_RULE" ]; then
+    sed -i '/SYMLINK+="mapper\/\$env{DM_NAME}"/d' "$DM_RULE"
+    if grep -qF 'SYMLINK+="mapper/' "$DM_RULE"; then
+        echo "post-build.sh: $DM_RULE still makes a link in /dev/mapper" >&2
+        exit 1
+    fi
+fi

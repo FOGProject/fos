@@ -1262,8 +1262,8 @@ sbEnrollAtRegistration() {
     [[ $outcome == db ]] && report+="&cert=$sbFingerprint"
     # Retry only the POST after a failed request. The server may already have
     # committed; completing twice is harmless and never repeats firmware I/O.
-    if { callServer "${web}service/auto.register.php" "$report" 5 stdin ||
-        callServer "${web}service/auto.register.php" "$report" 5 stdin; } && [[ $serverBody == '##ok' ]]; then
+    if { callServer "${web}service/auto.register.php" "$report" 5 ||
+        callServer "${web}service/auto.register.php" "$report" 5; } && [[ $serverBody == '##ok' ]]; then
         [[ $outcome != db ]] || echo " * Secure Boot enrollment recorded by FOG."
     elif [[ $outcome == db ]]; then
         echo " * Secure Boot keys were installed locally, but FOG did not confirm the report: ${serverReason:-unrecognized reply}."

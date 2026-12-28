@@ -24,9 +24,12 @@
 #   * readContentUpVars() accepts exactly three valid values, never exports them,
 #     and says one line when the values are partly set or invalid;
 #   * contentup=1 is sent only for type=up, not usb, an https:// web= and a
-#     fogpin=, only by the taskinfo=1 call of loadTaskInfo(). That call is the
-#     one call of the boot: there is no repeat. A reply with a token that
+#     fogpin=, only by the taskinfo=1 call of readTaskInfo(): once at boot
+#     (loadTaskInfo()) and once before a later capture of the same boot
+#     (contentUpAskAgain()), with no repeat. A reply with a token that
 #     fog.curl did not reach pinned stops the task; empty values mean NFS;
+#   * a capture that is started again in the same boot never uses NFS on the old
+#     token: it asks again, and a failed asking captures nothing;
 #   * in the background pipeline a failed put writes one error file and
 #     contentPut() calls no handleError; the capture path calls it once;
 #   * the staging folder keeps the 0600 header file at the end of the task;
@@ -45,7 +48,8 @@ UPLOAD_SCRIPT="${UPLOAD_SCRIPT:-$OVERLAY/bin/fog.upload}"
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
 export SANDBOX
-SANDBOX="$(mktemp -d)"
+# Without a sandbox the paths below would mean the real /tmp.
+SANDBOX="$(mktemp -d)" && [[ -n $SANDBOX ]] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export NODE="$SANDBOX/node"
 mkdir -p "$SANDBOX/bin" "$NODE"
@@ -98,8 +102,11 @@ cat > "$SANDBOX/bin/fog.curl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$SANDBOX/argv.log"
 if [[ $1 != --node-pin ]]; then
-    # A call to the FOG server (hostinfo.php): log it, answer with the reply.
-    echo "$*" >> "$SANDBOX/server.argv"
+    # A call to the FOG server (hostinfo.php): log it with the body on stdin,
+    # answer with the reply.
+    data=""
+    [[ " $* " == *" --data-binary @- "* ]] && data=$(cat)
+    echo "$* $data" >> "$SANDBOX/server.argv"
     out=""
     while [[ $# -gt 0 ]]; do
         [[ $1 == -o ]] && out="$2"
@@ -717,10 +724,41 @@ FAIL_KEY=1 loadcase "$UPCMD"
 has "$OUT" "after_readContentUpVars" 'a key failure before the post captures over NFS as before'
 hasnt "$OUT" "HANDLEERROR" 'a key failure before the post is no error'
 check "$([[ -e $SANDBOX/tmp/fogcontentup.vars ]] && echo yes || echo no)" no 'after a failed asking there is no upload file'
+# An earlier boot of the task can have left a token on the server. So fog.upload
+# asks once more after such a failure, and only a second key failure means NFS.
+askcase() { # askcase <what the second call does: ok, key or post>
+    SECOND=$1 case_run "$UPCMD" <<'EOF'
+fetchHostInfo() {
+    echo "$*" >> "$SANDBOX/calls.log"
+    [[ $(wc -l < "$SANDBOX/calls.log") -eq 1 || $SECOND == key ]] && return 1
+    : > "$SANDBOX/tmp/fogcontentup.asked"
+    [[ $SECOND == post ]] && return 1
+    cp "$SANDBOX/$REPLY_FILE" "$SANDBOX/tmp/hinfo.txt"
+    moveReportToken up
+}
+loadTaskInfo
+contentUpAskAgain
+readContentUpVars
+echo "after_readContentUpVars url=${cuUrl:+set}"
+contentUpAskAgain
+EOF
+    check "$(grep -c 'contentup=1' "$SANDBOX/calls.log")" 2 "key failure at boot, second asking $1: asked once more, with no repeat"
+}
+askcase ok
+has "$OUT" "after_readContentUpVars url=set" 'key failure at boot, then an offer: the capture uses HTTPS'
+hasnt "$OUT" "HANDLEERROR" 'key failure at boot, then an offer: no error'
+askcase key
+has "$OUT" "after_readContentUpVars url=" 'a key failure at both askings captures over NFS'
+hasnt "$OUT" "url=set" 'a key failure at both askings has no upload address'
+hasnt "$OUT" "HANDLEERROR" 'a key failure never stops a first capture'
+askcase post
+has "$OUT" "HANDLEERROR: Could not read the capture upload settings" 'a second asking that fails after the post stops the task'
+hasnt "$OUT" "after_readContentUpVars" 'a second asking that fails after the post never uses NFS'
 # A failed call that did not ask keeps today's behavior: the boot settings stand.
 FAIL_ALL=1 loadcase "${UPCMD/type=up/type=down}"
 has "$OUT" "Could not read the task settings" 'a failed deploy call says so and the kernel settings stand'
 has "$OUT" "after_loadTaskInfo" 'a failed deploy call goes on'
+check "$([[ -e $SANDBOX/tmp/fogcontentup.ended ]] && echo yes || echo no)" no 'a failed deploy call leaves no marker to ask again'
 # The outcome of the one call when the server offers nothing.
 mkreply "$SANDBOX/reply.nothing" "" "" ""
 REPLY_FILE=reply.nothing loadcase "$UPCMD"
@@ -735,14 +773,14 @@ continueIntoTask
 EOF
 check "$(cat "$SANDBOX/calls.log")" 'strict &taskinfo=1&content=1
 strict &content=1' 'contentRefetch() and continueIntoTask() never send contentup=1'
-# The code lines that name it: the one in loadTaskInfo and the check in fetchHostInfo.
+# The code lines that name it: the one in readTaskInfo and the check in fetchHostInfo.
 codelines=$(grep -n 'contentup=1' "$REPO_LIB/funcs.sh" "$OVERLAY"/bin/* | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' | wc -l)
-check "$codelines" 2 'contentup=1 appears in two lines of code: loadTaskInfo() and the check in fetchHostInfo()'
+check "$codelines" 2 'contentup=1 appears in two lines of code: readTaskInfo() and the check in fetchHostInfo()'
 # The real fetchHostInfo() sets the marker after its key check and only in the
 # contentup=1 branch: a key failure must never stop a capture.
 check "$(awk '/^fetchHostInfo\(\) \{/ {f=1} f && /return 1/ && !k {k=NR} f && /fogcontentup.asked/ && !/^[[:space:]]*#/ {print (k && NR > k) ? "after" : "before"; exit}' "$REPO_LIB/funcs.sh")" after 'fetchHostInfo() sets the marker after the key check'
-# loadTaskInfo makes exactly one fetchHostInfo call: no loop around it.
-check "$(awk '/^loadTaskInfo\(\) \{/ {f=1} f && /fetchHostInfo/ && !/^[[:space:]]*#/ {n++} f && /^}/ {print n; exit}' "$REPO_LIB/funcs.sh")" 1 'loadTaskInfo() calls fetchHostInfo in one place'
+# readTaskInfo makes exactly one fetchHostInfo call: no loop around it.
+check "$(awk '/^readTaskInfo\(\) \{/ {f=1} f && /fetchHostInfo/ && !/^[[:space:]]*#/ {n++} f && /^}/ {print n; exit}' "$REPO_LIB/funcs.sh")" 1 'readTaskInfo() calls fetchHostInfo in one place'
 
 # ---- 12. fetchHostInfo: the same call as before, and where the token goes ----
 fetchcase() { # fetchcase <post data>
@@ -801,6 +839,187 @@ has "$OUT" "vars=no" 'contentCleanup removes fogcontentup.vars'
 has "$OUT" "stage=no" 'contentCleanup removes the staging folder and the header file'
 has "$OUT" "token=[unset] url=[unset]" 'contentCleanup unsets the cu* variables'
 has "$OUT" "on=no" 'the upload is off after the cleanup'
+
+# ---- 14. a capture that is started again in the same boot --------------------
+# handleError() removes the upload settings, but the server can still hold the
+# token. Then an NFS capture is lost, or a partial HTTPS capture replaces the
+# good image. So the next fog.upload asks again before it chooses HTTPS or NFS.
+#
+# The real top of fog.upload runs, up to fog.checkimgvar, with the real
+# handleError(), contentCleanup() and fetchHostInfo(). The fog.* scripts that it
+# sources are doubles that only log, so nothing is mounted. Every step is a new
+# shell on one /tmp, as on a client.
+cat > "$SANDBOX/upload-lib.sh" <<'EOF'
+. "$SANDBOX/funcs.sh" >/dev/null 2>&1
+getMACAddresses() { echo 02:00:00:00:0e:11; }
+dmidecode() { echo 11111111-2222; }
+callServer() {
+    serverReason=""
+    serverBody=$(printf 'a%.0s' {1..128})
+    [[ -z $KEY_REFUSED ]] || serverBody="Host token is currently in use"
+}
+# What handleError() does besides the cleanup: disks, the report, the reboot.
+for name in resetTerminal closeLayer closeClearKeyPart closeLuks restoreSourceTableOnError \
+    restoreHybridSourceOnError growSourceBackOnError reportToServer printClientAddresses usleep debugPause; do
+    eval "$name() { :; }"
+done
+unset name
+# prepareUploadLocation() runs chmod -R and rm -Rf on its folder. On a wrong
+# choice (what these cases look for) that is the NFS path, and a computer that
+# runs this check can have a real /images. So it never leaves the sandbox.
+eval "real_$(declare -f prepareUploadLocation)"
+prepareUploadLocation() {
+    [[ $1 == "$SANDBOX"/* ]] || { echo "outside the sandbox: $1"; exit 98; }
+    real_prepareUploadLocation "$@"
+}
+EOF
+for name in checkin mount checkmount checkmountdrivesize; do
+    printf 'echo "%s" >> "$SANDBOX/events.log"\n' "$name" > "$SANDBOX/double.fog.$name"
+done
+# Without this line, or with a real script left in, the cases would run the rest
+# of fog.upload with the tools of this computer. So stop here then.
+grep -qx '\. /bin/fog\.checkimgvar' "$UPLOAD_SCRIPT" || { echo "FAIL: fog.upload has no '. /bin/fog.checkimgvar' line"; exit 1; }
+awk '/^\. \/bin\/fog\.checkimgvar$/ {exit} {print}' "$UPLOAD_SCRIPT" \
+    | sed -e "s#\"/images/#\"$SANDBOX/images/#" \
+        -e "s#\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/upload-lib.sh#" \
+        -e "s#\. /bin/fog\.#. $SANDBOX/double.fog.#" > "$SANDBOX/upload-head.sh"
+if grep '\. /' "$SANDBOX/upload-head.sh" | grep -vF ". $SANDBOX/"; then
+    echo "FAIL: the top of fog.upload sources a real script"
+    exit 1
+fi
+
+step() { # step <script>   -> OUT, RC
+    OUT=$(cd "$SANDBOX" && PATH="$SANDBOX/bin:$PATH" timeout 120 bash -c "$1" _ 2>&1 </dev/null)
+    RC=$?
+}
+boot() { # boot <kernel line>   (what S99fog does; empties /tmp and the logs)
+    case_run "$1" <<<':'
+    rm -f "$SANDBOX/events.log" "$SANDBOX/server.argv"
+    step '. "$SANDBOX/upload-lib.sh"; loadTaskInfo'
+}
+upload() { # upload <what the capture does after the choice>   (one run of fog.upload)
+    rm -f "$SANDBOX/events.log" "$SANDBOX/requests.log" "$SANDBOX/server.argv"
+    step ". \"\$SANDBOX/upload-head.sh\"; echo \"chose=\$imagePath\"; $1"
+    EV=$(cat "$SANDBOX/events.log" 2>/dev/null)
+}
+# The hostinfo.php requests of the last step, and those that asked for a token.
+asked() { { cat "$SANDBOX/server.argv"; } 2>/dev/null | grep -c "$1"; }
+marker() { [[ -e $SANDBOX/tmp/fogcontentup.ended ]] && echo yes || echo no; }
+SEND='prepareUploadLocation "$imagePath"; contentPut d1p1.img < "$SANDBOX/small"; '
+DROP="$SEND"'handleError "the network dropped"'
+NFSRUN='checkin
+mount
+checkmount
+checkmountdrivesize'
+ASKFAIL='FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again.'
+TOKEN2="$(printf 'cd%.0s' {1..32})"
+mkreply "$SANDBOX/reply.first"
+mkreply "$SANDBOX/reply.second" "$URL" "$PIN" "$TOKEN2"
+printf 'Invalid tasking!\n' > "$SANDBOX/reply.error"
+use_reply() { cp "$SANDBOX/reply.$1" "$SANDBOX/reply.txt"; }
+
+# The boot and the first run: one request in all, as before.
+use_reply first
+boot "$UPCMD"
+check "$(asked 'contentup=1')" 1 'the boot asks for an upload token once'
+upload "$DROP"
+check "$(asked .)" 0 'a first run sends no second hostinfo.php request'
+check "$EV" checkin 'a first run with an offer mounts nothing'
+has "$OUT" "chose=$SANDBOX/tmp/fogup" 'a first run with an offer captures over HTTPS'
+check "$RC" 1 'the first run ends in handleError'
+check "$(marker)" yes 'handleError in a capture leaves the marker'
+check "$(cat "$SANDBOX/tmp/fogcontentup.ended")" '' 'the marker holds nothing'
+check "$([[ -e $SANDBOX/tmp/fogcontentup.vars ]] && echo yes || echo no)" no 'handleError still removes the upload settings'
+
+# A failed asking: nothing is captured, and the marker stays. The key can be
+# refused, the post can fail, or the body can be an error text.
+failed_ask() { # failed_ask <label>
+    check "$RC" 1 "$1: the capture stops"
+    has "$OUT" "$ASKFAIL" "$1: the error says what to do"
+    hasnt "$OUT" "chose=" "$1: no transport is chosen"
+    check "$EV" checkin "$1: nothing is mounted"
+    check "$(reqcount)" 0 "$1: nothing is sent to the storage node"
+    check "$([[ -e $SANDBOX/tmp/fogup ]] && echo yes || echo no)" no "$1: nothing is staged"
+    check "$(marker)" yes "$1: the marker stays"
+}
+KEY_REFUSED=1 upload "$DROP"
+failed_ask 'a refused host key'
+check "$(asked .)" 0 'a refused host key: hostinfo.php is not asked'
+export SERVER_CURL_RC=7
+upload "$DROP"
+unset SERVER_CURL_RC
+failed_ask 'a failed post'
+check "$(asked 'contentup=1')" 1 'a failed post: one request, no repeat'
+use_reply error
+upload "$DROP"
+failed_ask 'an error body'
+
+# The next run asks again, gets a new token and uses HTTPS with it.
+use_reply second
+export NODE_TOKEN="$TOKEN2"
+upload "$DROP"
+check "$(asked 'contentup=1')" 1 'a second run sends contentup=1 once'
+check "$(asked .)" 1 'a second run sends one hostinfo.php request'
+has "$(cat "$SANDBOX/server.argv" 2>/dev/null)" '&taskinfo=1&content=1&contentup=1' 'a second run asks as the boot does'
+check "$EV" checkin 'a second run with an offer mounts nothing'
+has "$OUT" "chose=$SANDBOX/tmp/fogup" 'a second run with an offer captures over HTTPS'
+check "$(reqs | awk '{print $1, $2}')" 'POST reset
+PUT put
+POST commit' 'a second run uploads with the new token'
+check "$(grep -c "fogcontent" "$SANDBOX/tmp/hinfo.continue")" 0 'a second run keeps every fogcontent name out of hinfo.continue'
+
+# A third run asks again. This one ends well, and leaves the marker too.
+upload "$SEND"'echo "marker=$(ls "$SANDBOX/tmp" | grep -c "^fogcontentup.ended$")"; contentCleanup'
+check "$RC" 0 'a third run ends well'
+check "$(asked 'contentup=1')" 1 'a third run asks again'
+has "$OUT" 'marker=0' 'a good reply removes the marker'
+check "$(marker)" yes 'a capture that ended well leaves the marker'
+
+# An empty offer: the server cleared the token, so NFS is right.
+use_reply nothing
+upload 'handleError "stop"'
+check "$(asked 'contentup=1')" 1 'an empty offer: asked once'
+check "$EV" "$NFSRUN" 'an empty offer: the second run uses NFS'
+has "$OUT" "chose=$SANDBOX/images/" 'an empty offer: the image path is the NFS one'
+
+# Ctrl-C runs no cleanup: the settings stay, so the next run needs no request.
+use_reply first
+export NODE_TOKEN="$TOKEN"
+boot "$UPCMD"
+check "$(marker)" no 'the boot starts with no marker'
+upload "$SEND"'exit 130'
+check "$(marker)" no 'an interrupted run leaves no marker'
+upload "$SEND"
+check "$(asked .)" 0 'after an interrupted run: no new request'
+check "$EV" checkin 'after an interrupted run: still HTTPS'
+
+# loadTaskInfo() removes an old marker, as it removes the other files. The call
+# fails after its post here: a key failure would leave a new one (section 11).
+case_run "$UPCMD" <<'EOF'
+: > "$SANDBOX/tmp/fogcontentup.ended"
+fetchHostInfo() { : > "$SANDBOX/tmp/fogcontentup.asked"; return 1; }
+loadTaskInfo
+EOF
+check "$(marker)" no 'loadTaskInfo removes the marker'
+
+# A server without taskinfo=1 gave this boot no token, so nothing asks later.
+case_run "${UPCMD/taskinfo=1 /}" <<<'contentCleanup'
+check "$(marker)" no 'the end of a capture on an older server leaves no marker'
+case_run "$UPCMD" <<<'contentCleanup'
+check "$(marker)" yes 'the end of a capture on a server that gives tokens leaves the marker'
+
+# No marker where FOS never asks for a token, so those runs stay as they were.
+for line in "${UPCMD/type=up/type=down}" "$UPCMD boottype=usb" "${UPCMD/https:/http:}" "${UPCMD/fogpin=abc/}"; do
+    case_run "$line" <<<'contentCleanup'
+    check "$(marker)" no "no marker with: $line"
+done
+use_reply nothing
+boot "${UPCMD/https:/http:}"
+upload 'handleError "stop"'
+upload 'handleError "stop"'
+check "$(asked .)" 0 'an http:// server: a second run sends no request'
+check "$EV" "$NFSRUN" 'an http:// server: a second run uses NFS as before'
+use_reply first
 
 if [[ $fails -gt 0 ]]; then
     echo "FAILED: $fails"

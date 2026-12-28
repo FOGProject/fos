@@ -6,6 +6,11 @@ Implemented in `checkCaptureBitlocker()` and `savePartition()` in `funcs.sh`,
 and in `bin/fog.upload` (fogproject#3764). Tested off target only. A capture and
 a deploy of a real Windows disk are not checked yet.
 
+Changed by ADR-0029: a resizable capture shrinks the partition on a layer in
+memory, so its image fits a smaller disk. The source is still only read. What
+this ADR says about the full size and the gap holds when there is no layer. It also
+accepts a Windows that was shut down with Fast Startup there.
+
 ## Context
 
 Windows 11 prepares a disk for BitLocker during setup. Until a recovery key is
@@ -62,8 +67,9 @@ Read-only, FOS cannot remove `hiberfil.sys`.
 ## Consequences
 
 - The target disk must have room for the partition at its original size. A disk
-  that is too small behaves as for any other image: FOS does not check it first.
-  The partition table step or partclone stops the deploy.
+  that is too small behaves as for any other image: `checkImageFits()` stops the
+  deploy before the disk is erased (fos#340). When FOS cannot read a size, the
+  partition table step or partclone stops it later.
 - The partition keeps its size, so its minimum is often not a multiple of the
   256 KiB alignment. When the disk has room for every minimum, `fill_disk()` in
   `procsfdisk.awk` makes no partition smaller than its minimum. A disk of the

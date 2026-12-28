@@ -45,7 +45,7 @@ for f in funcs.sh secureboot-funcs.sh; do
 done
 [[ -f $REPO_BIN/fog.enrollsb ]] || { echo "ERROR: cannot find fog.enrollsb under $REPO_BIN" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export SANDBOX
 
@@ -75,6 +75,8 @@ echo verified > "$SANDBOX/fog.tls"
 cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" > "$SANDBOX/curl.argv"
+rm -f "$SANDBOX/curl.body"
+[[ " $* " == *" --data-binary @- "* ]] && cat > "$SANDBOX/curl.body"
 [[ ${FAKE_CURL_RC:-0} -ne 0 ]] && exit "$FAKE_CURL_RC"
 printf '%s' "${FAKE_BODY-}"
 # The tail comes from the -w string callServer passed (tests/lib/curl-writeout.sh).
@@ -121,7 +123,7 @@ err=""
 [[ $out == *"RC=0"* ]] || err="rc not 0"
 argv "http://fog.example/fog/service/secureboot.report.php" \
     || err="$err; wrong url: $(grep -c . "$SANDBOX/curl.argv") args"
-data=$(grep -m1 'result=' "$SANDBOX/curl.argv")
+data=$(cat "$SANDBOX/curl.body")
 [[ $data == *"mac=00:11:22:33:44:55"* ]] || err="$err; no mac"
 [[ $data == *"result=db"* ]] || err="$err; no result"
 [[ $data == *"cert=AA:BB"* ]] || err="$err; no cert"
@@ -132,7 +134,8 @@ note "1. a report posts mac, result, cert and state to the endpoint" "$err"
 # The endpoint reads INPUT_POST only. A call that lost its data argument would
 # still reach a 200 and look fine from here.
 err=""
-argv "--data" || err="--data not on the argv"
+argv "--data-binary" || err="--data-binary not on the argv"
+[[ -s $SANDBOX/curl.body ]] || err="$err; no body"
 note "2. the report is a POST carrying its body" "$err"
 
 # --- 2b. the report carries the boot's report token -----------------------
@@ -144,7 +147,7 @@ rm -f "$SANDBOX/curl.argv"
 out=$(FAKE_CODE=200 FAKE_BODY="##ok" drive "db" "AA:BB")
 rm -f "$SANDBOX/fogreport.vars"
 err=""
-data=$(grep -m1 'result=' "$SANDBOX/curl.argv")
+data=$(cat "$SANDBOX/curl.body")
 [[ $data == *"&fogreporttoken=$REPORT_TOKEN" ]] || err="the post is '$data'"
 [[ $out == *"RC=0"* ]] || err="$err; rc not 0"
 note "2b. the report carries the report token" "$err"

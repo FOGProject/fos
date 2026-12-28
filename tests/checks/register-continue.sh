@@ -38,7 +38,8 @@ REPO_BIN="$OVERLAY/bin"
 
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-export SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
+export SANDBOX
 trap 'rm -rf "$SANDBOX"' EXIT
 
 MAC="02:00:00:00:0E:11"
@@ -72,7 +73,7 @@ data=""
 while [[ $# -gt 0 ]]; do
     case $1 in
         -o) out="$2"; shift ;;
-        --data) data="$2"; shift ;;
+        --data-binary) [[ $2 == @- ]] && data=$(cat); shift ;;
     esac
     shift
 done

@@ -34,7 +34,7 @@ BIN="$OVERLAY/bin"
 
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
@@ -203,7 +203,6 @@ site "funcs fixWin7boot"          "$F" fixWin7boot                      cond 1 '
 site "funcs clearMountedDevices"  "$F" clearMountedDevices              case 1 '4|[5-7]|9|10|11'
 site "funcs removePageFile"       "$F" removePageFile                   case 1 '[1-2]|4|[5-7]|9|10|11|50|51'
 site "funcs completeTasking"      "$F" completeTasking                  cond 1 '[[ $osid == +([1-2]|4|[5-7]|9|10|11) ]]'
-site "funcs handleError"          "$F" handleError                      case 1 '[1-2]|4|[5-7]|9|10|11|50|51'
 site "funcs savePartitionTablesAndBootLoaders" "$F" savePartitionTablesAndBootLoaders case 1 '4|50|51'
 site "funcs restorePartitionTablesAndBootLoaders" "$F" restorePartitionTablesAndBootLoaders case 1 '50|51' '*'
 site "funcs restorePartition"     "$F" restorePartition                 case 1 '[1-2]' '4|8|50|51|99' '[5-7]|9|10|11'
@@ -216,8 +215,8 @@ site "fog.upload win7partcnt"     "$BIN/fog.upload" ""                  cond 1 '
 site "fog.upload fixed parts"     "$BIN/fog.upload" ""                  case 1 '[4-7]|9|10|11|50|51'
 site "fog.upload vista"           "$BIN/fog.upload" ""                  cond 2 '[[ $osid -eq 2 ]]'
 
-# The truth table must have looked at something: 20 sites, 28 pairs each.
-eq "truth table size" "$tableRows" 560
+# The truth table must have looked at something: 19 sites, 28 pairs each.
+eq "truth table size" "$tableRows" 532
 
 # validResizeOS run for real, once per class.
 resize() {

@@ -8,6 +8,32 @@
 # Requires the sfdisk tool.
 # Assumes that sfdisk's "unit: sectors" means 512 byte sectors.
 #
+# Reads the partition table of a disk that has partitions into $sfdiskTable. One
+# read can fail on a disk that is busy, so there are three tries. A good read
+# exits 0 and has a partition. Without one the capture stops here.
+#
+# $1 is the name of the disk drive
+readSfdiskTable() {
+    local try=0
+    for try in 1 2 3; do
+        [[ $try -gt 1 ]] && sleep 1
+        sfdiskTable=$(flock $1 sfdisk -d $1 2>/dev/null) && [[ $sfdiskTable == *start=* ]] && return 0
+    done
+    sfdiskTable=""
+    echo "Failed"
+    debugPause
+    handleError "Could not read the partition table of $1. Check this disk, or capture with the Raw image type. (${FUNCNAME[1]})"
+}
+# Writes $sfdiskTable to a file and reads the file back: on a full share it is
+# empty or cut. Returns 1 when the file does not have all of the table.
+#
+# $1 is name of file to save to.
+writeSfdiskTable() {
+    printf '%s\n' "$sfdiskTable" 2>/dev/null > $1 && [[ $(cat $1 2>/dev/null) == "$sfdiskTable" ]]
+}
+# Saves the table that a resize or a move works on. Without all of it, the
+# capture stops here, before this step writes to the disk.
+#
 # $1 is the name of the disk drive
 # $2 is name of file to save to.
 saveSfdiskPartitions() {
@@ -15,8 +41,11 @@ saveSfdiskPartitions() {
     local file="$2"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to save to (${FUNCNAME[0]})\n   Args Passed: $*"
-    flock $disk sfdisk -d $disk 2>/dev/null > $file
-    [[ ! $? -eq 0 ]] && majorDebugEcho "sfdisk failed in (${FUNCNAME[0]})"
+    local sfdiskTable=""
+    readSfdiskTable "$disk"
+    writeSfdiskTable "$file" && return 0
+    [[ -n $imagePath && $file == "$imagePath"/* ]] && captureFileFailed "the partition table" "$disk" "$file"
+    handleError "Could not save the partition table of $disk to $file (${FUNCNAME[0]})\n   Args Passed: $*"
 }
 # $1 is the name of the disk drive
 # $2 is name of file to restore from
@@ -75,32 +104,16 @@ restoreUUIDInformation() {
 }
 # $1 is the name of the disk drive
 # $2 is name of file to load from.
-# $3 is optional: a partition whose filesystem the caller already shrank. When
-#    sfdisk fails, nothing was written, so the table is unchanged and the
-#    filesystem is grown back to fill its partition before the error is raised.
-#    sfdisk can also exit non-zero after it wrote the table (an fsync failure).
-#    Its output then says "The partition table has been altered". The partition
-#    is already smaller, so the filesystem stays at its shrunk size.
 applySfdiskPartitions() {
     local disk="$1"
     local file="$2"
-    local regrow="$3"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to receive from passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local sfdiskout
     local sfdiskrc
+    sourceTableWritten=1
     sfdiskout=$(flock $disk sfdisk $disk < $file 2>&1)
     sfdiskrc=$?
-    if [[ ! $sfdiskrc -eq 0 && -n $regrow ]]; then
-        # The caller's dots() line is still open: close it before the next line.
-        [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
-        if [[ $sfdiskout == *"The partition table has been altered"* ]]; then
-            echo " * sfdisk wrote the partition table before it failed, so the filesystem on $regrow stays at its shrunk size"
-        else
-            echo " * Restoring the filesystem on $regrow to its original size"
-            expandPartition "$regrow"
-        fi
-    fi
     [[ ! $sfdiskrc -eq 0 ]] && handleError "sfdisk failed to apply the partition table to $disk (${FUNCNAME[0]})\n$sfdiskout"
 }
 # $1 is the name of the disk drive
@@ -339,6 +352,20 @@ makeSwapSystem() {
             ;;
     esac
     [[ ! $parttype -eq 82 ]] && return
+    # The type of a partition is not proof: a LUKS partition can have 82 too. Only for
+    # what this deploy wrote: sgdisk -Z leaves the signatures of the old system in place,
+    # and a new swap partition can start on one of them.
+    if [[ " $restoredParts " == *" $part "* ]]; then
+        local holds=""
+        holds=$(blkid -p -s TYPE -o value "$part" 2>/dev/null)
+        # 8: more than one signature
+        [[ $? -eq 8 ]] && holds="more than one signature"
+        if [[ $holds != @(""|swap|swsuspend) ]]; then
+            echo " * $part has the partition type of swap, but it holds data ($holds). FOS keeps the data."
+            debugPause
+            return
+        fi
+    fi
     [[ -n $uuid ]] && option="-U $uuid"
     dots "Restoring swap partition"
     mkswap $option $part >/dev/null 2>&1
@@ -369,8 +396,9 @@ resizeSfdiskPartition() {
         cat $tmp_file2
         majorDebugPause
     fi
-    # The filesystem is already shrunk: if the write fails, grow it back.
-    applySfdiskPartitions "$disk" "$tmp_file2" "$part"
+    # The filesystem is already shrunk: if the write fails, handleError grows it
+    # back (growSourceBackOnError).
+    applySfdiskPartitions "$disk" "$tmp_file2"
 }
 # $1 is the disk device (e.g. /dev/sda)
 # $2 is the name of the original sfdisk -d output file used as a template
@@ -576,7 +604,8 @@ getPartitionTableType() {
 # on the actual disk.
 #
 # Assumes GPT or MBR.  Uses first 8 bytes of second block
-# which should hold "EFI PART".  (https://en.wikipedia.org/wiki/GUID_Partition_Table#Partition_table_header_.28LBA_1.29)
+# which should hold "EFI PART", and for an old GPT header on an MBR disk also the
+# MBR entries and the label of the stored table.  (https://en.wikipedia.org/wiki/GUID_Partition_Table#Partition_table_header_.28LBA_1.29)
 #
 # $1 : imagePath   (e.g. /images/foo)
 # $2 : disk number (e.g. 1)
@@ -593,7 +622,14 @@ getDesiredPartitionTableType() {
     dd skip=512 bs=1 if=$mbrfilename of=$tmpfile count=8 >/dev/null 2>&1
     touch $tmpfile
     local gptsig=$(cat $tmpfile | tr -d \\0)
-    [[ $gptsig == "EFI PART" ]] && table_type="GPT"
+    [[ $gptsig == "EFI PART" ]] || return
+    table_type="GPT"
+    # An older FOS put the text of an old GPT into the image of an MBR disk
+    # (clearOldGPTText). Then the MBR has no entry of type EE and the stored table
+    # says dos. No EE alone is not enough: sgdisk -b leaves the table empty when
+    # the EE entry of a GPT disk overlaps another one.
+    od -An -v -tx1 -w16 -j446 -N64 $mbrfilename | awk '$5 == "ee" {found = 1} END {exit !found}' && return
+    [[ $(storedTables "$imagePath" "$disk_number" | awk '$1 == "label:" {print $2}' | sort -u) == dos ]] && table_type="MBR"
 }
 # $1 : device name of drive
 hasHybridMBR() {
@@ -728,10 +764,17 @@ restoreHybridSourceOnError() {
     return 0
 }
 #
-# True when the table on the disk has the partitions of the file. sfdisk exits 0
-# when it gets an empty or a cut file, and can exit 1 after a write that worked,
-# so only this read tells. It skips the names: sfdisk drops one that is not
-# valid UTF-16, and a name does not place any data.
+# A dump from sfdisk -d without the partition names: sfdisk drops a name that is
+# not valid UTF-16 when it writes the table, and a name does not place any data.
+#
+# $1 : file (standard input without it)
+withoutNames() {
+    sed 's/, name="[^"]*"//' "$@"
+}
+#
+# True when the table on the disk has the partitions of the file, names aside.
+# sfdisk exits 0 when it gets an empty or a cut file, and can exit 1 after a
+# write that worked, so only this read tells.
 #
 # $1 : disk
 # $2 : file from sfdisk -d
@@ -741,11 +784,12 @@ sameSfdiskPartitions() {
     local table=""
     table=$(flock $disk sfdisk -d $disk 2>/dev/null) || return 1
     [[ $table == *start=* ]] || return 1
-    [[ $(sed 's/, name="[^"]*"//' <<< "$table") == "$(sed 's/, name="[^"]*"//' $file 2>/dev/null)" ]]
+    [[ $(withoutNames <<< "$table") == "$(withoutNames $file 2>/dev/null)" ]]
 }
 #
 # Saves the table of the source to a local file that the capture writes back
-# later. Stops when the file does not have all of the table.
+# later. Stops when the file does not have all of the table. Leaves the table in
+# $sfdiskTable, for a caller that saves it to the image too.
 #
 # $1 : disk
 # $2 : file
@@ -754,10 +798,15 @@ saveLocalTableCopy() {
     local file="$2"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to save to (${FUNCNAME[0]})\n   Args Passed: $*"
-    local table=""
-    saveSfdiskPartitions "$disk" "$file"
-    table=$(flock $disk sfdisk -d $disk 2>/dev/null)
-    [[ $? -eq 0 && -n $table && $table == "$(cat $file 2>/dev/null)" ]] || handleError "Could not save the partition table of $disk to $file, so the capture cannot put it back later. (${FUNCNAME[0]})\n   Args Passed: $*"
+    readSfdiskTable "$disk"
+    writeSfdiskTable "$file" || handleError "Could not save the partition table of $disk to $file, so the capture cannot put it back later. (${FUNCNAME[0]})\n   Args Passed: $*"
+}
+#
+# Succeeds when Windows on the source used Fast Startup (ADR-0029) and no step
+# wrote the table. Then nothing may write it either, also when sfdisk cannot read it.
+#
+onlyReadSourceTable() {
+    [[ -n $cachedParts && -z $sourceTableWritten ]]
 }
 #
 # Runs from handleError. A resizable capture shrinks the partitions of the
@@ -771,9 +820,13 @@ saveLocalTableCopy() {
 restoreSourceTableOnError() {
     [[ -z $sourceTableDisk ]] && return 0
     local disk="$sourceTableDisk"
-    # Clear it first: handleError can run again from expandPartition.
+    # Clear it first: a second handleError must not do this again.
     sourceTableDisk=""
     sameSfdiskPartitions "$disk" "$sourceTableFile" && return 0
+    if onlyReadSourceTable; then
+        echo " * FOS could not check the partition table of $disk again. It did not write to the table."
+        return 0
+    fi
     if grep -q 'start=' $sourceTableFile 2>/dev/null; then
         # --no-reread: a disk that is still busy must get its table back too
         flock $disk sfdisk --no-reread $disk < $sourceTableFile >/tmp/sfdisk-restore.txt 2>&1
@@ -784,8 +837,116 @@ restoreSourceTableOnError() {
         fi
     fi
     # /tmp is RAM and FOS reboots after an error, so print the table
+    sourceTablePrinted=1
     echo "The original partition table of $disk could not be put back. Write these lines to $disk with sfdisk before you start this computer:"
     cat $sourceTableFile 2>/dev/null
+    return 0
+}
+#
+# The partition entries of a dump from sfdisk -d, without the header:
+# correctVistaMBR changes the disk ID in it, and that moves no partition.
+#
+sourceTableEntries() {
+    grep 'start=' | withoutNames
+}
+#
+# Prints the start and the size of a partition as the kernel has them, both in
+# units of 512 bytes, also on a disk with sectors of 4096 bytes
+#
+# $1 : partition
+#
+kernelPartition() {
+    echo "$(cat /sys/class/block/${1##*/}/start 2>/dev/null) $(blockdev --getsz $1 2>/dev/null)"
+}
+#
+# Returns when the disk has the original partitions of the source again and the
+# kernel sees this one at its original place and size. If not, it calls the
+# handleError of growSourceBackOnError. restoreSourceTableOnError writes the
+# table with --no-reread, and the kernel refuses to read it again while a
+# program, a mount or a volume group holds the disk. partprobe then changes each
+# partition alone, also one that is in use.
+#
+# $1 : partition
+#
+waitForSourcePartition() {
+    local part="$1"
+    local disk=""
+    local want=""
+    getDiskFromPartition "$part"
+    want=$(sourceTableEntries < $sourceTableFile 2>/dev/null)
+    if [[ -z $want || $(flock $disk sfdisk -d $disk 2>/dev/null | sourceTableEntries) != "$want" ]]; then
+        [[ -n $sourceTablePrinted ]] && handleError "the original partition table is not back. First write it back with the lines above"
+        # The table was right a moment ago, so FOS cannot read the disk now
+        handleError "the disk does not answer. First restart this computer"
+    fi
+    # The dump counts logical sectors, the kernel counts 512 bytes
+    want=$(awk -v p="$part" '$1 == "sector-size:" {ss = $2 / 512} $1 == p {s = z = $0; sub(/^[^=]*= */, "", s); sub(/^[^,]*, size= */, "", z); printf("%.0f %.0f", s * (ss ? ss : 1), z * (ss ? ss : 1))}' $sourceTableFile)
+    udevadm settle
+    [[ $(kernelPartition "$part") == "$want" ]] && return 0
+    blockdev --rereadpt $disk >/dev/null 2>&1 || partprobe $disk >/dev/null 2>&1
+    udevadm settle
+    [[ $(kernelPartition "$part") == "$want" ]] || handleError "the disk is still in use. First restart this computer"
+}
+#
+# Prints the one line about a file system that stays smaller than its partition
+#
+# $1 : partition
+# $2 : its type, as in $shrunkParts
+# $3 : the reason
+#
+growBackHelp() {
+    local how=""
+    case $2 in
+        ntfs)
+            # Disk Management cannot do it: there is no free space after the partition
+            how="In Windows, start diskpart as administrator, select the volume and run: extend filesystem"
+            ;;
+        extfs)
+            how="In a debug task, run: e2fsck -f $1 && resize2fs $1"
+            ;;
+        btrfs)
+            how="Mount it and run: btrfs filesystem resize max <mount point>"
+            ;;
+        lvm)
+            how="In a debug task, run vgchange -ay, then e2fsck -f and resize2fs on each ext volume"
+            ;;
+    esac
+    echo " * The file system on $1 is still smaller than its partition: ${3%%\\n*}. $how"
+}
+#
+# Runs from handleError, after the error is shown and reported, because it can
+# take minutes. Grows each file system that this capture shrank back to its
+# partition. $shrunkParts has them as " <partition>:<type>". shrinkPartition
+# adds one before it changes it, so a shrink that stopped half way counts, and
+# expandPartition removes it. So nothing happens on a deploy, on a capture that
+# does not shrink, or before the first shrink.
+#
+growSourceBackOnError() {
+    [[ -z $shrunkParts ]] && return 0
+    local todo="$shrunkParts"
+    local entry=""
+    shrunkParts=""
+    echo " * Growing the file systems that this capture shrank. Do not turn off this computer."
+    # What the failed step left mounted. A mounted ext or NTFS partition cannot grow.
+    umount /ntfs /bcdstore /tmp/btrfs >/dev/null 2>&1
+    for entry in $todo; do
+        # expandPartition calls handleError. In this subshell that prints one
+        # line and ends the subshell, so the next partition still gets its turn
+        # and the first error stays the only one.
+        (
+            shrunkParts=" $entry"
+            handleError() {
+                growBackHelp "${entry%:*}" "${entry##*:}" "$1"
+                exit 1
+            }
+            # The kernel has the right table here, and a disk that is still busy
+            # must not make a resize that worked look like a failure
+            runPartprobe() { :; }
+            waitForSourcePartition "${entry%:*}"
+            expandPartition "${entry%:*}"
+            [[ -z $shrunkParts ]] || handleError "FOS could not read it"
+        )
+    done
     return 0
 }
 #
@@ -937,7 +1098,8 @@ restoreHybridMBR() {
     local hcount=0
     local hlist=""
     local hfirstpart=0
-    while read -r hline; do
+    # Not on stdin: the pause of handleError in a debug task reads the keyboard
+    while read -r -u 3 hline; do
         [[ $hline == slot=* ]] || continue
         if [[ ! $hline =~ ^slot=([1-4])\ part=([0-9]+|ee)\ type=([0-9a-f]{2})\ boot=(80|00)$ ]]; then
             handleError "Image file $hybridmbrfilename is malformed: $hline (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -959,7 +1121,7 @@ restoreHybridMBR() {
         hparts+=("$((10#$hpart))")
         hpartTypes+=("${BASH_REMATCH[3]}")
         hpartBoots+=("${BASH_REMATCH[4]}")
-    done < "$hybridmbrfilename"
+    done 3< "$hybridmbrfilename"
     hcount=${#hparts[@]}
     if [[ $hcount -lt 1 || $hcount -gt 3 ]]; then
         handleError "Image file $hybridmbrfilename is malformed: $hcount hybrid partitions, 1 to 3 are allowed (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -1073,6 +1235,7 @@ saveOriginalPartitions() {
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local table_type=""
+    local sfdiskTable=""
     getPartitionTableType "$disk"
     case $table_type in
         MBR|GPT|GPT-HYBRID)
@@ -1081,13 +1244,16 @@ saveOriginalPartitions() {
             sourceTableFile="/tmp/original.partitions"
             saveLocalTableCopy "$disk" "$sourceTableFile"
             sourceTableDisk="$disk"
+            # applySfdiskPartitions sets it. While it is empty, no step of this
+            # capture wrote the table, so nothing has to be put back.
+            sourceTableWritten=""
             ;;
     esac
     case $table_type in
         MBR|GPT)
             local sfdiskoriginalpartitionfilename=""
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
-            saveSfdiskPartitions "$disk" "$sfdiskoriginalpartitionfilename"
+            saveImageTable "$disk" "$sfdiskoriginalpartitionfilename" "$sfdiskTable"
             ;;
         GPT-HYBRID)
             # fos#283: record the hybrid MBR, then give the source a
@@ -1096,7 +1262,7 @@ saveOriginalPartitions() {
             local sfdiskoriginalpartitionfilename=""
             local hybridmbrfilename=""
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
-            saveSfdiskPartitions "$disk" "$sfdiskoriginalpartitionfilename"
+            saveImageTable "$disk" "$sfdiskoriginalpartitionfilename" "$sfdiskTable"
             saveHybridMBR "$disk" "$imagePath" "$disk_number"
             hybridMBRFileName "$imagePath" "$disk_number"
             if [[ -f $hybridmbrfilename ]]; then
@@ -1130,8 +1296,8 @@ saveOriginalPartitions() {
             debugPause
             # fos#283 follow-up: repair once (default), re-read the type once.
             # $4 = repaired, so a table that stays GPT-MBR ends in handleError
-            # and never loops.
-            if [[ $4 != repaired ]] && captureAutoRepairEnabled; then
+            # and never loops. On a disk that FOS only reads, runFixparts stops.
+            if [[ $4 != repaired ]] && { captureAutoRepairEnabled || isReadOnlyDisk "$disk"; }; then
                 runFixparts "$disk" "MBR with leftover GPT data"
                 saveOriginalPartitions "$disk" "$imagePath" "$disk_number" repaired
                 return
@@ -1170,7 +1336,16 @@ restoreOriginalPartitions() {
             sfdiskLegacyOriginalPartitionFileName "$imagePath" "$disk_number"
             # The image needs this file, so without it the capture failed
             [[ ! -r $sfdiskoriginalpartitionfilename && ! -r $sfdisklegacyoriginalpartitionfilename ]] && handleError "Failed to find a restore file (${FUNCNAME[0]})\n   Args Passed: $*"
-            restoreSfdiskPartitions "$disk" "$sourceTableFile"
+            # A write of the same table is not free of changes: sfdisk writes its
+            # own protective MBR. So a disk that no step wrote is left alone.
+            if onlyReadSourceTable; then
+                sameSfdiskPartitions "$disk" "$sourceTableFile" || handleWarning "FOS could not check the partition table of $disk at the end of the capture. It did not write to the table. (${FUNCNAME[0]})"
+                sourceTableDisk=""
+                return
+            fi
+            if [[ -n $sourceTableWritten ]] || ! sameSfdiskPartitions "$disk" "$sourceTableFile"; then
+                restoreSfdiskPartitions "$disk" "$sourceTableFile"
+            fi
             sameSfdiskPartitions "$disk" "$sourceTableFile" || handleError "The original partition table of $disk is not back (${FUNCNAME[0]})\n   Args Passed: $*"
             sourceTableDisk=""
             ;;
@@ -1209,6 +1384,7 @@ fillDiskWithPartitions() {
             sfdiskMinimumPartitionFileName "$imagePath" "$disk_number"
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
             sfdiskLegacyOriginalPartitionFileName "$imagePath" "$disk_number"
+            # deployTable makes the same choice of files before the erase. Change both
             local filename="$sfdiskminimumpartitionfilename"
             local origname="$sfdiskoriginalpartitionfilename"
             local cmdtorun='fillSfdiskWithPartitions'

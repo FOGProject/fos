@@ -36,7 +36,7 @@ FUNCS_SRC="${FOS_TEST_FUNCS:-$REPO_LIB/funcs.sh}"
 FOG_SRC="${FOS_TEST_FOG:-$OVERLAY/bin/fog}"
 
 export SANDBOX
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "${SANDBOX:?}"' EXIT
 mkdir -p "$SANDBOX/bin" "$SANDBOX/pi"
 T="$SANDBOX/tmp"
@@ -128,9 +128,10 @@ exit 0
 EOF
 chmod +x "$SANDBOX/bin/fog.curl"
 printf '#!/bin/bash\nexit 0\n' > "$SANDBOX/bin/usleep"
+cp "$SANDBOX/bin/usleep" "$SANDBOX/bin/umount"
 # The wipe double says what its parent leaked to it.
 printf '#!/bin/bash\necho "CHILD_X=[${FOGSECRET_X-unset}]"\n' > "$SANDBOX/bin/fog.wipe"
-chmod +x "$SANDBOX/bin/usleep" "$SANDBOX/bin/fog.wipe"
+chmod +x "$SANDBOX/bin/usleep" "$SANDBOX/bin/umount" "$SANDBOX/bin/fog.wipe"
 : > "$SANDBOX/bin/fog.imgcomplete"
 
 export REPORT_TOKEN=$(printf 'ab%.0s' {1..32})

@@ -34,7 +34,7 @@ SBFILES="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/secure
 
 [[ -f $REPO_LIB/secureboot-funcs.sh ]] || { echo "ERROR: cannot find secureboot-funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export SANDBOX
 
@@ -1302,7 +1302,7 @@ registration() {
         serverBody='inventory response'
         callServer() {
             echo \"registration report \$2\" >> \"\$SANDBOX/calls\"
-            echo \"registration timeout \$3 \$4\" >> \"\$SANDBOX/calls\"
+            echo \"registration timeout \$3\" >> \"\$SANDBOX/calls\"
             serverBody='##ok'
             case '${4-0}' in
                 1) serverBody=''; return 1 ;;
@@ -1377,7 +1377,7 @@ new_case; make_firmware 1 0
 check "Setup Mode requests a completion window" "$(lib 'sbRegistrationRequest')" '&regsb=1&regsbnonce=1'
 got=$(registration true 200 "#!register-ok-v1 42 setup $hashes $nonce" once)
 check "both options write once and retry only the same report after a lost response" \
-    "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'result=db' "$SANDBOX/calls")|$(grep '^registration report ' "$SANDBOX/calls" | sort -u | wc -l)|$(grep -c '^registration timeout 5 stdin$' "$SANDBOX/calls")|$(grep -c 'recorded by FOG' <<< "$got")" '3|2|1|2|1'
+    "$(grep -c '^dd ' "$SANDBOX/calls")|$(grep -c 'result=db' "$SANDBOX/calls")|$(grep '^registration report ' "$SANDBOX/calls" | sort -u | wc -l)|$(grep -c '^registration timeout 5$' "$SANDBOX/calls")|$(grep -c 'recorded by FOG' <<< "$got")" '3|2|1|2|1'
 
 new_case; make_firmware 1 0
 rm -f "$EFIVARS/SecureBoot-$GLOBAL_GUID"

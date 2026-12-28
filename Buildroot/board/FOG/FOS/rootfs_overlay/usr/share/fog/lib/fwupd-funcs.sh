@@ -51,7 +51,7 @@ fwCheckIn() {
     while [[ $res != "##@GO" ]]; do
         local proof=""
         [[ ${fwmaintenance-} != update ]] || proof=$(firmwareMaintenanceProof)
-        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$proof" "" "${proof:+stdin}"
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$proof"
         res="$serverBody"
         if [[ $res == "##@WAIT "* ]]; then
             fwHold "$res" waittime
@@ -79,14 +79,12 @@ fwStageCheckIn() {
     local count=0
     # +x: see contentRefetch().
     local +x verification=""
-    local transport=""
     [[ $fwVerifyPhase == prepare ]] && verification="&firmware_verification=prepare$(reportTokenField)"
-    [[ $verification == *'&fogreporttoken='* ]] && transport=stdin
     dots "Asking to update firmware first"
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $count -lt 10 ]]; do
-        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification" "" "$transport"
+        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification"
         case $serverBody in
             "##@GO")
                 echo "Done"
@@ -199,9 +197,8 @@ fwMaintenancePolicy() {
 
 fwGrantWrite() {
     local cab="$1" sha="$2" version="$3" device="$4" delivery="${5-}" code
-    [[ ${fwmaintenance-} != verify ]] || return 1
-    [[ ${fwmaintenance-} == update ]] || return 0
-    [[ ${fwRecoveryProtocol-} == 1 ]] || return 1
+    [[ -n ${fwmaintenance-} ]] || return 0
+    [[ $fwmaintenance == update && ${fwRecoveryProtocol-} == 1 ]] || return 1
     local request="action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")&device=$(urlEncode "$device")"
     [[ -z $delivery ]] || request+="&delivery=$(urlEncode "$delivery")"
     if [[ $delivery == nvram ]]; then
@@ -215,17 +212,26 @@ fwGrantWrite() {
 # The server owns the target versions. A verification boot only scans and
 # submits the evidence. NVRAM verification cleans its EFI scope first in
 # fog.fwupdate. This scan does not install firmware.
+#
+# The server refuses the whole report when one device has no version, and fwupd
+# lists such devices (a CPU, a hub). So they are left out. A device that got a
+# write and then shows no version is missing from the report, and the server
+# refuses that too.
 fwMaintenanceReadback() {
-    local attempt
+    local attempt fw
     serverStatus=""
     if ! firmwareScan; then
         echo " * Firmware readback unavailable: $fwScanWhy"
         return 1
     fi
+    if ! fw=$(printf '%s' "$fwScan" | jq -ce 'del(.Devices[].Releases) | .Devices |= map(select((.Version // "") != ""))'); then
+        echo " * Firmware readback unavailable: the device list is not readable"
+        return 1
+    fi
     fwMaintenanceStatus=readback
     dots "Sending firmware readback"
     for attempt in 1 2 3; do
-        firmwareSend "$fwScan"
+        firmwareSend "$fw"
         [[ $serverStatus == 200 && $serverBody == '##' ]] && return 0
         [[ $serverStatus == 000 || $serverStatus == 5?? ]] || break
     done

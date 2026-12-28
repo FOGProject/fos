@@ -30,7 +30,7 @@ if [[ ! -f $SCRIPT ]]; then
     exit 1
 fi
 
-W=$(mktemp -d)
+W=$(mktemp -d) || exit 1
 trap 'rm -rf "$W"' EXIT
 
 # The sourced libraries become stubs; the inventory source becomes a logger.

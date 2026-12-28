@@ -54,7 +54,8 @@ REPORTER="$REPO_BIN/fog.statusreporter"
 
 [[ -f $REPORTER ]] || { echo "ERROR: cannot find fog.statusreporter under $REPO_BIN" >&2; exit 2; }
 
-export SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
+export SANDBOX
 trap 'rm -rf "$SANDBOX"' EXIT
 
 JSONFILE="$SANDBOX/partclone.json"
@@ -71,12 +72,15 @@ sed "s#^statefile=.*#statefile=\"$SANDBOX/fog.tls\"#" \
 chmod +x "$STUBBIN/fog.curl"
 echo verified > "$SANDBOX/fog.tls"
 
-# curl double. Records one line per argument and a terminator, so a case can
-# count posts and read back exactly what was sent.
+# curl double. Records one line per argument, one for the JSON body and one for
+# the report token, which come on file descriptors, and a terminator. So a case
+# can count posts and read back exactly what was sent.
 cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 {
     printf '%s\n' "$@"
+    [[ " $* " == *" --data-binary @- "* ]] && printf '%s\n' "$(cat)"
+    [[ " $* " == *" fogreporttoken@/dev/fd/3 "* ]] && printf 'fogreporttoken=%s\n' "$(cat /dev/fd/3)"
     printf -- '--end--\n'
 } >> "$SANDBOX/posts"
 # The answer to a call that asks with -w, as curl writes it: the body unless
@@ -371,7 +375,7 @@ grep -q -- '--data-urlencode "status=' "$REPORTER" \
 # from the environment, and a file that is not exactly one valid line sends
 # no field: the progress still goes.
 TOKEN=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
-# The value of the first fogreporttoken argument sent to progress.php, or
+# The value of the first fogreporttoken field sent to progress.php, or
 # nothing. With a valid token the route is asked first; this server answers 404.
 postReportToken() {
     awk '/^fogreporttoken=/ { sub(/^fogreporttoken=/, ""); print; exit }' "$POSTLOG"
@@ -432,7 +436,7 @@ sleep 2
 stopReporter
 grep -qxF -- "$WANT" "$POSTLOG" \
     && note "11a. the numbers go to the route as JSON" "" \
-    || note "11a. the numbers go to the route as JSON" "$(grep '^{' "$POSTLOG" | head -1)"
+    || note "11a. the numbers go to the route as JSON" "got '$(grep '^{' "$POSTLOG" | head -1)'"
 [[ $(urlCount 'fos/v1/task/progress') -ge 1 && $(urlCount 'service/progress.php') -eq 0 ]] \
     && note "11b. a stored post sends no status line" "" \
     || note "11b. a stored post sends no status line" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"

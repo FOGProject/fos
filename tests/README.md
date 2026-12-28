@@ -15,18 +15,28 @@ The runner runs each `checks/*.sh` with `bash` as a separate job, up to
 `FOG_TEST_JOBS` at once (default: `nproc`). When all of them have finished, it
 prints one line for each check in name order: `ok    <name>`, or
 `FAIL  <name> (exit N)` followed by the check's output, indented. Then it runs
-`golden/run.sh check` on its own and prints that line last. The last lines are
+`golden/run.sh check` on its own and prints that line. A `host-commands` line
+follows only when a check reached a command of this computer. The last lines are
 `N passed, M failed` and, on a failure, `failed: <names>` on stderr. The exit
-status is 0 when every check passed, 1 when one failed, and 2 when `awk` is not
-gawk or `FOG_TEST_JOBS` is not a positive integer.
+status is 0 when every check passed, 1 when one failed or reached a command of
+this computer (see below), and 2 when `awk` is not gawk or `FOG_TEST_JOBS` is not
+a positive integer.
 
 The checks run in parallel, so a new check must follow these rules:
 
 - Use `mktemp` (or `mktemp -d`) for every temporary file and directory. Never
   write to a fixed path, in the repo or under `/tmp`.
+- Stop when `mktemp -d` fails: `SANDBOX="$(mktemp -d)" || exit 1`. With an empty
+  variable, `"$SANDBOX/tmp"` is the real `/tmp`. `sandbox-is-checked.sh` refuses
+  a line without the check.
 - Bind any server to port 0, and read back the port it got.
 - Do not depend on another check: on its output, its files, or its order.
 - Do not read stdin. The runner gives each check `/dev/null`.
+- Put a double on `PATH` for each `umount`, `mount`, `reboot` and `poweroff` that
+  the code under test reaches. `handleError` alone runs `umount /ntfs`. In the
+  runner these four write the call to a file and return 1, and at the end the
+  line `FAIL  host-commands` names each check that reached one. Outside the runner
+  nothing catches them.
 
 When a check fails only in the full run, run the suite with
 `FOG_TEST_JOBS=1`. A check that passes then is interfering with another check.
@@ -83,7 +93,8 @@ cases and exits non-zero if any fail.
 
 ```sh
 tests/checks/sector-size.sh   # validateImageSectorSize() refuses on a
-                              # logical-sector-size mismatch, allows on match,
+                              # logical-sector-size mismatch, allows on match, refuses when the
+                              # sector size of the target cannot be read,
                               # reformats an NVMe target to the image's sector
                               # size when it exposes a matching LBA format, and
                               # names the device class (eMMC/UFS/virtual/NVMe)
@@ -115,9 +126,8 @@ tests/checks/sfdisk-quoted-commas.sh
                               # name with a comma): resize and filldisk keep it
                               # intact, the table is accepted by sfdisk
                               # --no-act, and the corrupted-name case still
-                              # yields its attrs. A failed table write grows
-                              # the shrunk filesystem back before the error
-                              # (applySfdiskPartitions third argument)
+                              # yields its attrs. A failed table write raises
+                              # the error and expands nothing before it
 tests/checks/dots-line-closed-on-error.sh
                               # a dots() line still open when handleError or
                               # handleWarning prints its banner: the line is
@@ -125,7 +135,9 @@ tests/checks/dots-line-closed-on-error.sh
                               # and the banner starts on the next line; a line
                               # a caller already closed with echo (a word or a
                               # value, in any branch) gets no second Failed;
-                              # echo -n keeps it open
+                              # echo -n keeps it open. Also: both put the modes
+                              # of the terminal back that a dead partclone left
+                              # off (python3 opens a real pty)
 tests/checks/move-partition.sh
                               # movePartition(), which closes the gap a capture-
                               # time shrink leaves on a GPT disk: each partition
@@ -140,7 +152,39 @@ tests/checks/restore-moved-table.sh
                               # expands a partition. A restore that
                               # fails prints the table. A read of the disk
                               # decides if a write worked, and an empty or cut
-                              # copy on the share does no harm
+                              # copy on the share does no harm to the source.
+                              # The shrunken file systems grow back after the
+                              # report. An image file that cannot be written
+                              # stops the capture: sgdisk -b exits 0 then
+tests/checks/partition-table-read.sh
+                              # the reads of the source's partition table
+                              # (saveSfdiskPartitions, saveLocalTableCopy, their
+                              # callers, saveGRUB and saveImageTable): up to
+                              # three tries, and no good read or a cut file stops
+                              # the capture before this step writes to the disk,
+                              # each with its own message. A disk on which the kernel has no
+                              # partitions goes on as before
+tests/checks/boot-loader-copy.sh
+                              # d<N>.mbr (saveGRUB, restoreGRUB): a capture saves
+                              # everything before the first partition, 1 MiB at
+                              # most, with sectors of 512 and of 4096 bytes. A
+                              # deploy writes the file up to the first partition,
+                              # also a sparse one, and never into that partition
+                              # (the GPT backup can be one block too long).
+                              # Without a sector size both stop. The header of an
+                              # old GPT on an MBR disk does not make the image a
+                              # GPT one. Needs gdisk and fdisk, else it fails
+tests/checks/source-file-systems-back.sh
+                              # the same with the real ntfsresize, resize2fs,
+                              # sfdisk and sgdisk on image files: after an error
+                              # of a resizable capture (partclone, a half
+                              # shrink, the table, the last expand, a second
+                              # try) NTFS and ext4 fill their partitions again,
+                              # or one line says what to do. The boot loader
+                              # file of the image keeps the sectors after the
+                              # GPT. Needs the packages ntfs-3g, e2fsprogs,
+                              # gdisk, fdisk, util-linux, bc and gawk (Debian
+                              # names), else it fails
 tests/checks/overlap-and-tiny-partitions.sh
                               # two-way overlap test in procsfdisk.awk
                               # check_overlap, 1-sector partitions kept by
@@ -192,6 +236,117 @@ tests/checks/bitlocker-clear-key.sh
                               # mapping before each table change and after an
                               # error; every other BitLocker partition and a
                               # hibernated Windows stop first (fogproject#3764)
+tests/checks/capture-layer.sh
+                              # a resizable capture shrinks such a partition on
+                              # a layer in memory (ADR-0029): partclone reads a
+                              # device of the new size, d1.minimum.partitions
+                              # and d1.mbr have it too, each reason to keep the
+                              # full size has its text, an error or a leftover
+                              # layer is closed, and the disk is the same before
+                              # and after. A Windows that was shut down with Fast
+                              # Startup is cleaned on such a layer; a signed-in
+                              # user, or any doubt, stops the capture. The table
+                              # tools are the real ones on
+                              # an image file; the NTFS tools and partclone too
+                              # where the host has them. dmsetup, losetup and
+                              # mount are doubles
+tests/checks/hibernated-linux.sh
+                              # a Linux that is hibernated (a swap area with a
+                              # resume image, in LVM too) stops the n, mps and
+                              # mpa captures before the first write, on all
+                              # disks. For n and mps the other disks count only
+                              # when the captured disk has a Linux; ordinary swap
+                              # and a raw capture go on. mkswap makes the swap
+                              # areas. Needs ntfs-3g
+tests/checks/linux-journal.sh
+                              # a file system with changes that are only in its
+                              # journal (a power cut) is replayed before
+                              # partclone reads it, in LVM too; a clean one is
+                              # not written to; a replay that fails stops the
+                              # capture; nothing is replayed next to a
+                              # hibernated Linux. Real ext4, XFS and btrfs file
+                              # systems in files. mount is a double, so a VM
+                              # must prove the replay of XFS and btrfs. Needs
+                              # xfsprogs and btrfs-progs
+tests/checks/capture-small-files.sh
+                              # the small files that beginUpload() writes itself
+                              # (the fixed size list, the file system types and
+                              # the swap UUIDs for n, the disk size for mpa): one
+                              # that cannot be written stops the capture before a
+                              # partition is shrunk or read, with the FOS message
+                              # and no error line of bash (fos#348)
+tests/checks/luks-prompt.sh   # the passphrase prompt (askLuksPass) on a pseudo
+                              # terminal: each key, both limits, the end of the
+                              # input, Ctrl-C and an error in the prompt. Checks
+                              # the screen, the terminal modes after it and what
+                              # the next reader gets
+tests/checks/luks-deploy.sh   # the deploy of a LUKS image, from the first step of
+                              # fog.download: every bad field, size, passphrase
+                              # and multicast stop before the first write. One
+                              # case makes a real container with 1 GiB of memory;
+                              # in the others cryptsetup is a double. A raw LUKS
+                              # image deploys as before
+tests/checks/luks-capture.sh  # the capture of a LUKS2 partition through the real
+                              # beginUpload(): what is stored, what is copied
+                              # whole and why, and what stops. The real cryptsetup
+                              # reads real containers in files; the mapping is a
+                              # copy of a file, so a VM must prove that a clone
+                              # starts. Each case compares the disks before and
+                              # after, and searches for the passphrase
+tests/checks/capture-facts.sh # what a capture tells the FOG server about each
+                              # partition: size, file system, encryption, how it
+                              # is stored and why it is raw (fogproject#4025). A
+                              # failure there, or a server or proxy that refuses
+                              # it, does not stop the capture, and the token is
+                              # in no argument. It sources luks-capture.sh and
+                              # capture-layer.sh for their rigs
+tests/checks/all-disks-image.sh
+                              # the All Disks type (mpa), through the real
+                              # getHardDisk() and the end of fog.download: one
+                              # case for each layout that deploys (same sizes,
+                              # same number, USB stick, eMMC, RAID, Host Primary
+                              # Disk, fewer disks with a warning) and for each
+                              # that stops before the first erase (extra disk,
+                              # disk too small, another sector size, a Host
+                              # Primary Disk name for no disk, missing file, a
+                              # disk that changed). The
+                              # limit for GPT is compared with the real sgdisk. A
+                              # capture names the disk that has no partitions, on
+                              # the screen and in the task log
+tests/checks/all-disks-rules.sh
+                              # the choice of the disks for the All Disks type on
+                              # 300 random layouts with a fixed seed: each result
+                              # is compared with an independent model of the
+                              # rules, and FOS writes to no disk that no name, no
+                              # size and no number of disks chose. Also compared
+                              # with the choice before ADR-0030: a deploy that
+                              # worked writes no other disk now, and stops only
+                              # for a USB disk. SEED=<n> and LAYOUTS=<n> try others
+tests/checks/deploy-size-before-erase.sh
+                              # checkImageFits(), for the types n and mps: a disk
+                              # that is too small stops the deploy, and no byte of
+                              # the disk changes, in multicast and debug tasks too.
+                              # For a range of disk sizes the check is compared
+                              # with the deploy without it, with the real sfdisk
+                              # and sgdisk on a sparse file: GPT and MBR, sectors
+                              # of 512 and 4096 bytes, and images with random
+                              # sizes. A partition behind the end of an MBR disk
+                              # gets a warning, but the deploy stops when no
+                              # partition with a file is left. Old images and a disk
+                              # size that is not known go on. An LVM partition on GPT
+                              # gets its smaller size on a smaller disk, and
+                              # nothing else in the table changes (fos#342).
+                              # SIZES=<n> tries more sizes, and
+                              # SEEDS=<n> more random images
+tests/checks/xfs-grow.sh      # expandPartition() on a deploy (fos#346): each XFS
+                              # partition is mounted, grown and unmounted, and
+                              # so is each XFS and btrfs volume in LVM after its
+                              # image is written. A mount, a growth or an unmount
+                              # that fails is one warning and the deploy goes on.
+                              # A capture, and handleError after an error,
+                              # mount nothing, and a fixed size partition is
+                              # left alone. mount and the grow tools
+                              # are doubles: it needs no root
 tests/checks/e2fsck-exit-codes.sh
                               # checkExtfs(): e2fsck exit 0, 1 and 2 pass after
                               # one -fp call, 4 or more gets one -fy pass, and
@@ -396,7 +551,9 @@ tests/checks/run-all-runner.sh
                               # FOG_TEST_JOBS=4, the lines come in name order
                               # though the sleepers finish last, and a failing
                               # check prints its exit status, its output
-                              # indented, and makes the runner exit 1 (fos#267)
+                              # indented, and makes the runner exit 1 (fos#267).
+                              # A check that reaches the umount or the mount of
+                              # this computer fails the run and is named
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
@@ -483,9 +640,10 @@ tests/checks/content-put.sh
                               # SHA-256, the failures that name the file and the
                               # status, the bare first file name, the routing of
                               # the fogcontentup* lines, readContentUpVars(), and
-                              # contentup=1 sent only by the one taskinfo call;
-                              # a failed asking call or unusable values stop
-                              # the task
+                              # contentup=1 sent only by the taskinfo call at
+                              # boot and before a later capture of the same
+                              # boot; a failed asking call or unusable values
+                              # stop the task
 tests/checks/fos-scripts.sh
                               # The scripts FOS runs as root. With fosscripts=<group> both trees
                               # come from the FOG server through fog.curl
@@ -559,6 +717,21 @@ tests/checks/server-post-reporting.sh
                               # call site anywhere in the overlay may wrap it,
                               # and raw curl may read a reply only in the
                               # exceptions named in the check
+tests/checks/secrets-on-stdin.sh
+                              # no token, key or login is an argument of curl.
+                              # callServer(), fogLogin(), fetchHostInfo(),
+                              # reportDiskHealth(), reportToServer() and both posts of
+                              # fog.statusreporter run against the REAL curl and
+                              # a local server, also through a 307. Each body is
+                              # byte for byte the one of the old arguments, no
+                              # post reads the stdin of its caller, and the exit
+                              # code is curl's. Needs curl, jq and python3
+tests/checks/upload-token-kept.sh
+                              # after hostinfo.php was asked with contentup=1,
+                              # no call in the same boot asks without it before
+                              # the capture ends: the server ends the upload
+                              # token then (fogproject#4130). A caller of
+                              # fetchHostInfo() that is not in the list fails
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response
@@ -576,6 +749,15 @@ tests/checks/shutdown-at-checkout.sh
                               # in reboot -f. The curl doubles build their reply
                               # from the -w string callServer passes
                               # (tests/lib/curl-writeout.sh)
+tests/checks/checkin-no-task.sh
+                              # the check-in of a task that is gone. The shipped
+                              # checkin() and callServer() run: 12 replies in a
+                              # row with X-FOG-Task: none stop FOS with the
+                              # server's text. A queue place, ##@WAIT, an error
+                              # that carries the header, an empty reply and a
+                              # failed connection start the count again. With no
+                              # header (an older server) FOS waits without a
+                              # limit
 tests/checks/tls-trust.sh
                               # fog.curl, the TLS trust decision on every FOS
                               # call to the FOG server (fos#102, ADR-0020). Runs
@@ -773,6 +955,13 @@ tests/checks/bios-settings-config.sh
                               # and write their "default m" neighbors as not set
                               # (FOS has no modules, so m becomes y)
                               # (fogproject#3137)
+tests/checks/capture-layer-config.sh
+                              # configs/kernel*.config build in the loop devices
+                              # and the dm-snapshot target that the temporary
+                              # layer of a capture needs (ADR-0029)
+tests/checks/luks-config.sh   # configs/fs*.config and configs/kernel*.config have
+                              # cryptsetup, argon2id with threads, jq, dm-crypt and
+                              # the file systems for LUKS (ADR-0032)
 tests/checks/bios-settings.sh
                               # bin/fog.biossettings on a fake /sys tree
                               # (fogproject#3137)
@@ -997,6 +1186,16 @@ tests/checks/nothing-written.sh
                               # multicast and "everything" with some files
                               # missing still finish. Same sandbox
                               # (tests/lib/deploy-end.sh)
+tests/checks/deploy-screen.sh
+                              # four texts of the task screen (fos#349): the
+                              # extended partitions end in Skipped and a reason
+                              # when the table of the image ends past the end of
+                              # the disk, and in Failed for another error; one
+                              # banner with two check-ins; "Send method" names
+                              # HTTPS, NFS or multicast, and an inventory task
+                              # prints none; the last line of S99fog says "after
+                              # an error" after handleError. Same sandbox
+                              # (tests/lib/deploy-end.sh)
 tests/checks/os-class.sh
                               # osClass (ADR-0022): a truth table of the osid
                               # lists each site had before the change, run
@@ -1028,6 +1227,7 @@ tests/checks/check-overlay-list.sh   # the release workflows restore the Buildro
                               # An added file keeps the tree. A removed file, or
                               # a tree with no manifest, removes it for a full
                               # build. A bad arch name is refused before any rm
+tests/checks/sandbox-is-checked.sh   # a check that got no temporary folder stops
 tests/checks/us-spelling.sh   # FOS's own source carries US spellings. A
                               # whole-tree scan rather than a diff, because a
                               # diff-scoped check needs a base ref a shallow
@@ -1068,18 +1268,30 @@ a kernel without the feature.
 
 Sourced by the scripts in `checks/`, never run on their own.
 
+- `capture-source.sh` — runs the real `beginUpload()` of `bin/fog.upload` on
+  image files that stand for the partitions and the LVM volumes of a Linux
+  computer, with no root and no disk. `hibernated-linux.sh`,
+  `linux-journal.sh`, `all-disks-image.sh` and `capture-small-files.sh` use it.
 - `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
   the tail of a curl reply from the `-w` string the caller really passed.
-  `FAKE_NEXT` sets the `X-FOG-Next` value. The
+  `FAKE_NEXT` sets the `X-FOG-Next` value and `FAKE_TASK` the `X-FOG-Task`
+  value. The
   curl doubles in `checks/` use it, so a change to callServer's `-w` string
   changes what every double prints. A write-out variable it does not know makes
   the double exit 99, which callServer reports as a transport failure, so the
   test fails instead of passing on a literal.
+- `pty-type.py` — a script that the `luks-*.sh` checks run with `python3`. It
+  runs a command on a pseudo terminal, waits for a text and then types keys,
+  and writes the screen to a file. A pipe is not enough there: the echo and
+  the limits of the prompt need a terminal.
 - `disk-doubles.sh` — `write_disk_doubles <bin dir>` writes `lsblk`, `blkid`,
   `dd`, `mount` and `umount` doubles that model a host's disks in
   `$SANDBOX/devs`, and `disk` and `part` add a device. `firmware-update.sh` and
   `firmware-dbx.sh` use it. `FAKE_MOUNT_FAIL=<name>` makes that device's mount
   fail. A read-write mount is copied back at `umount`.
+- `full-share.sh` — a `printf` that cuts a partition table on its way to the file
+  that `FAKE_SHARE_FULL` names, as a full share does. `partition-table-read.sh`
+  and `restore-moved-table.sh` use it.
 - `fwupdtool-double.sh` — `write_fwupdtool_double <bin dir>` writes the
   `fwupdtool` double over the fixture in `$FIX/getdevices.json`. An install
   changes what the next scan shows. A capsule install stages on the ESP. With

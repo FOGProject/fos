@@ -18,7 +18,8 @@
 #      no table change or re-read runs while a mapping is open.
 #   2. Resizable: d1.original.fstypes says ntfs, d1.fixed_size_partitions does
 #      not list the partition, and d1.minimum.partitions keeps its size.
-#   3. A disk with no BitLocker runs neither cryptsetup nor ntfscat, and an
+#   3. A disk with no BitLocker runs no cryptsetup, and ntfscat only for the NTFS
+#      journal of a resizable capture (capture-layer.sh has Fast Startup), and an
 #      ordinary NTFS partition is still mounted and shrunk.
 #   4. Each refusal (active, encrypting, no dm-zero, unknown error, not NTFS,
 #      hibernated, dirty) stops all three types before a table change, before
@@ -52,7 +53,7 @@ REPO_LIB="$OVERLAY/usr/share/fog/lib"
 
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export SANDBOX
 STUBBIN="$SANDBOX/bin"
@@ -106,8 +107,12 @@ if [[ $dev == "$SANDBOX/mapper/"* ]]; then
 fi
 awk -v d="$dev" '$1 == d {if ($2 != "-") print "ID_FS_TYPE=" $2; print "ID_PART_ENTRY_SCHEME=gpt"; print "ID_PART_ENTRY_OFFSET=2048"}' "$SANDBOX/parts"
 STUB
+# dd: there is no disk to read, but a copy of a local file is a real one
+REAL_DD="$(command -v dd)"
+export REAL_DD
 cat > "$STUBBIN/dd" <<'STUB'
 #!/bin/bash
+[[ $1 == if=$SANDBOX/* ]] && exec "$REAL_DD" "$@"
 for a in "$@"; do
     case $a in
         if=${FAKE_DD_FAIL:-none}) echo "dd: error reading '${a#if=}': Input/output error" >&2; exit 1 ;;
@@ -144,6 +149,8 @@ STUB
 cat > "$STUBBIN/ntfscat" <<'STUB'
 #!/bin/bash
 log-call "ntfscat $*"
+# The NTFS journal: empty, so Windows has nothing in its cache
+[[ "$1 $2 $3" == "-f -i 2" ]] && { head -c 8192 /dev/zero; exit 0; }
 [[ -e $1 ]] || exit 1
 case $FAKE_HIBER in
     none) echo "ERROR: Couldn't open inode: No such file or directory" >&2; exit 1 ;;
@@ -203,7 +210,8 @@ cat > "$STUBBIN/sgdisk" <<'STUB'
 #!/bin/bash
 case $1 in
     -v) exit "${FAKE_SGDISK_V:-0}" ;;
-    -b) echo mbr > "$2" ;;
+    # The size of a real backup: 128 entries, a number at byte 80 of the header
+    -b) { head -c 592 /dev/zero; printf '\x80'; head -c 17327 /dev/zero; } > "$2" ;;
     *) log-table "sgdisk $*" ;;
 esac
 exit 0
@@ -233,6 +241,9 @@ case $1 in
     --rereadpt) log-table "blockdev $*"; [[ -z $(ls "$SANDBOX/mapper") ]] || exit 1 ;;
 esac
 STUB
+# No layer support: the partition keeps its size here. capture-layer.sh has the
+# captures that shrink it.
+printf '#!/bin/bash\necho "linear           v1.4.0"\n' > "$STUBBIN/dmsetup"
 for t in udevadm umount usleep; do
     printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/$t"
 done
@@ -345,7 +356,7 @@ for t in n mps mpa; do
         [[ -z $(open_maps) ]] || add "mapping left open"
         [[ -e $SANDBOX/images/d1p4.img ]] || add "no d1p4.img"
         [[ $OUT == *"BitLocker is not active on /dev/sda4"*"image is not encrypted"* ]] || add "no notice"
-        [[ $t == n && $OUT != *"/dev/sda4 keeps its size"* ]] && add "no size notice"
+        [[ $t == n && $OUT != *"/dev/sda4 keeps its size in this capture: this FOS kernel has no layer support."* ]] && add "no size notice"
         [[ $t != n && $OUT == *"keeps its size"* ]] && add "size notice in $t"
         note "$t, hiberfil.sys $h: captured through the read-only mapping" "$why"
     done
@@ -384,7 +395,12 @@ for t in n mps mpa; do
     run_lib beginUpload
     why=""
     [[ $RC -eq 0 ]] || add "exit $RC: $(tail -5 <<< "$OUT")"
-    grep -qE '^(cryptsetup|ntfscat) ' <<< "$CALLS" && add "ran cryptsetup or ntfscat"
+    new=$(grep -E '^(cryptsetup|ntfscat) ' <<< "$CALLS")
+    # A resizable capture reads the NTFS journal, to find Fast Startup
+    if [[ $t == n ]]; then
+        new=$(grep -v '^ntfscat -f -i 2 /dev/sda[345]$' <<< "$new")
+    fi
+    [[ -z $new ]] || add "ran cryptsetup or ntfscat"
     [[ $(grep -cx 'dd-read /dev/sda4' <<< "$CALLS") -eq 1 ]] || add "sector 0 was not read once"
     grep -qx 'partclone.ntfs /dev/sda4' <<< "$CALLS" || add "partclone did not read the partition"
     [[ $OUT == *BitLocker* ]] && add "BitLocker text"
@@ -396,9 +412,9 @@ for t in n mps mpa; do
     note "$t, no BitLocker: unchanged" "$why"
 done
 
-# 3b. Fast Startup without BitLocker: the resizable capture stops at the first
-# mount, before it changes a table, and says what to do. The first text is from a
-# real disk.
+# 3b. ntfs-3g still says that Windows has changes in its cache, although the
+# journal does not: the resizable capture stops at the first mount, before it
+# changes a table, and says what to do. The first text is from a real disk.
 defaults; parts_with ntfs NTFS
 FAKE_MOUNT_ERROR='The disk contains an unclean file system (0, 0).\nMetadata kept in Windows cache, refused to mount.'
 run_lib beginUpload
@@ -463,8 +479,9 @@ for t in n mps mpa; do
     [[ $RC -eq 1 && $OUT == *"Failed to complete capture"* ]] || add "exit $RC"
     last=$(sed -n '/^partclone.*fogbitlk-sda4/,$p' <<< "$CALLS" | tail -n +2)
     want="cryptsetup close fogbitlk-sda4"
-    # n: the mapping is closed first, then the original table goes back
-    [[ $t == n ]] && want+=$'\n'"TABLE[] sfdisk --no-reread /dev/sda"
+    # n: the mapping is closed first, then the original table goes back and the
+    # kernel reads it. TABLE[] has the open mappings at that time: none.
+    [[ $t == n ]] && want+=$'\n'"TABLE[] sfdisk --no-reread /dev/sda"$'\n'"TABLE[] blockdev --rereadpt /dev/sda"
     [[ $last == "$want" && -z $(open_maps) ]] || add "after partclone: $last"
     cmp -s "$SANDBOX/table.sda" "$SANDBOX/table.orig" || add "the source table is not the original one"
     [[ $t != n ]] || cmp -s "$SANDBOX/tmp/original.partitions" "$SANDBOX/table.orig" || add "no local copy of the original table"
@@ -503,15 +520,15 @@ why=""
 grep -q '^TABLE\[[^]]' <<< "$CALLS" && add "table change with the mapping open"
 note "a mapping that does not close stops the capture" "$why"
 
-# 6. handleError with the expand option, and fixparts.
-expand_on_error() { checkCaptureBitlocker /dev/sda4; resetFlag /dev/sda4; handleError "case 6" yes; }
+# 6. The growth of the partitions, and fixparts
+expand_then_stop() { checkCaptureBitlocker /dev/sda4; resetFlag /dev/sda4; expandPartition /dev/sda3; expandPartition /dev/sda4; handleError "case 6"; }
 defaults
-run_lib expand_on_error
+run_lib expand_then_stop
 why=""
 [[ $RC -eq 1 && $OUT == *"case 6"* ]] || add "exit $RC"
 grep -q '^ntfsresize /dev/sda3 -fbP' <<< "$CALLS" || add "partition 3 was not expanded, so the case proves nothing"
 [[ -z $(writes) ]] || add "writes: $(writes)"
-note "resetFlag and the expand of handleError skip the partition" "$why"
+note "resetFlag and expandPartition skip the partition" "$why"
 for t in n mps mpa; do
     defaults; IMGTYPE=$t FAKE_SGDISK_V=1
     run_lib beginUpload

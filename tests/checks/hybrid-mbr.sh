@@ -45,7 +45,7 @@ REPO_LIB="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib"
 
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export SANDBOX
 REAL_DD="$(command -v dd)"
@@ -56,6 +56,7 @@ sed -e "s#/tmp/hybrid-lba0\.#$SANDBOX/hybrid-lba0.#g" \
     -e "s#/tmp/original\.partitions#$SANDBOX/original.partitions#g" \
     "$REPO_LIB/partition-funcs.sh" > "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#/tmp/gpt\.backup#$SANDBOX/gpt.backup#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 mkdir -p "$SANDBOX/devs"
@@ -121,7 +122,8 @@ case $1 in
         ;;
     -p) cat "$SANDBOX/sgdisk.p" ;;
     -b)
-        { head -c 512 "$SANDBOX/devs/sda.img"; printf 'EFI PART'; head -c 504 /dev/zero; } > "$2"
+        # The size of a real backup: 128 entries, a number at byte 80 of the header
+        { head -c 512 "$SANDBOX/devs/sda.img"; printf 'EFI PART'; head -c 72 /dev/zero; printf '\x80'; head -c 17327 /dev/zero; } > "$2"
         ;;
 esac
 exit 0
@@ -147,6 +149,8 @@ cat > "$STUBBIN/sfdisk" <<'STUB'
 echo "label: gpt"
 echo "/dev/sda1 : start=        2048, size=      204800"
 STUB
+# saveImageTable asks the kernel for the partitions of the disk
+printf '#!/bin/bash\necho "/dev/sda1 part"\n' > "$STUBBIN/lsblk"
 chmod +x "$STUBBIN"/*
 export PATH="$STUBBIN:$PATH"
 
@@ -279,7 +283,7 @@ cp "$DISK" "$SANDBOX/lba0.orig"
 ( type=up; savePartitionTablesAndBootLoaders /dev/sda 1 "$img" 50 all >/dev/null 2>&1 )
 assert "mps hybrid source: d1.hybrid recorded" "$(grep -c '^slot' "$img/d1.hybrid" 2>/dev/null)" "3"
 assert "mps hybrid source: d1.mbr table is protective" "$(tablehex "$img/d1.mbr")" "$PROT"
-assert "mps hybrid source: d1.mbr is still 1024 bytes" "$(wc -c < "$img/d1.mbr")" "1024"
+assert "mps hybrid source: d1.mbr still has the size of the backup" "$(wc -c < "$img/d1.mbr")" "17920"
 assert "mps hybrid source: d1.mbr keeps the EFI PART signature" "$(dd if="$img/d1.mbr" bs=1 skip=512 count=8 2>/dev/null)" "EFI PART"
 assert "mps hybrid source: the source disk is never written" "$(nlines "$SANDBOX/dd.writes")" "0"
 assert "mps hybrid source: the source bytes are unchanged" "$(cmp "$DISK" "$SANDBOX/lba0.orig" && echo same)" "same"
@@ -444,7 +448,8 @@ assert "put-back that does not read hybrid warns" "$(cat "$SANDBOX/warnings")" \
 newcase
 mklba0 "$EE" "$(entry 00 af 206848 614400)" "$EMPTY" "$EMPTY"
 getDiskFromPartition() { disk=/dev/sda; }
-resizeSfdiskPartition() { echo "resize $*" >> "$SANDBOX/fake.calls"; }
+# sourceTableWritten: applySfdiskPartitions sets it when the real one writes
+resizeSfdiskPartition() { echo "resize $*" >> "$SANDBOX/fake.calls"; sourceTableWritten=1; }
 restoreSfdiskPartitions() { echo "restore $*" >> "$SANDBOX/fake.calls"; }
 ( type=up; saveOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1; resizePartition /dev/sda2 1000 "$img" >/dev/null 2>&1; restoreOriginalPartitions /dev/sda "$img" 1 >/dev/null 2>&1 )
 assert "resizePartition and restoreOriginalPartitions accept a hybrid disk" \

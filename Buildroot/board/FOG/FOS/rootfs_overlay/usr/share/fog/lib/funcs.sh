@@ -434,6 +434,39 @@ enableWriteCache()  {
     esac
     debugPause
 }
+# Deploy only. Grows a file system that must be mounted for that to the size of its
+# device. Harmless when it has that size already. A failure is one warning and not
+# an error: the image is complete, and the admin can grow it later.
+#
+# $1 is the device
+# $2 is its type, xfs or btrfs
+growMounted() {
+    local dev="$1"
+    local fstype="$2"
+    # nouuid: a clone can be in this computer too
+    local option="-o nouuid"
+    local grow="xfs_growfs"
+    local failed=0
+    local text=""
+    [[ $fstype == btrfs ]] && option="" && grow="btrfs filesystem resize max"
+    dots "Resizing $fstype volume ($dev)"
+    mkdir -p /tmp/grow
+    if mount -t $fstype $option "$dev" /tmp/grow >/tmp/growlog.txt 2>&1; then
+        $grow /tmp/grow 2>>/tmp/growlog.txt >/dev/null || failed=1
+        umount /tmp/grow >>/tmp/growlog.txt 2>&1 || failed=1
+    else
+        failed=1
+    fi
+    if [[ $failed -eq 0 ]]; then
+        echo "Done"
+        return
+    fi
+    echo "Failed"
+    text="FOS could not finish growing the $fstype file system on $dev. If it is smaller than its partition or volume, start the computer and run: sudo $grow / (for a file system that is not mounted on /, give its folder). Reason: $(cat /tmp/growlog.txt)"
+    echo " * Warning: $text"
+    # Not handleWarning: it holds the deploy for a minute.
+    reportToServer warning "${text//\\/\\\\}"
+}
 # Expands partitions, as needed/capable
 #
 # $1 is the partition
@@ -452,8 +485,8 @@ expandPartition() {
         debugPause
         return
     fi
-    if isClearKeyPart "$part"; then
-        echo " * Not expanding ($part) BitLocker partition, read only"
+    if isReadOnlyPart "$part"; then
+        echo " * Not expanding ($part) FOS only reads it"
         debugPause
         return
     fi
@@ -520,51 +553,7 @@ expandPartition() {
             fi
             ;;
         xfs)
-            if [[ $type == "down" ]]; then
-                dots "Attempting to resize $fstype volume ($part)"
-
-                # XFS partitions can only be expanded when there is free space after that partition.
-                # Retrieving the partition number of a XFS partition that has free space after it.
-                local xfsPartitionNumberThatCanBeExpanded=$(parted -s -a opt $disk "print free" | grep -i "free space" -B 1 | grep -i "xfs" | cut -d ' ' -f2)
-                local currentPartitionNumber=$(echo $part | grep -o '[0-9]*$')
-                if [[ "$xfsPartitionNumberThatCanBeExpanded" == "$currentPartitionNumber"a ]]; then
-                    parted -s -a opt $disk "resizepart $xfsPartitionNumberThatCanBeExpanded 100%" >>/tmp/xfslog.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not resize partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                    fi
-                    if [[ ! -d /tmp/xfs ]]; then
-                        mkdir /tmp/xfs >>/tmp/xfslog.txt 2>&1
-                        if [[ $? -gt 0 ]]; then
-                            echo "Failed"
-                            debugPause
-                            handleError "Could not create /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                        fi
-                    fi
-                    mount -t xfs $part /tmp/xfs >>/tmp/xfslog.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not mount $part to /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                    fi
-                    xfs_growfs $part >>/tmp/xfslog.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo "Failed"
-                        debugPause
-                        handleError "Could not grow XFS partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                    fi
-                    umount /tmp/xfs >>/tmp/xfslog.txt 2>&1
-                    if [[ $? -gt 0 ]]; then
-                        echo Failed
-                        debugPause
-                        handleError "Could not unmount $part from /tmp/xfs (${FUNCNAME[0]})\n   Info: $(cat /tmp/xfslog.txt)\n   Args Passed: $*"
-                    fi
-                    echo "Done"
-                else
-                    echo "Failed, XFS partition cannot be expanded"
-                fi
-            fi
+            [[ $type == "down" ]] && growMounted "$part" "$fstype"
             ;;
         lvm)
             expandLVMPartition "$part"
@@ -574,6 +563,9 @@ expandPartition() {
             debugPause
             ;;
     esac
+    # It is as large as its partition again, so growSourceBackOnError has no
+    # work here. expandLVMPartition does nothing on a layout it does not support.
+    [[ $fstype == lvm && -n $lvm_unsupported ]] || shrunkParts="${shrunkParts/ $part:$fstype/}"
     debugPause
     runPartprobe "$disk"
 }
@@ -646,6 +638,340 @@ closeStaleClearKeyParts() {
         cryptsetup close "${map##*/}" >/tmp/cryptsetup.txt 2>&1 || handleError "Could not close ${map##*/}, which an earlier capture left open (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
     done
 }
+# A temporary layer in memory (ADR-0029). FOS changes the data of a disk through
+# a dm-snapshot: every write goes to a file in memory, and the disk is only read.
+#
+#   the disk or partition -> foglayer-origin (read-only) \
+#   $layerDir/cow -> a loop device                       -> foglayer-snap -> foglayer-cut
+#
+# One layer is open at a time and its names never change, so closeLayer finds
+# what an earlier capture left, also after Ctrl-C in a debug task.
+# The kernel variable layermax=<MiB> makes the layer smaller, for a test.
+#
+# layerDir:    exists while a layer is open
+# layerSnap:   the device with the changes
+# layerDevice: the device that partclone reads, empty until it is ready
+# layerReason: why there is no layer, for the screen
+# layerSizes:  the partitions that are stored from a layer, "<partition> <bytes>"
+layerDir="/foglayer"
+layerSnap="/dev/mapper/foglayer-snap"
+layerDevice=""
+layerReason=""
+layerSizes="/tmp/foglayer.sizes"
+# Succeeds when the partition is stored already, from a layer
+#
+# $1 is the partition
+isLayeredPart() {
+    [[ -s $layerSizes ]] && awk -v p="$1" '$1 == p {found = 1} END {exit !found}' "$layerSizes"
+}
+# Sets layerRoom to the size in MiB that a layer can have. 1 GiB stays free for
+# partclone and the compression.
+getLayerRoom() {
+    layerRoom=$(awk '/^MemAvailable:/ {printf "%d", $2 / 1024 - 1024}' /proc/meminfo)
+    [[ $layerRoom =~ ^[0-9]+$ ]] || layerRoom=0
+    [[ $layermax =~ ^[0-9]+$ && $layermax -lt $layerRoom ]] && layerRoom=$layermax
+}
+# Makes one device of the layer. dmsetup works without udev here, so the node may
+# be missing (as measured in FOS).
+#
+# $1 is the name
+# $2 is the table
+# $3 is optional: --readonly
+makeLayerDevice() {
+    dmsetup create "$1" --noudevsync $3 <<< "$2" >>/tmp/foglayer.txt 2>&1 || return 1
+    udevadm settle
+    [[ -e /dev/mapper/$1 ]] || dmsetup mknodes "$1" >>/tmp/foglayer.txt 2>&1
+    [[ -e /dev/mapper/$1 ]]
+}
+# Opens a layer over a device and sets layerReason when that does not work.
+#
+# $1 is the device. The mapping of a clear key partition is read-only already.
+# $2 is the size of the layer in MiB
+openLayer() {
+    local origin="$1"
+    local mib="$2"
+    local sectors=0
+    local cow=""
+    : > /tmp/foglayer.txt
+    layerDevice=""
+    layerReason="this FOS kernel has no layer support"
+    dmsetup targets 2>/dev/null | awk '$1 == "snapshot" {found = 1} END {exit !found}' || return 1
+    [[ -e /dev/loop-control ]] || return 1
+    layerReason="the temporary layer could not be made"
+    mkdir -p "$layerDir" >>/tmp/foglayer.txt 2>&1 || return 1
+    # Larger than the file, so the snapshot is full first. It reports that.
+    mount -t tmpfs -o size=$((mib + 16))m,mode=700 tmpfs "$layerDir" >>/tmp/foglayer.txt 2>&1 || return 1
+    truncate -s ${mib}M "$layerDir/cow" >>/tmp/foglayer.txt 2>&1 || return 1
+    cow=$(losetup -f 2>>/tmp/foglayer.txt)
+    [[ -n $cow ]] || return 1
+    losetup "$cow" "$layerDir/cow" >>/tmp/foglayer.txt 2>&1 || return 1
+    sectors=$(blockdev --getsz "$origin" 2>>/tmp/foglayer.txt)
+    [[ $sectors -gt 0 ]] || return 1
+    if [[ $origin != "$clearKeyMap" ]]; then
+        makeLayerDevice foglayer-origin "0 $sectors linear $origin 0" --readonly || return 1
+        origin="/dev/mapper/foglayer-origin"
+    fi
+    # N: nothing of the layer survives. 8: it copies pieces of 4096 bytes.
+    makeLayerDevice foglayer-snap "0 $sectors snapshot $origin $cow N 8" || return 1
+    layerReason=""
+}
+# Writes everything to the layer and fails when a write was lost. A full layer
+# reports "Invalid" and not its numbers. Sets layerUsed and layerTotal, in
+# sectors of 512 bytes.
+layerStatus() {
+    local status=""
+    blockdev --flushbufs "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    status=$(dmsetup status foglayer-snap 2>&1)
+    echo "$status" >> /tmp/foglayer.txt
+    [[ $status =~ ^[0-9]+\ [0-9]+\ snapshot\ ([0-9]+)/([0-9]+)(\ |$) ]] || return 1
+    layerUsed=${BASH_REMATCH[1]}
+    layerTotal=${BASH_REMATCH[2]}
+}
+# Closes the layer, if there is one, also one that is only half made. handleError
+# runs it, so it must not call handleError. Without a layer it runs no command.
+# When a part does not close, it fails and the folder stays, so that the next
+# capture finds the rest.
+#
+# $1 is optional: anything, to look for the devices without the folder too
+closeLayer() {
+    layerDevice=""
+    [[ -d $layerDir || -n $1 ]] || return 0
+    local failed=0
+    local name=""
+    local dev=""
+    local try=0
+    umount /ntfs >/dev/null 2>&1
+    udevadm settle
+    for name in foglayer-cut foglayer-snap foglayer-origin; do
+        dmsetup ls 2>/dev/null | awk -v n="$name" '$1 == n {found = 1} END {exit !found}' || continue
+        dmsetup remove --retry "$name" >>/tmp/foglayer.txt 2>&1 || failed=1
+    done
+    [[ $failed -eq 0 ]] || return 1
+    # "/dev/loop0: 0 /foglayer/cow"
+    for dev in $(losetup -a 2>/dev/null | awk -v f="$layerDir/cow" '$3 == f {sub(/:$/, "", $1); print $1}'); do
+        losetup -d "$dev" >>/tmp/foglayer.txt 2>&1
+    done
+    # The kernel can hold the file for a moment longer
+    while mountpoint -q "$layerDir"; do
+        umount "$layerDir" >>/tmp/foglayer.txt 2>&1 && continue
+        [[ $((++try)) -lt 20 ]] || return 1
+        usleep 250000
+    done
+    [[ ! -d $layerDir ]] || rmdir "$layerDir" >>/tmp/foglayer.txt 2>&1
+}
+# Capture only, at the start. A layer that an earlier capture left open keeps
+# the disk busy, and its sizes belong to that capture.
+closeStaleLayer() {
+    local node=""
+    local stale=""
+    # A mount that a stopped capture left keeps the disk or its mapping busy
+    umount /ntfs >/dev/null 2>&1
+    rm -f "$layerSizes"
+    for node in /dev/mapper/foglayer-*; do
+        [[ -e $node ]] && stale=1
+    done
+    closeLayer "$stale" || handleError "Could not close the temporary layer that an earlier capture left open. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+}
+# The first step of shrinkOnLayer: leaves a volume on the layer that ntfsresize can
+# work on. One from cachedParts is cleaned, as after a full shutdown. Any other one
+# only has to be clean already. Sets layerReason when that does not work.
+#
+# $1 is the partition
+cleanOnLayer() {
+    local cached=""
+    local file=""
+    isCachedPart "$1" && cached=1
+    if [[ -n $cached ]]; then
+        # Windows wrote its data to the disk before it went off. It empties the
+        # journal, so that ntfs-3g takes the volume. For a hibernated Windows it
+        # exits 1 and does that all the same (as measured). The mount is the test.
+        ntfsfix "$layerSnap" >>/tmp/foglayer.txt 2>&1
+    else
+        # ntfsresize does not look at the journal. Changes that only the journal
+        # holds would be lost, so a volume that needs it keeps its size.
+        layerReason="Windows did not shut it down cleanly, or it has errors"
+        ntfs-3g.probe --readwrite "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    fi
+    # Not removePageFile: it stops the capture when the mount fails, and here the
+    # partition can still be stored with its whole size.
+    if [[ $ignorepg -eq 1 || -n $cached ]]; then
+        layerReason="it could not be mounted"
+        mkdir -p /ntfs >/dev/null 2>&1
+        umount /ntfs >/dev/null 2>&1
+        ntfs-3g -o remove_hiberfile,rw "$layerSnap" /ntfs >>/tmp/foglayer.txt 2>&1 || return 1
+        for file in pagefile.sys hiberfil.sys; do
+            [[ -f /ntfs/$file ]] || continue
+            [[ $file == pagefile.sys && ! $ignorepg -eq 1 ]] && continue
+            rm -f "/ntfs/$file" >/dev/null 2>&1 || echo " * Could not delete $file"
+        done
+        # A computer with this image must not go on from the source's memory
+        if [[ -n $cached && -e /ntfs/hiberfil.sys ]]; then
+            layerReason="hiberfil.sys could not be deleted"
+            return 1
+        fi
+        layerReason="it could not be unmounted"
+        umount /ntfs >>/tmp/foglayer.txt 2>&1 || return 1
+        udevadm settle
+    fi
+    layerReason=""
+}
+# Shrinks the NTFS of a partition on a layer, and makes the device that partclone
+# reads. One from cachedParts is cleaned first, as after a full shutdown. The
+# partition is not changed. Sets layerBytes to the new size, or layerReason when
+# that does not work. Then nothing is stored yet, so the caller can still store
+# the whole partition.
+#
+# $1 is the partition
+# $2 is the device to read it from
+# $3 is optional: anything, to keep the size
+shrinkOnLayer() {
+    local part="$1"
+    local origin="$2"
+    local whole="$3"
+    local needed=0
+    getLayerRoom
+    if [[ $layerRoom -lt 256 ]]; then
+        layerReason="not enough memory for a temporary layer (256 MiB needed, $layerRoom MiB free)"
+        return 1
+    fi
+    openLayer "$origin" "$layerRoom" || return 1
+    cleanOnLayer "$part" || return 1
+    layerReason="the temporary layer failed"
+    [[ -n $whole ]] || layerReason="the shrink failed"
+    layerStatus || return 1
+    if [[ -n $whole ]]; then
+        # The journal is gone, so nothing but this check shows a damaged volume. A
+        # full volume passed the check: ntfsresize exits 1 for it after that.
+        if ! ntfsresize -fivP "$layerSnap" >>/tmp/foglayer.txt 2>&1 && ! grep -q 'Volume is full' /tmp/foglayer.txt; then
+            layerReason="the volume check failed"
+            return 1
+        fi
+        layerBytes=$(blockdev --getsize64 "$layerSnap")
+        cutLayer
+        return
+    fi
+    ntfsShrinkTarget "$layerSnap" "$part"
+    case $? in
+        0) ;;
+        1)
+            layerReason="the volume check failed"
+            grep -q 'Volume is full' /tmp/tmpoutput.txt && layerReason="it cannot get smaller"
+            return 1
+            ;;
+        *) return 1 ;;
+    esac
+    case $ntfsShrinkResult in
+        endedsuccessfully|volumesizeisalreadyOK) ;;
+        badclust|biggerthanthedevicesize|outofroom) layerReason="it cannot get smaller"; return 1 ;;
+        *) return 1 ;;
+    esac
+    # One size for the file system, for the device that partclone reads and for
+    # the table entry. 4096 bytes fit every sector size.
+    ntfsShrinkKiB=$(( (ntfsShrinkKiB + 3) / 4 * 4 ))
+    layerBytes=$((ntfsShrinkKiB * 1024))
+    if [[ $((layerBytes / 512)) -ge $(blockdev --getsz "$layerSnap") ]]; then
+        layerReason="it cannot get smaller"
+        return 1
+    fi
+    if [[ $ntfsShrinkResult == endedsuccessfully ]]; then
+        # The shrink writes the data that it moves, and 64 MiB for the journal
+        # (as measured). "Needed relocations : 8129 (34 MB)", MB is 1000000.
+        needed=$(sed -n 's/^Needed relocations : [0-9]* (\([0-9]*\) MB).*/\1/p' <<< "$ntfsShrinkOutput" | tail -1)
+        [[ -n $needed ]] || return 1
+        needed=$(( (needed * 1000000 + 64 * 1048576) / 10 * 11 ))
+        if [[ $needed -gt $(( (layerTotal - layerUsed) * 512 )) ]]; then
+            layerReason="not enough memory for a temporary layer ($(( (needed + layerUsed * 512 + 1048575) / 1048576 )) MiB needed, $layerRoom MiB free)"
+            return 1
+        fi
+        dots "Resizing filesystem on the temporary layer"
+        yes | ntfsresize -fs ${ntfsShrinkKiB}ki "$layerSnap" >>/tmp/foglayer.txt 2>&1 || { echo "Failed"; return 1; }
+        echo "Done"
+        debugPause
+    fi
+    cutLayer
+}
+# The last step of shrinkOnLayer: clears the flags of the volume and makes the
+# device of layerBytes bytes that partclone reads.
+cutLayer() {
+    # As resetFlag does. partclone refuses a volume that is marked for a check.
+    ntfsfix -b -d "$layerSnap" >>/tmp/foglayer.txt 2>&1 || return 1
+    layerStatus || return 1
+    # partclone must see the end of the volume at the end of its device: an image
+    # of the whole device does not fit into the smaller partition.
+    layerReason="the temporary layer could not be made"
+    makeLayerDevice foglayer-cut "0 $((layerBytes / 512)) linear $layerSnap 0" --readonly || return 1
+    layerReason=""
+    layerDevice="/dev/mapper/foglayer-cut"
+}
+# Resizable capture only. Shrinks an NTFS that FOS only reads on a layer, stores it
+# and notes its new size. When it cannot shrink, it says why and stores nothing: the
+# partition is stored later, with its whole size. One from cachedParts is stored
+# here in any case, clean and with its whole size, or the capture stops.
+#
+# $1 is the partition
+# $2 is the disk number of the image
+# $3 is the path to the image
+# $4 is the list of fixed size partitions
+storeOnLayer() {
+    local part="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    local fixed="$4"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    isReadOnlyPart "$part" || return 0
+    local fstype=""
+    fsTypeSetting "$part"
+    [[ $fstype == ntfs ]] || return 0
+    local part_number=0
+    local chosen=1
+    getPartitionNumber "$part"
+    [[ $imgPartitionType != all && $imgPartitionType != $part_number ]] && chosen=""
+    layerReason=""
+    if [[ ":$fixed:" == *":$part_number:"* ]]; then
+        layerReason="it is a fixed size partition"
+    elif [[ -z $chosen ]]; then
+        layerReason="it is not part of this capture"
+    else
+        storeFromLayer "$part" "$disk_number" "$imagePath"
+    fi
+    if [[ -n $layerReason ]]; then
+        echo " * $part keeps its size in this capture: $layerReason."
+        debugPause
+        [[ -n $chosen ]] && isCachedPart "$part" || return 0
+        # A new layer: the first one can be full or half changed
+        storeFromLayer "$part" "$disk_number" "$imagePath" whole
+        [[ -z $layerReason ]] || handleError "FOS could not clean the copy of $part in memory: $layerReason.$(windowsCacheText) (${FUNCNAME[0]})\n   Info: $(tail -n 5 /tmp/foglayer.txt 2>/dev/null)\n   Args Passed: $*"
+    fi
+    echo "$part $layerBytes" >> "$layerSizes"
+    isLayeredPart "$part" || handleError "Could not note the new size of $part (${FUNCNAME[0]})\n   Args Passed: $*"
+}
+# Opens a layer for a partition, stores the partition from it and closes it. When
+# the layer does not work, it sets layerReason and stores nothing.
+#
+# $1 is the partition
+# $2 is the disk number of the image
+# $3 is the path to the image
+# $4 is optional: anything, to keep the size
+storeFromLayer() {
+    local part="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    local dev=""
+    local did="shrunk"
+    [[ -z $4 ]] || did="cleaned"
+    openNtfsVolume "$part"
+    if shrinkOnLayer "$part" "$dev" "$4"; then
+        echo " * $part is $did on a temporary layer in memory. The disk is not changed."
+        debugPause
+        savePartition "$part" "$disk_number" "$imagePath" "$imgPartitionType"
+        # After a lost write partclone may have read old data
+        layerStatus || handleError "The temporary layer of $part failed while the partition was stored, so the image is not valid (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+    fi
+    closeLayer || handleError "Could not close the temporary layer of $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+    closeNtfsVolume "$part"
+}
 # Capture only. Lets a partition with no BitLocker pass, accepts one that opens
 # with its clear key, and stops the capture for any other.
 #
@@ -679,19 +1005,1257 @@ checkCaptureBitlocker() {
     [[ $fstype != ntfs ]] && handleError "$found It opens without a key, but it holds no NTFS. Please disable BITLOCKER before capturing an image. (${FUNCNAME[0]})\n   Args Passed: $*"
     # A read-only mount does not check for hibernation. ntfscat reads the volume
     # without a mount, and refuses one that is marked dirty, as partclone does.
-    # A hibernation file in use starts with "hibr" or "HIBR", or is shorter than
-    # its 4096 byte header on a non-system partition (as ntfs-3g.probe decides).
+    # A hibernation file in use has its start (isHiberStart), or is shorter than its
+    # 4096 byte header on a non-system partition (as ntfs-3g.probe decides).
     local hibernated=$(ntfscat "$clearKeyMap" hiberfil.sys 2>/tmp/ntfscat.txt | head -c 4096 | od -An -v -tx1 | tr -d ' \n')
     if [[ -z $hibernated ]]; then
         grep -q "Couldn't open inode: No such file" /tmp/ntfscat.txt || handleError "$found FOS cannot check that Windows on it is shut down. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/ntfscat.txt)\n   Args Passed: $*"
-    elif [[ $hibernated == @(68696272|48494252)* || ${#hibernated} -lt 8192 ]]; then
+    elif [[ $imgType == [Nn] ]] && isHiberStart "$hibernated" && isCachedVolume "$clearKeyMap"; then
+        # checkFastStartup decides it for the whole disk
+        :
+    elif isHiberStart "$hibernated" || [[ ${#hibernated} -lt 8192 ]]; then
         handleError "$found Windows on it is hibernated or used Fast Startup. Shut Windows down fully (shutdown /s /t 0), then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
     closeClearKeyPart || handleError "$found FOS could not close it again (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
     clearKeyParts="$clearKeyParts $part"
     echo " * BitLocker is not active on $part. FOS captures it without a key. The image is not encrypted."
-    [[ $imgType == [Nn] ]] && echo " * $part keeps its size in this capture."
     debugPause
+}
+# A Windows that was shut down with Fast Startup (ADR-0029). It is hibernated with
+# nobody signed in, and goes on from there at its next start. Until then it counts
+# on each NTFS of the disk as it left it, so FOS only reads the disk. The image
+# gets a clean volume: FOS cleans it on a layer in memory.
+#
+# cachedParts: the partitions that have to be cleaned. Not empty means that the
+# Windows on this disk goes on later, and that FOS writes to no part of the disk
+cachedParts=""
+# Succeeds when FOS only reads the partition in this capture
+#
+# $1 is the partition
+isReadOnlyPart() {
+    [[ -n $cachedParts ]] || isClearKeyPart "$1"
+}
+# Succeeds when FOS must not repair the partition table of a disk or change its
+# disk ID in this capture. FOS still shrinks the other partitions of a disk with a
+# clear key partition, and puts its table back (ADR-0028). Sets readOnlyReason, and
+# readOnlyHelp to what the admin can do.
+#
+# $1 is the disk
+isReadOnlyDisk() {
+    local want="$1"
+    local disk=""
+    local part=""
+    local keyparts=""
+    readOnlyReason=""
+    readOnlyHelp=""
+    for part in $cachedParts; do
+        getDiskFromPartition "$part"
+        [[ $disk == "$want" ]] || continue
+        readOnlyReason="Windows on it was shut down with Fast Startup and FOS only reads the disk"
+        readOnlyHelp="Start Windows, restart it or run \"shutdown /s /t 0\""
+        return 0
+    done
+    for part in $clearKeyParts; do
+        getDiskFromPartition "$part"
+        [[ $disk == "$want" ]] && keyparts="$keyparts $part"
+    done
+    [[ -n $keyparts ]] || return 1
+    readOnlyReason="the disk has a BitLocker partition (${keyparts# }) that FOS only reads"
+    readOnlyHelp="Repair the table with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or turn BitLocker off in Windows"
+}
+# Succeeds when the partition has to be cleaned
+#
+# $1 is the partition
+isCachedPart() {
+    [[ " $cachedParts " == *" $1 "* ]]
+}
+# Succeeds for the start of a hiberfil.sys that is in use: "hibr" or "HIBR"
+#
+# $1 is the start of the file as hex
+isHiberStart() {
+    [[ $1 == @(68696272|48494252)* ]]
+}
+# Compares the two sequence numbers of a registry file, at bytes 4 and 8. They are
+# equal after Windows closed the file. Until then it has newer changes in the log
+# files next to it.
+# Returns 0 for equal, 1 for different, and 2 for no registry file.
+#
+# $1 is the file
+isHiveClosed() {
+    local start=$(od -An -v -tx1 -N 12 "$1" 2>/dev/null | tr -d ' \n')
+    [[ ${#start} -eq 24 && ${start:0:8} == 72656766 ]] || return 2
+    [[ ${start:8:8} == "${start:16:8}" ]]
+}
+# Returns 0 when Windows keeps changes for an NTFS volume in its cache, 1 when it
+# does not, and 2 when FOS cannot read that. Such a volume has a $LogFile (inode 2)
+# of version 2.0. One of its two restart pages is enough. A page has "RSTR" at its
+# start and the major version at byte 28. A log that a tool emptied has no page.
+#
+# $1 is the device
+isCachedVolume() {
+    local pages=$(ntfscat -f -i 2 "$1" 2>/tmp/ntfscat.txt | head -c 8192 | od -An -v -tx1 | tr -d ' \n')
+    local page=""
+    [[ ${#pages} -eq 16384 ]] || return 2
+    for page in "${pages:0:8192}" "${pages:8192}"; do
+        [[ ${page:0:8} == 52535452 && ${page:56:4} == 0200 ]] && return 0
+    done
+    return 1
+}
+# Decides if a hibernated Windows was shut down with Fast Startup, which signs
+# every user out, or if it holds the session of a user. The open files of a user
+# would be lost in the image. Reads only.
+# Returns 0 for nobody signed in, 1 for a user who is signed in, and 2 when FOS
+# cannot tell.
+#
+# $1 is the folder where the volume is mounted
+windowsSession() {
+    local root="$1"
+    local header=$(od -An -v -tx1 -N 1280 "$1/hiberfil.sys" 2>/dev/null | tr -d ' \n')
+    local length=""
+    local offset=""
+    local mask=0xFF
+    local users=""
+    local links=""
+    local hives=""
+    local hive=""
+    local signedOut=""
+    # "HIBR", then the length of the header at byte 12
+    [[ ${#header} -eq 2560 && ${header:0:8} == 48494252 ]] || return 2
+    length="${header:30:2}${header:28:2}${header:26:2}${header:24:2}"
+    # Where the header has its Hiberboot field: 1 for Fast Startup, 0 for a
+    # hibernation. From Windows 11 24H2 on it is the lowest bit of a byte with other
+    # flags. The offsets are those of PO_MEMORY_IMAGE in Microsoft's public symbols.
+    case $length in
+        000003b0) offset=0x34C ;;
+        000003c8) offset=0x354 ;;
+        000003d8|000003e0) offset=0x364 ;;
+        00000448) offset=0x3CC ;;
+        000004d8|000004e0) offset=0x464 mask=1 ;;
+        000004f0|000004f8|00000500) offset=0x47C mask=1 ;;
+        *) return 2 ;;
+    esac
+    case $((16#${header:offset * 2:2} & mask)) in
+        0) return 1 ;;
+        1) ;;
+        *) return 2 ;;
+    esac
+    # The registry of a user is closed after the sign-out. Default is no user.
+    users=$(find "$root" -mindepth 1 -maxdepth 1 -type d -iname users 2>/dev/null) || return 2
+    [[ -d $users ]] || return 2
+    # A profile behind a link would be missed. Windows itself makes only these two.
+    links=$(find "$users" -mindepth 1 -maxdepth 1 -type l ! -iname 'all users' ! -iname 'default user' 2>/dev/null) || return 2
+    [[ -z $links ]] || return 2
+    # Goes down only on the way to UsrClass.dat, and also prints a link on that way
+    hives=$(find "$users" -mindepth 2 -maxdepth 6 \
+        -type d ! -iname appdata ! -iname local ! -iname microsoft ! -iname windows -prune -o \
+        ! -type d -iname ntuser.dat -print -o ! -type d -iname usrclass.dat -print -o \
+        -type l -iname appdata -print -o -type l -iname local -print -o \
+        -type l -iname microsoft -print -o -type l -iname windows -print 2>/dev/null) || return 2
+    while IFS= read -r -u 3 hive; do
+        [[ ! -L $hive ]] && isHiveClosed "$hive" || return 2
+        hive="${hive#"$users/"}"
+        [[ ${hive,,} == */ntuser.dat && ${hive,,} != default/* ]] && signedOut=1
+    done 3<<< "$hives"
+    [[ -n $signedOut ]] || return 2
+}
+# Stops the capture unless nobody is signed in to the hibernated Windows on a
+# partition. Mounts it read-only.
+#
+# $1 is the partition
+# $2 is the device to read it from
+checkWindowsSession() {
+    local part="$1"
+    local session=2
+    mkdir -p /ntfs >/dev/null 2>&1
+    umount /ntfs >/dev/null 2>&1
+    if ntfs-3g -o ro "$2" /ntfs >/tmp/ntfs-mount-output 2>&1; then
+        windowsSession /ntfs
+        session=$?
+        umount /ntfs >/dev/null 2>&1 || session=2
+        udevadm settle
+    fi
+    case $session in
+        0) ;;
+        1) handleError "Windows is hibernated with a signed-in user. Start it, sign out or restart, then capture again. (${FUNCNAME[0]})\n   Windows is on: $part\n   Args Passed: $*" ;;
+        *) handleError "FOS cannot tell if a user is signed in to the hibernated Windows on $part.$(windowsCacheText) (${FUNCNAME[0]})\n   Args Passed: $*" ;;
+    esac
+}
+# Resizable capture only, and before anything is written or stored. Finds out if
+# Windows on this disk was shut down with Fast Startup. A disk with no changes in
+# the cache of Windows is captured as always. When FOS is not sure that nobody is
+# signed in, it stops.
+#
+# $@ are the partitions of $hd
+checkFastStartup() {
+    local part=""
+    local dev=""
+    local fstype=""
+    local cached=""
+    local windows=""
+    local blocked=""
+    local table_type=""
+    for part in "$@"; do
+        fsTypeSetting "$part"
+        [[ $fstype == ntfs ]] || continue
+        openNtfsVolume "$part"
+        isCachedVolume "$dev"
+        case $? in
+            0)
+                cached="$cached $part"
+                isClearKeyPart "$part" || blocked="$blocked $part"
+                ;;
+            2) handleError "FOS cannot read the NTFS journal of $part, so it cannot tell if Windows was shut down. Check the disk in Windows (chkdsk), shut Windows down, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/ntfscat.txt)\n   Args Passed: $*" ;;
+        esac
+        closeNtfsVolume "$part"
+    done
+    [[ -z $cached ]] && return 0
+    for part in "$@"; do
+        fsTypeSetting "$part"
+        [[ $fstype == ntfs ]] || continue
+        openNtfsVolume "$part"
+        if isHiberStart "$(ntfscat -f "$dev" hiberfil.sys 2>/dev/null | head -c 4 | od -An -v -tx1 | tr -d ' \n')"; then
+            checkWindowsSession "$part" "$dev"
+            windows="$windows $part"
+            # Also an older hibernation, whose volume has no other sign
+            [[ " $cached " == *" $part "* ]] || cached="$cached $part"
+        fi
+        closeNtfsVolume "$part"
+    done
+    if [[ -z $windows ]]; then
+        # Only clear key partitions: they are stored whole, from their mapping (ADR-0028)
+        [[ -n $blocked ]] || return 0
+        handleError "Windows still has changes for$blocked in its cache, and this disk has no Windows that was shut down with Fast Startup.$(windowsCacheText) (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    cachedParts="$cached"
+    # saveOriginalPartitions would write another MBR to the disk for a while
+    getPartitionTableType "$hd"
+    [[ $table_type != GPT-HYBRID ]] || handleError "Windows was shut down with Fast Startup, and $hd has a hybrid MBR, which FOS cannot capture without a change to the disk.$(windowsCacheText) (${FUNCNAME[0]})\n   Args Passed: $*"
+    echo " * Windows on${windows} was shut down with Fast Startup. FOS only reads this disk, and cleans the copy of Windows in memory."
+    debugPause
+}
+# Sets dev to the device that has the NTFS of a partition: the partition, or its
+# clear key mapping. closeNtfsVolume ends that.
+#
+# $1 is the partition
+openNtfsVolume() {
+    dev="$1"
+    isClearKeyPart "$1" || return 0
+    openClearKeyPart "$1" || handleError "Could not open the BitLocker partition $1 (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    dev="$clearKeyMap"
+}
+# $1 is the partition
+closeNtfsVolume() {
+    closeClearKeyPart || handleError "Could not close the BitLocker partition $1 (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+}
+# LUKS partitions (fogproject#4023, ADR-0032). With the passphrase, a capture stores
+# what is inside a LUKS2 partition, and a deploy makes a new container with a new
+# volume key and a new passphrase. The LUKS partition of the source is only read.
+#
+# The passphrase is in luksPass (by partition) and luksTyped only. cryptsetup gets it
+# from the printf builtin. It never goes into an argument, a file or a here-string, and
+# handleError prints the arguments of a function, so it is not one of those either.
+#
+# Secret, from startLuksPass to forgetLuksPass:
+# luksPass:      the passphrase of each partition (capture), or [new] for the first of
+#                the two new ones (deploy)
+# luksTyped:     what askLuksPass read last. openLuks and formatLuks use it
+# luksKey:       the last key
+#
+# Not secret:
+# luksInfo:      the first lines of the sidecar of each partition (capture)
+# luksReady:     startLuksPass ran, so the names above are safe to use
+# luksShell:     the options of the shell that startLuksPass turned off
+# luksTty:       the modes of the terminal before startLuksPrompt, empty when it shows keys
+# luksOldTrap:   the INT trap before startLuksPrompt
+# luksOpen:      the name of the mapping that is open now, empty for none
+# luksMap:       the device of the mapping that openLuks opened last
+# luksOptions:   options of cryptsetup, from luksFlagOptions
+# luksParts:     the partitions that are stored by what is inside: /dev/sda3 at a
+#                capture, d1p3 at a deploy
+# luksCrypttabs: the text of each crypttab in them (capture)
+# luksAsked:     the partitions with a question for the passphrase, such as sda3 (capture)
+# readLuksSidecar sets luksUuid, luksOffset, luksSector, luksInner, luksLabel, luksOther,
+# luksTabState, luksFs, luksImage and luksSwap
+luksReady=""
+luksShell=""
+luksTty=""
+luksOpen=""
+luksParts=""
+luksCrypttabs=""
+luksAsked=""
+# Makes the names of the passphrase empty and local to this shell. A kernel argument
+# exports its name, and set -a exports each name. Then each child process would get the
+# passphrase.
+startLuksPass() {
+    [[ -n $luksReady ]] && return 0
+    local name=""
+    [[ $- == *x* ]] && luksShell="x"
+    [[ $- == *a* ]] && luksShell="a$luksShell"
+    set +xa
+    for name in luksPass luksTyped luksKey luksInfo; do
+        contentNamePlain "$name" allowx || handleError "A kernel argument locks the name $name, so FOS cannot keep a passphrase secret. Remove that argument, then try again. (${FUNCNAME[0]})\n   Args Passed: $*"
+        unset "$name"
+    done
+    declare -gA luksPass=() luksInfo=()
+    luksReady=1
+}
+# Forgets each passphrase. handleError runs it, so it must not call handleError.
+forgetLuksPass() {
+    endLuksPrompt
+    [[ -z $luksReady$luksShell ]] && return 0
+    unset luksPass luksTyped luksKey 2>/dev/null
+    luksReady=""
+    [[ -n $luksShell ]] && set "-$luksShell"
+    luksShell=""
+}
+# Drops what is typed already, so no key of a passphrase reaches the next reader. Returns
+# 1 when keys still come after 20 seconds: a key is stuck, or something lies on it. It
+# also runs without startLuksPass, so it does not use luksKey.
+#
+# After a key it waits for 1 second without one, so it drops the whole word. The Enter at
+# the end of a word would otherwise be Enter alone at the prompt: a raw copy.
+drainLuksKeys() {
+    local key=""
+    local gap=0.05
+    local end=$((${EPOCHREALTIME/[.,]/} + 20000000))
+    while IFS= read -rsN1 -t "$gap" key; do
+        gap=1
+        [[ ${EPOCHREALTIME/[.,]/} -lt $end ]] || return 1
+    done
+    return 0
+}
+# Hides each key until endLuksPrompt, not only at a prompt: somebody can type the
+# passphrase early, or while cryptsetup works. Returns 1 when there is no terminal.
+startLuksPrompt() {
+    [[ -n $luksTty ]] && return 0
+    luksOldTrap=$(trap -p INT)
+    luksTty=$(stty -g 2>/dev/null) || return 1
+    trap 'endLuksPrompt; echo; kill -INT $BASHPID' INT
+    stty -echo -icanon min 1 time 0
+}
+# Drops what is typed, and puts the terminal and the old INT trap back
+endLuksPrompt() {
+    [[ -z $luksTty ]] && return 0
+    drainLuksKeys
+    stty "$luksTty" 2>/dev/null
+    luksTty=""
+    trap - INT
+    eval "$luksOldTrap"
+}
+# Reads a passphrase into luksTyped. The keys stay hidden until endLuksPrompt.
+# Returns 0 for a passphrase, 1 for Enter alone, 2 when nobody is there (no key in time,
+# or no console), 3 when somebody started to type and did not finish, and 4 when a key
+# was stuck before the prompt.
+#
+# A key that gets stuck later must end too. So there are at most 512 bytes, the limit of
+# cryptsetup itself, and 10 minutes for one prompt.
+#
+# It reads key by key: in line mode, a read that ends by its limit loses the text and
+# turns the echo on again. So it also handles Backspace and Ctrl-U itself.
+#
+# $1 is the text of the prompt
+# $2 is the limit in seconds for the first key
+# $3 is the limit for each key after it
+askLuksPass() {
+    # One byte at a time, also with a UTF-8 locale
+    local LC_ALL=C
+    local limit="$2"
+    local begun=""
+    local status=0
+    local end=$((SECONDS + 600))
+    local left=0
+    luksTyped=""
+    # No terminal, no person. After Ctrl-C with an old trap, this hides the keys again
+    startLuksPrompt || return 2
+    drainLuksKeys || return 4
+    echo -n "$1"
+    while :; do
+        left=$((end - SECONDS))
+        # A limit of 0 would read nothing and succeed
+        [[ $left -gt 0 ]] || { status=1; break; }
+        [[ ${limit%.*} -lt $left ]] || limit="$left"
+        IFS= read -rsN1 -t "$limit" luksKey
+        status=$?
+        # Ctrl-C ended the prompt, and the old trap did not end FOS
+        [[ -z $luksTty ]] && status=1 && begun=1
+        [[ $status -eq 0 ]] || break
+        begun=1
+        limit="$3"
+        case $luksKey in
+            $'\n'|$'\r')
+                break
+                ;;
+            $'\x7f'|$'\b')
+                # The bytes of one UTF-8 character
+                while [[ $luksTyped == *[$'\x80'-$'\xbf'] ]]; do
+                    luksTyped="${luksTyped%?}"
+                done
+                luksTyped="${luksTyped%?}"
+                ;;
+            $'\x15')
+                luksTyped=""
+                ;;
+            *)
+                [[ ${#luksTyped} -lt 512 ]] || { status=1; break; }
+                luksTyped+="$luksKey"
+                ;;
+        esac
+    done
+    echo
+    if [[ $status -ne 0 ]]; then
+        luksTyped=""
+        [[ -n $begun ]] && return 3
+        return 2
+    fi
+    [[ -n $luksTyped ]]
+}
+# Opens a LUKS partition with luksTyped and sets luksMap to its device. The messages of
+# cryptsetup go to /tmp/cryptsetup.txt. Status 2 is a wrong passphrase.
+#
+# --disable-locks is for the source: without it, each cryptsetup command repairs a
+# damaged header copy, so it writes to the partition, also with --readonly.
+#
+# $1 is the partition
+# $2 and more are options for cryptsetup
+openLuks() {
+    local part="$1"
+    local name="fogluks-${part##*/}"
+    shift
+    luksMap="/dev/mapper/$name"
+    printf '%s' "$luksTyped" | LC_ALL=C cryptsetup -v open --type luks2 --disable-locks "$@" --key-file=- "$part" "$name" >/tmp/cryptsetup.txt 2>&1 || return
+    luksOpen="$name"
+    udevadm settle
+}
+# Closes the open mapping, if any, and what FOS opened on top of it. It also runs from
+# handleError, so it must not call handleError.
+closeLuks() {
+    [[ -z $luksOpen ]] && return 0
+    local group=""
+    umount /tmp/fogluks >/dev/null 2>&1
+    group=$(trim "$(pvs --noheadings -o vg_name "/dev/mapper/$luksOpen" 2>/dev/null)")
+    [[ -n $group ]] && vgchange -an "$group" >/dev/null 2>&1
+    udevadm settle
+    cryptsetup close --disable-locks "$luksOpen" >/tmp/cryptsetup.txt 2>&1
+    # It can print "busy" and close it all the same
+    dmsetup info "$luksOpen" >/dev/null 2>&1 && return 1
+    luksOpen=""
+}
+# Closes each mapping that an earlier task left open, for example after Ctrl-C in a
+# debug task. It keeps the disk busy.
+closeStaleLuks() {
+    local map=""
+    for map in /dev/mapper/fogluks-*; do
+        [[ -e $map ]] || continue
+        luksOpen="${map##*/}"
+        closeLuks || handleError "Could not close ${map##*/}, which an earlier task left open. Restart the computer, then try again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    done
+}
+# Shows a line, and puts it into the task log too
+#
+# $1 is the text
+luksNote() {
+    echo " * $1"
+    reportToServer warning "$1"
+    debugPause
+}
+# Says that a partition is copied whole, and why
+#
+# $1 is the partition
+# $2 is the reason
+luksRaw() {
+    luksNote "The encrypted partition $1 is copied whole, so each clone has the encryption key and the passphrase of this computer. Reason: $2."
+    rawFact "$1" "$2"
+}
+# Prints how to get a raw copy of a partition. When the passphrase of another partition
+# opened it, there was no question for it.
+#
+# $1 is the partition, or its mapping
+luksRawHint() {
+    local name="${1##*/}"
+    if [[ " $luksAsked " == *" ${name#fogluks-} "* ]]; then
+        echo -n "press Enter at the passphrase for a raw copy"
+    else
+        echo -n "press Enter at each passphrase question for a raw copy"
+    fi
+}
+# The same line at the capture and at the deploy: FOS found no crypttab, no line for the
+# partition, or could not read it
+#
+# $1 is the partition
+luksTabNote() {
+    luksNote "FOS could not find in /etc/crypttab how Linux opens $1. If it uses a key file, a clone does not start."
+}
+# Stops a deploy whose image is not the one that prepareLuksDeploy checked. With $nombr,
+# the partition table and the other partitions stay, so the disk is not erased.
+#
+# $1 is the partition
+luksChanged() {
+    local erased="The disk is erased already. "
+    [[ $nombr -eq 1 ]] && erased=""
+    handleError "The description of the encrypted partition $1 changed during the deploy. ${erased}Deploy again when no capture or replication of this image runs. (${FUNCNAME[1]})"
+}
+# Sets luksOptions to the options of cryptsetup open for the flags in a LUKS header.
+# Returns 1 for a flag that FOS does not know.
+#
+# $1 is the list, with commas
+luksFlagOptions() {
+    local flag=""
+    luksOptions=()
+    for flag in ${1//,/ }; do
+        case $flag in
+            allow-discards) luksOptions+=(--allow-discards) ;;
+            same-cpu-crypt) luksOptions+=(--perf-same_cpu_crypt) ;;
+            submit-from-crypt-cpus) luksOptions+=(--perf-submit_from_crypt_cpus) ;;
+            no-read-workqueue) luksOptions+=(--perf-no_read_workqueue) ;;
+            no-write-workqueue) luksOptions+=(--perf-no_write_workqueue) ;;
+            high_priority) luksOptions+=(--perf-high_priority) ;;
+            *) return 1 ;;
+        esac
+    done
+}
+# Reads the JSON header of a LUKS2 partition on stdin. Prints why it can only be copied
+# whole (or nothing), the data offset in sectors, the sector size, the flags, the
+# number of key slots and the types of its tokens, with | between them.
+luksHeader() {
+    jq -r '
+        .segments["0"] as $data | [.keyslots[].kdf.type] as $kdf
+        | ($data.offset | tonumber) as $offset
+        | [ if $data.type != "crypt" then "the disk encrypts it itself (OPAL)"
+            elif $data.integrity then "it uses dm-integrity"
+            elif (.segments | length) != 1 or (.config.requirements.mandatory // [] | length) > 0 then "a change of its encryption (cryptsetup reencrypt) is not finished"
+            elif $data.encryption != "aes-xts-plain64" then "it uses the cipher \($data.encryption)"
+            elif ($kdf | any(. == "argon2id") | not) then "none of its key slots uses argon2id"
+            elif $offset % 4096 != 0 or $offset < 1048576 or $offset > 67108864 then "its data starts at an unusual place"
+            else "" end,
+            ($offset / 512 | tostring), ($data.sector_size | tostring), (.config.flags // [] | join(",")),
+            ($kdf | length | tostring), ([.tokens[].type] | unique | join(", ")) ]
+        | join("|")'
+}
+# Capture only. Asks for the passphrase of each LUKS2 partition that is stored, and
+# checks what is inside, before anything is stored. A partition whose passphrase nobody
+# types, or that FOS cannot make again, is copied whole, as before.
+#
+# $@ are the partitions
+checkSourceLuks() {
+    local part=""
+    local part_number=0
+    # Why FOS does not ask any more. checkLuksPart sets it
+    local luksNobody=""
+    local found=""
+    for part in "$@"; do
+        getPartitionNumber "$part"
+        [[ $imgPartitionType != all && $imgPartitionType != $part_number ]] && continue
+        blkid -po udev "$part" 2>/dev/null | grep -q '^ID_FS_TYPE=crypto_LUKS$' || continue
+        found=1
+        # Before the first text, which names a passphrase
+        startLuksPrompt
+        checkLuksPart "$part"
+    done
+    # A crypttab in one partition can name another one, so this comes last
+    for part in $luksParts; do
+        checkLuksCrypttab "$part"
+    done
+    # Only when no partition stops the capture
+    for part in $luksParts; do
+        luksNote "FOS stores the files of the encrypted partition $part. The image is NOT encrypted on the server."
+        contentUpOn || luksNote "The files also cross the network to the storage node without encryption (NFS)."
+    done
+    # Each partition gave a line, here or as a raw copy, and partclone clears the screen
+    [[ -z $found ]] || usleep 5000000
+    # After the wait: somebody who comes too late for the question can still type
+    endLuksPrompt
+}
+# Asks for one partition, looks inside, and notes it in luksParts and luksInfo when
+# FOS can store what is inside
+#
+# $1 is the partition
+checkLuksPart() {
+    local part="$1"
+    local reason="" header="" offset="" sector="" flags="" slots="" tokens=""
+    local key="" status=0 try=0 slot="" label=""
+    if blkid -po udev "$part" | grep -q '^ID_FS_VERSION=1$'; then
+        reason="it is LUKS version 1"
+    else
+        header=$(cryptsetup luksDump --disable-locks --dump-json-metadata "$part" 2>/dev/null)
+        IFS='|' read -r reason offset sector flags slots tokens < <(luksHeader 2>/dev/null <<< "$header")
+        if [[ -z $slots ]]; then
+            reason="FOS cannot read its header"
+        elif [[ -z $reason ]] && ! luksFlagOptions "$flags"; then
+            reason="its header has an option that FOS does not know ($flags)"
+        fi
+    fi
+    if [[ -n $reason ]]; then
+        luksRaw "$part" "$reason"
+        return 0
+    fi
+    # Only when FOS can ask: a locked name must not stop a raw copy
+    startLuksPass
+    # Often one passphrase is for all of them
+    for key in "${!luksPass[@]}"; do
+        luksTyped="${luksPass[$key]}"
+        openLuks "$part" --readonly
+        status=$?
+        [[ $status -eq 0 ]] && break
+        [[ $status -eq 2 ]] || luksOpenFailed "$part" "$status"
+    done
+    while [[ -z $luksOpen ]]; do
+        try=$((try + 1))
+        status=2
+        if [[ -z $luksNobody ]]; then
+            luksAsked="$luksAsked ${part##*/}"
+            [[ $try -eq 1 ]] && echo " * Type the passphrase to store the files of $part, not the whole partition. Keyboard layout: ${keymap:-us}"
+            # After the first try somebody is there, so only Enter makes a raw copy
+            if [[ $try -eq 1 ]]; then
+                askLuksPass "   Passphrase for the encrypted partition $part (Enter: raw copy, 60 seconds): " 60 300
+            else
+                askLuksPass "   Passphrase for the encrypted partition $part (Enter: raw copy): " 300 300
+            fi
+            status=$?
+        fi
+        if [[ $status -eq 3 || $status -ge 2 && $try -gt 1 ]]; then
+            handleError "Nobody finished typing the passphrase for $part, for example 5 minutes without a key, so the capture stops. Check that no key of the keyboard is stuck, then capture again. For a raw copy, press Enter at the passphrase, or type nothing. (${FUNCNAME[0]})\n   Args Passed: $*"
+        elif [[ $status -ge 2 ]]; then
+            [[ $status -eq 4 ]] && luksNobody="a key of the keyboard is stuck"
+            luksNobody="${luksNobody:-nobody typed its passphrase}"
+            luksRaw "$part" "$luksNobody"
+            return 0
+        elif [[ $status -eq 1 ]]; then
+            luksRaw "$part" "Enter was pressed without a passphrase"
+            return 0
+        fi
+        openLuks "$part" --readonly
+        status=$?
+        [[ $status -eq 0 || $status -eq 2 ]] || luksOpenFailed "$part" "$status"
+        [[ $status -eq 0 ]] && break
+        [[ $try -ge 3 ]] && handleError "Three wrong passphrases for $part, so the capture stops. Capture again. For a raw copy, press Enter at the passphrase, or type nothing. (${FUNCNAME[0]})\n   Args Passed: $*"
+        echo " * This passphrase does not open $part. Check the keyboard layout (${keymap:-us}) and Caps Lock."
+    done
+    luksPass[$part]="$luksTyped"
+    slot=$(sed -n 's/^Key slot \([0-9]*\) unlocked.*/\1/p' /tmp/cryptsetup.txt)
+    [[ $(jq -r --arg slot "$slot" '.keyslots[$slot].kdf.type' <<< "$header") == argon2id ]] || reason="the passphrase opens a key slot without argon2id, as GRUB needs it"
+    # Before a reason to copy it raw: a clone of a hibernated Linux does not start
+    checkHibernatedLinux "$luksMap"
+    [[ -n $reason ]] || lookInsideLuks "$part"
+    label=$(blkid -p -s LABEL -o value "$part")
+    label=$(printf '%s' "$label" | base64 -w 0)
+    luksInfo[$part]="LUKS 2 $(blkid -p -s UUID -o value "$part") $offset $sector $(blockdev --getsz "$luksMap")
+LABEL ${label:--}
+FLAGS ${flags:--}
+OTHERKEYS $((slots - 1))"
+    closeLuks || handleError "Could not close the encrypted partition $part. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    if [[ -n $reason ]]; then
+        luksRaw "$part" "$reason"
+        return 0
+    fi
+    luksParts="$luksParts $part"
+    [[ $slots -gt 1 ]] && luksNote "Other key slots of $part: $((slots - 1))${tokens:+ (${tokens//[^A-Za-z0-9 ,_-]/})}. They are not in the image. Set up TPM, FIDO2 and recovery keys again on each clone."
+    return 0
+}
+# cryptsetup failed, and not because of the passphrase
+#
+# $1 is the partition
+# $2 is the exit code
+luksOpenFailed() {
+    handleError "FOS could not open the encrypted partition $1. This is not a wrong passphrase (cryptsetup exit code $2). Restart the computer, then capture again. If it fails again, $(luksRawHint "$1"). (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+}
+# Looks into the open mapping. Sets reason when FOS cannot make the inside again, adds
+# each crypttab to luksCrypttabs, and stops when Linux was not shut down cleanly.
+#
+# $1 is the partition
+lookInsideLuks() {
+    local part="$1"
+    local volume="" fstype="" type="" dirty=""
+    openSourceVolumes "$luksMap"
+    if [[ -n $lvm_unsupported ]]; then
+        reason="$lvm_unsupported"
+    elif [[ -n $sourceGroup && $(wc -w <<< "$sourceVolumes") -ne $(lvs --noheadings -o lv_name -S "$sourceGroup" 2>/dev/null | wc -l) ]]; then
+        reason="FOS cannot read each volume in it"
+    elif [[ -z ${sourceVolumes// } ]]; then
+        reason="the volume group in it is empty"
+    fi
+    for volume in $sourceVolumes; do
+        fsTypeSetting "$volume"
+        case $fstype in
+            extfs|xfs|swap)
+                ;;
+            btrfs)
+                [[ $(btrfs inspect-internal dump-super "$volume" 2>/dev/null | awk '$1 == "num_devices" {print $2}') == 1 ]] || reason="the btrfs in it uses more than one device"
+                ;;
+            *)
+                type=$(blkid -p -s TYPE -o value "$volume" 2>/dev/null)
+                reason="FOS cannot store what is in it by its files (${volume##*/}: ${type:-not known})"
+                # FOS sees that it is LVM only after the passphrase
+                [[ $type == LVM2_member && $skiplvm -eq 1 ]] && reason="the kernel argument skiplvm=1 is set, so FOS does not store the LVM volumes in it"
+                ;;
+        esac
+    done
+    if [[ -z $reason ]]; then
+        for volume in $sourceVolumes; do
+            fsTypeSetting "$volume"
+            hasOpenJournal "$volume" "$fstype" && dirty="$volume"
+        done
+        [[ -z $dirty ]] || handleError "Linux on $part was not shut down cleanly ($dirty). Start Linux, shut it down with: systemctl poweroff, then capture again. Or $(luksRawHint "$part"). (${FUNCNAME[0]})\n   Args Passed: $*"
+        for volume in $sourceVolumes; do
+            fsTypeSetting "$volume"
+            case $fstype in
+                extfs)
+                    readLuksRoot "$volume" ext4 ro,noload
+                    ;;
+                xfs)
+                    readLuksRoot "$volume" xfs ro,norecovery,nouuid
+                    ;;
+                btrfs)
+                    readLuksRoot "$volume" btrfs ro,rescue=nologreplay
+                    # Fedora has its root in the subvolume root, Ubuntu in @
+                    readLuksRoot "$volume" btrfs ro,rescue=nologreplay,subvolid=5 '/*'
+                    ;;
+            esac
+        done
+    fi
+    closeSourceVolumes
+}
+# Mounts a file system of the source read-only. Adds its crypttab to luksCrypttabs, and
+# sets reason when GRUB starts from it. When it does not mount, nothing is known, and the
+# capture warns later. No symlink is followed: it would lead into FOS.
+#
+# $1 is the device
+# $2 is its type for mount
+# $3 has the options that keep mount from a write
+# $4 is optional: a pattern for the folders to look into
+readLuksRoot() {
+    local dir=""
+    local grub=""
+    mkdir -p /tmp/fogluks
+    mount -t "$2" -o "$3,nodev,nosuid,noexec" "$1" /tmp/fogluks >/dev/null 2>&1 || return 0
+    for dir in /tmp/fogluks$4; do
+        [[ -d $dir && ! -L $dir ]] || continue
+        [[ -f $dir/etc/crypttab && ! -L $dir/etc/crypttab && ! -L $dir/etc ]] && luksCrypttabs="$luksCrypttabs$(head -c 65536 "$dir/etc/crypttab" | tr -d '\0')"$'\n'
+        # The second pattern is for a volume that is /boot itself
+        for grub in "$dir"/boot/grub*/grub.cfg "$dir"/grub*/grub.cfg; do
+            [[ -f $grub && ! -L $grub && ! -L ${grub%/*} && ! -L $dir/boot ]] && reason="GRUB opens it to start Linux"
+        done
+    done
+    umount /tmp/fogluks >/dev/null 2>&1 || handleError "Could not unmount $1. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+}
+# Stops the capture when a clone would not start: Linux opens the partition with a key
+# file, a script, one fixed volume key or another key slot than 0. The clone has a new
+# key, and only in slot 0. Adds the result to luksInfo.
+#
+# $1 is the partition
+checkLuksCrypttab() {
+    local part="$1"
+    local name="" source="" key="" options="" state="unknown"
+    local uuid=$(blkid -p -s UUID -o value "$part")
+    local label=$(blkid -p -s LABEL -o value "$part")
+    local partuuid=$(blkid -p -s PART_ENTRY_UUID -o value "$part")
+    local again="rebuild the initramfs (update-initramfs -u -k all or dracut -f --regenerate-all) and capture again, or $(luksRawHint "$part")."
+    # Not on stdin: the pause of handleError in a debug task reads the keyboard
+    while read -r -u 3 name source key options _; do
+        [[ -z $source || $name == \#* ]] && continue
+        source="${source//\"/}"
+        case $source in
+            UUID=*|*/by-uuid/*)
+                source="${source##*[=/]}"
+                [[ ${source,,} == "${uuid,,}" ]] || continue
+                ;;
+            PARTUUID=*|*/by-partuuid/*)
+                source="${source##*[=/]}"
+                [[ ${source,,} == "${partuuid,,}" ]] || continue
+                ;;
+            LABEL=*)
+                [[ ${source#LABEL=} == "$label" ]] || continue
+                ;;
+            */by-label/*)
+                [[ ${source##*/} == "$label" ]] || continue
+                ;;
+            *)
+                [[ $(readlink -f "$source") == "$part" ]] || continue
+                ;;
+        esac
+        state="ok"
+        options=",$options,"
+        [[ $options == *,fixate-volume-key=* ]] && handleError "Linux opens $part only with its present key (fixate-volume-key= in /etc/crypttab), so a clone would not start. Remove that option from /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        # systemd writes key-slot=, Debian keyslot=
+        [[ $options == *,key?(-)slot=!(0|*,*),* ]] && handleError "Linux opens $part only with one key slot (key-slot= or keyslot= in /etc/crypttab), but a clone has its passphrase in slot 0 and would not start. Remove that option from /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        # decrypt_keyctl asks for the passphrase, and the key is only a name for it
+        [[ $options == *,keyscript=!(?(*/)decrypt_keyctl|*,*),* ]] && handleError "Linux opens $part with a script (keyscript= in /etc/crypttab), so a clone would not start. Remove that option and set the key to none in /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+        [[ $key == @(""|none|-) || $options == *,keyscript=* ]] || handleError "Linux opens $part with the key file ${key//\\/}, so a clone would not start. Set the key to none in /etc/crypttab, $again (${FUNCNAME[0]})\n   Args Passed: $*"
+    done 3<<< "$luksCrypttabs"
+    luksInfo[$part]="${luksInfo[$part]}
+CRYPTTAB $state"
+    [[ $state == ok ]] || luksTabNote "$part"
+}
+# Stores what is inside a LUKS partition, and the sidecar for the deploy. Its format is
+# in ADR-0032. Nothing of the header that protects the source is in it.
+#
+# $1 is the partition
+# $2 is the disk number of the image
+# $3 is the path to the image
+saveLuksPartition() {
+    local part="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    local part_number=0
+    local lvmfilename=""
+    local lvmvgcfgfilename=""
+    local luksimagefilename=""
+    local fstype=""
+    local uuid=""
+    getPartitionNumber "$part"
+    lvmFileName "$imagePath" "$disk_number" "$part_number"
+    lvmVgcfgFileName "$imagePath" "$disk_number" "$part_number"
+    luksImageFileName "$imagePath" "$disk_number" "$part_number"
+    luksTyped="${luksPass[$part]}"
+    openLuks "$part" --readonly || luksOpenFailed "$part" $?
+    echo "LUKSFORMAT 1
+${luksInfo[$part]}" > "$lvmfilename"
+    # An older FOS reads this file instead, and its deploy fails. Without the file it
+    # would leave the partition empty and report a success.
+    echo "This image needs a newer FOS" > "$imagePath/d${disk_number}p${part_number}.img"
+    # An older FOS stops with a wrong message when this file is missing. LVM fills it
+    : > "$lvmvgcfgfilename"
+    fsTypeSetting "$luksMap"
+    case $fstype in
+        lvm)
+            saveLVMPartition "$luksMap" "$disk_number" "$imagePath"
+            ;;
+        swap)
+            uuid=$(blkid -p -s UUID -o value "$luksMap")
+            echo "FS swap - ${uuid:--}" >> "$lvmfilename"
+            ;;
+        *)
+            echo "FS $fstype ${luksimagefilename##*/} -" >> "$lvmfilename"
+            savePartclone "$luksMap" "$luksimagefilename" "$fstype"
+            ;;
+    esac
+    # On a full share it is empty or cut
+    readLuksSidecar "$lvmfilename" || handleError "Could not store the description of the encrypted partition $part. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+    addCaptureFact "$part" "$disk_number" "$luksMap" "$fstype"
+    closeLuks || handleError "Could not close the encrypted partition $part. Restart the computer, then capture again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+}
+# Reads the sidecar of a LUKS partition into the variables luks*. Returns 1 when a field
+# is not exactly as expected: any computer can write to the share, and the values
+# become arguments. It reads the file once, so these variables have the text that it
+# checked. The PV, VG and LV lines are only checked here: restoreLVMPartition reads them
+# from the share again.
+#
+# $1 is the sidecar
+readLuksSidecar() {
+    local LC_ALL=C
+    local number="[1-9][0-9]{0,14}"
+    local uuid="[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+    local lvmid="[A-Za-z0-9]{6}(-[A-Za-z0-9]{4}){5}-[A-Za-z0-9]{6}"
+    local name="[A-Za-z0-9_+.][A-Za-z0-9_+.-]*"
+    local text=$(tr -d '\0' 2>/dev/null < "$1")
+    local tags=$(awk '{printf "%s ", $1}' <<< "$text")
+    local label=""
+    local flags=""
+    [[ $tags =~ ^"LUKSFORMAT LUKS LABEL FLAGS OTHERKEYS CRYPTTAB "("FS "|"PV VG "("LV ")+)$ ]] || return 1
+    ! grep -qvxE "LUKSFORMAT 1|LUKS 2 $uuid $number (512|1024|2048|4096) $number|LABEL (-|[A-Za-z0-9+/]+={0,2})|FLAGS (-|[a-z_,-]+)|OTHERKEYS [0-9]{1,2}|CRYPTTAB (ok|unknown)|FS ((extfs|xfs|btrfs) d[0-9]+p[0-9]+\.luks\.img -|swap - (-|$uuid))|PV $lvmid /dev/mapper/fogluks-[a-z0-9]+ $number $number|VG $name $lvmid $number|LV $name $lvmid $number $number ((extfs|xfs|btrfs) d[0-9]+p[0-9]+\.$name\.img -|swap - (-|$uuid))" <<< "$text" || return 1
+    read -r _ _ luksUuid luksOffset luksSector luksInner < <(grep '^LUKS ' <<< "$text")
+    read -r _ label < <(grep '^LABEL ' <<< "$text")
+    read -r _ flags < <(grep '^FLAGS ' <<< "$text")
+    read -r _ luksOther < <(grep '^OTHERKEYS ' <<< "$text")
+    read -r _ luksTabState < <(grep '^CRYPTTAB ' <<< "$text")
+    read -r _ luksFs luksImage luksSwap < <(grep '^FS ' <<< "$text")
+    [[ $luksOffset -ge 2048 && $luksOffset -le 131072 && $((luksOffset % 8)) -eq 0 ]] || return 1
+    [[ $((luksInner * 512 % luksSector)) -eq 0 ]] || return 1
+    luksLabel=""
+    [[ $label == - ]] || luksLabel=$(base64 -d <<< "$label" 2>/dev/null | tr -d '\0')
+    luksFlagOptions "${flags#-}"
+}
+# Makes a LUKS container for the sidecar that readLuksSidecar read, with luksTyped. The
+# key settings are fixed and are not from the image: a computer that can write to the
+# share could make them weak. They are the defaults of cryptsetup.
+#
+# $1 is the partition, or a file
+formatLuks() {
+    printf '%s' "$luksTyped" | LC_ALL=C cryptsetup luksFormat -q --type luks2 --uuid "$luksUuid" --offset "$luksOffset" --sector-size "$luksSector" ${luksLabel:+--label "$luksLabel"} --cipher aes-xts-plain64 --key-size 512 --hash sha256 --pbkdf argon2id --key-file=- "$1" >/tmp/cryptsetup.txt 2>&1
+}
+# Deploy only. Before the first write: checks each LUKS partition that this deploy makes
+# again, and asks for the new passphrase. Stops when one of them would fail later, or
+# when nobody types.
+#
+# It reads $disks, $hd, $imagePath, $imgType, $imgPartitionType, $nombr and $mc
+prepareLuksDeploy() {
+    [[ $imgPartitionType == mbr || $imgType == dd || ! -d $imagePath ]] && return 0
+    # Not "nothing was written": a firmware update can write the ESP before this
+    local nothing="No disk was erased."
+    local targets="$hd"
+    local disk="" file="" format="" room="" status=0 try=0 memory=0
+    local disk_number=0
+    local number=0
+    local sidecars=()
+    [[ $imgType == mpa ]] && targets="$disks"
+    for disk in $targets; do
+        disk_number=$((disk_number + 1))
+        for file in "$imagePath/d${disk_number}p"*.lvm; do
+            format=$(head -n 1 "$file" 2>/dev/null)
+            [[ $format == LUKSFORMAT* ]] || continue
+            number="${file##*p}"
+            number="${number%.lvm}"
+            [[ $imgPartitionType != all && $imgPartitionType != "$number" ]] && continue
+            [[ $mc == yes ]] && handleError "Multicast cannot deploy this image. Cancel the session, then deploy it with unicast. $nothing (${FUNCNAME[0]})"
+            [[ $format == "LUKSFORMAT 1" ]] || handleError "A newer FOS captured the encrypted partition $number of this image. Update FOS, then deploy again. $nothing (${FUNCNAME[0]})"
+            readLuksSidecar "$file" || handleError "The description of the encrypted partition $number (${file##*/}) is not valid. Capture the image again. $nothing (${FUNCNAME[0]})"
+            [[ $nombr -eq 1 ]] || validateImageSectorSize "$disk" "$disk_number" "$imagePath" check
+            room=$(luksPartRoom "$disk" "$disk_number" "$number")
+            [[ $room =~ ^[0-9]+$ ]] || handleError "FOS cannot tell how large partition $number is on $disk, or the image does not fit. Use a disk as large as the one of the image. $nothing (${FUNCNAME[0]})"
+            [[ $room -ge $((luksOffset + luksInner)) ]] || handleError "The encrypted partition $number needs $(((luksOffset + luksInner + 2047) / 2048)) MiB, but it has only $((room / 2048)) MiB on $disk. Use a larger partition or disk. $nothing (${FUNCNAME[0]})"
+            # cryptsetup refuses to open it otherwise, and that is after the erase
+            [[ $(((room - luksOffset) * 512 % luksSector)) -eq 0 ]] || handleError "The size of partition $number on $disk is not a multiple of $luksSector bytes, as its encryption needs. Change the size of the partition, then deploy again. $nothing (${FUNCNAME[0]})"
+            sidecars+=("$file")
+            luksParts="$luksParts d${disk_number}p$number"
+        done
+    done
+    [[ ${#sidecars[@]} -eq 0 ]] && return 0
+    startLuksPass
+    startLuksPrompt
+    echo " * This image has encrypted partitions: ${#sidecars[@]}. Type a new passphrase for this computer. Keyboard layout: ${keymap:-us}"
+    contentOn || luksNote "The files of the encrypted partitions cross the network from the storage node without encryption (NFS)."
+    while :; do
+        try=$((try + 1))
+        askLuksPass "   New passphrase: " 300 300
+        status=$?
+        if [[ $status -eq 0 ]]; then
+            luksPass[new]="$luksTyped"
+            askLuksPass "   Type it again: " 300 300
+            status=$?
+            [[ $status -eq 0 && $luksTyped == "${luksPass[new]}" ]] && break
+            [[ $status -le 1 ]] && echo " * The two passphrases are not the same."
+        elif [[ $status -eq 1 ]]; then
+            echo " * An empty passphrase is not possible."
+        fi
+        [[ $status -eq 4 ]] && handleError "A key of the keyboard is stuck, so nobody can type the new passphrase. Check the keyboard, then deploy again. $nothing (${FUNCNAME[0]})"
+        [[ $status -eq 3 ]] && handleError "Nobody finished typing the new passphrase, for example 5 minutes without a key. Check that no key of the keyboard is stuck, then deploy again. $nothing (${FUNCNAME[0]})"
+        [[ $status -eq 2 ]] && handleError "Nobody typed the new passphrase. An image with an encrypted partition needs a person at the computer. $nothing (${FUNCNAME[0]})"
+        [[ $try -ge 3 ]] && handleError "Three tries without the same passphrase twice. $nothing Deploy again. (${FUNCNAME[0]})"
+    done
+    # The same command on a file: what fails here would fail after the erase
+    dots "Testing the encryption"
+    for file in "${sidecars[@]}"; do
+        rm -f /tmp/fogluks.trial
+        readLuksSidecar "$file" && truncate -s $((luksOffset * 512 + 1048576)) /tmp/fogluks.trial && formatLuks /tmp/fogluks.trial || handleError "This computer cannot make the encrypted partition. $nothing Restart the computer, then deploy again. If it fails again, the text below says why. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)"
+        memory=$(cryptsetup luksDump --dump-json-metadata /tmp/fogluks.trial 2>/dev/null | jq -r '.keyslots["0"].kdf.memory')
+        rm -f /tmp/fogluks.trial
+        [[ $memory =~ ^[0-9]+$ && $memory -ge 65536 ]] || handleError "This computer has too little free memory to protect the passphrase well. $nothing Use a computer with more memory, or an image without an encrypted partition. (${FUNCNAME[0]})"
+    done
+    endLuksPrompt
+    echo "Done"
+    [[ $memory -lt 524288 ]] && echo " * The passphrase protection uses $((memory / 1024)) MiB of memory, less than normal."
+    debugPause
+}
+# Prints how many sectors of 512 bytes a partition of the image gets on a disk, and
+# nothing when that is not known. Reads only.
+#
+# $1 is the disk
+# $2 is the disk number of the image
+# $3 is the partition number
+luksPartRoom() {
+    local disk="$1"
+    local part="" parts=""
+    local part_number=0
+    local table="" end=""
+    if [[ $nombr -eq 1 ]]; then
+        getPartitions "$disk"
+        for part in $parts; do
+            getPartitionNumber "$part"
+            [[ $part_number == "$3" ]] && blockdev --getsz "$part"
+        done
+        return
+    fi
+    table=$(deployTable "$disk" "$2") || return
+    # The kernel cuts an MBR partition at the end of the disk
+    [[ $imgType == mps ]] && end=$(blockdev --getsz "$disk")
+    awk -v number="$3" -v end="$end" '
+        BEGIN { sector = 512 }
+        $1 == "sector-size:" { sector = $2 }
+        /start=/ {
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            if (part != number || !match($0, /size=[ ]*[0-9]+/)) next
+            room = substr($0, RSTART + 5, RLENGTH - 5) * sector / 512
+            match($0, /start=[ ]*[0-9]+/)
+            start = substr($0, RSTART + 6, RLENGTH - 6) * sector / 512
+            if (end && start + room > end) room = end - start
+            printf "%.0f\n", room
+        }' <<< "$table"
+}
+# Makes a LUKS partition again: a new container with luksTyped, then what was inside
+#
+# $1 is the partition
+# $2 is the disk number of the image
+# $3 is the path to the image
+# $4 is the multicast flag
+restoreLuksPartition() {
+    local part="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    local mc="$4"
+    local part_number=0
+    local lvmfilename=""
+    local split=""
+    local option=""
+    [[ $imgFormat -eq 6 || $imgFormat -eq 4 || $imgFormat -eq 2 ]] && split='*'
+    getPartitionNumber "$part"
+    lvmFileName "$imagePath" "$disk_number" "$part_number"
+    # Read again: the share can change after prepareLuksDeploy
+    [[ -n $luksReady && -n $luksTyped ]] && readLuksSidecar "$lvmfilename" || luksChanged "$part"
+    dots "Encrypting partition ($part)"
+    formatLuks "$part"
+    checkStatus $? "silent" "Could not make the encrypted partition $part. Restart the computer, then deploy again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    openLuks "$part" "${luksOptions[@]}" ${luksOptions:+--persistent}
+    checkStatus $? "done" "Could not open the encrypted partition $part. Restart the computer, then deploy again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    debugPause
+    case $luksFs in
+        "")
+            restoreLVMPartition "$luksMap" "$disk_number" "$imagePath" "$mc"
+            ;;
+        swap)
+            dots "Recreating swap ($part)"
+            [[ $luksSwap != - ]] && option="-U $luksSwap"
+            mkswap $option "$luksMap" >/dev/null 2>&1
+            checkStatus $? "done" "Could not create swap on $part. Restart the computer, then deploy again. (${FUNCNAME[0]})\n   Args Passed: $*"
+            ;;
+        *)
+            wipefs -a "$luksMap" >/dev/null 2>&1
+            ls $imagePath/$luksImage$split >/dev/null 2>&1 || handleError "The image has no file $luksImage. Capture the image again. (${FUNCNAME[0]})\n   Args Passed: $*"
+            writeImage "$imagePath/$luksImage$split" "$luksMap" "$mc"
+            ;;
+    esac
+    closeLuks || handleError "Could not close the encrypted partition $part. Restart the computer, then deploy again. (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    [[ $luksOther -gt 0 ]] && luksNote "Other key slots of $part on the captured computer: $luksOther. They are not in the image. Set up TPM, FIDO2 and recovery keys again on this computer."
+    [[ $luksTabState == ok ]] || luksTabNote "$part"
+    return 0
+}
+# Sets lvmReadOnly to the option that activates the volumes of a group read-only when
+# they are in a LUKS partition of the source. The kernel lets a writable volume write
+# through a read-only mapping.
+#
+# $1 is the volume group
+setLvmReadOnly() {
+    lvmReadOnly=()
+    [[ -z $luksOpen ]] || lvmReadOnly=(--config "activation{read_only_volume_list=[\"$1\"]}")
+}
+# Sets sourceVolumes to the devices of a partition that can hold a file system or
+# swap: the partition, or for LVM each linear volume of its group. It activates
+# those volumes and no other kind: a thin pool can change when it is activated.
+# closeSourceVolumes ends that. A volume that cannot be activated is left out.
+#
+# $1 is the partition
+openSourceVolumes() {
+    local part="$1"
+    local fstype=""
+    local lvname=""
+    local lvnames=""
+    sourceVolumes="$part"
+    sourceGroup=""
+    lvm_unsupported=""
+    fsTypeSetting "$part"
+    [[ $fstype != lvm ]] && return 0
+    sourceVolumes=""
+    probeLVMPartition "$part"
+    [[ -z $lvm_vggroup ]] && return 0
+    # By UUID: two disks can have groups of the same name, and then LVM refuses the
+    # name
+    sourceGroup="vg_uuid=\"$(trim "$(pvs --noheadings -o vg_uuid "$part" 2>/dev/null)")\""
+    # The layout of a snapshot and of its origin is linear too, only the role differs
+    lvnames=$(lvs --noheadings -o lv_name,lv_layout,lv_role -S "$sourceGroup" 2>/dev/null | awk '$2 == "linear" && $3 !~ /snapshot|origin/ {print $1}')
+    setLvmReadOnly "$lvm_vggroup"
+    for lvname in $lvnames; do
+        lvchange -ay "${lvmReadOnly[@]}" -S "$sourceGroup && lv_name=\"$lvname\"" >/dev/null 2>&1
+    done
+    udevadm settle >/dev/null 2>&1
+    for lvname in $lvnames; do
+        [[ -e /dev/$lvm_vggroup/$lvname ]] && sourceVolumes="$sourceVolumes /dev/$lvm_vggroup/$lvname"
+    done
+    return 0
+}
+closeSourceVolumes() {
+    [[ -z $sourceGroup ]] && return 0
+    vgchange -an -S "$sourceGroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $lvm_vggroup"
+    sourceGroup=""
+}
+# Capture only. Stops when a Linux is hibernated: its memory is in a swap area,
+# and it still counts on every file system as it was. A shrink or a journal replay
+# would damage this computer when it resumes, and a clone would resume on other
+# hardware. blkid has one name, swsuspend, for each way to hibernate, TuxOnIce
+# included. A resume image in a swap FILE cannot be found this way, and neither can
+# one in an encrypted swap area.
+#
+# $1 is the partition, or a disk that has none
+checkHibernatedLinux() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local volume=""
+    local found=""
+    # Look into LVM also when the capture copies it raw
+    local skiplvm=0
+    openSourceVolumes "$part"
+    for volume in $sourceVolumes; do
+        blkid -po udev "$volume" 2>/dev/null | grep -q '^ID_FS_TYPE=swsuspend$' && found="$volume"
+    done
+    closeSourceVolumes
+    [[ -z $found ]] || handleError "Linux on this computer is hibernated (its memory is saved on $found). A capture now can damage this computer, and the image would not start correctly. Start Linux, shut it down with: systemctl poweroff, then capture again.\n   If this message comes back, the swap area has an old mark that no Linux removes. Only when no Linux on this computer is hibernated: start Linux, find the swap area with: sudo blkid -t TYPE=swsuspend, then remove the mark with: sudo swapon DEVICE. It keeps the UUID and the label. (${FUNCNAME[0]})\n   Args Passed: $*"
+}
+# Capture of one disk only. The swap area of its Linux can be on another disk. A
+# Windows does not use one, so for it the other disks do not count.
+#
+# It reads $parts, $hd and $allDisks
+checkHibernatedOtherDisks() {
+    local disk=""
+    local part=""
+    local linux=""
+    local fstype=""
+    # With skiplvm=1, fsTypeSetting would not say that a partition is LVM
+    local skiplvm=0
+    for part in $parts; do
+        fsTypeSetting "$part"
+        [[ $fstype == @(extfs|xfs|btrfs|f2fs|lvm) ]] && linux=1
+    done
+    [[ -z $linux ]] && return 0
+    local parts=""
+    for disk in $allDisks; do
+        [[ $disk == "$hd" || $disk =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+        getPartitions "$disk"
+        # Swap can also fill a disk that has no partitions
+        for part in ${parts:-$disk}; do
+            checkHibernatedLinux "$part"
+        done
+    done
+}
+# Whether a file system has changes that are only in its journal, and that the next
+# mount would write. Reads only. When the tool cannot read it, a warning says so and
+# the capture goes on: partclone decides then, as before.
+#
+# $1 is the device
+# $2 is its type, from fsTypeSetting
+hasOpenJournal() {
+    local dev="$1"
+    local fstype="$2"
+    local state=""
+    local unknown="FOS cannot read the state of the $fstype file system on $dev. If it was not shut down cleanly, the image can have old files."
+    [[ -z $dev ]] && handleError "No device passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    case $fstype in
+        extfs)
+            if state=$(dumpe2fs -h "$dev" 2>/dev/null); then
+                grep -qw needs_recovery <<< "$state"
+                return
+            fi
+            ;;
+        xfs)
+            # Not clean, or a log that xfs_logprint cannot read. partclone.xfs
+            # refuses a log on another device and says so.
+            [[ $(xfsLogState "$dev") != @(*'<CLEAN>'*|*'external log'*) ]]
+            return
+            ;;
+        btrfs)
+            if state=$(btrfs inspect-internal dump-super "$dev" 2>/dev/null); then
+                # The tree of changes that fsync wrote and no commit has yet
+                [[ $(awk '$1 == "log_root" {print $2}' <<< "$state") == *[1-9]* ]]
+                return
+            fi
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+    echo " * Warning: $unknown"
+    reportToServer warning "$unknown"
+    return 1
+}
+# Prints the line of xfs_logprint that has the state of the log. Reads only.
+#
+# $1 is the device
+xfsLogState() {
+    xfs_logprint -t "$1" 2>&1 | awk '/state: <|external log/ {print; exit}'
+}
+# Capture only. partclone reads a file system without its journal, and warns
+# nobody. After a power cut the image then has old or damaged files. So write the
+# open changes to their place first, as the next start of the computer would. A
+# file system without open changes is not written to. Call it after
+# checkHibernatedLinux: a replay damages a hibernated Linux.
+#
+# $1 is the partition
+replaySourceJournal() {
+    local part="$1"
+    [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local part_number=0
+    local fstype=""
+    local volume=""
+    getPartitionNumber "$part"
+    [[ $imgPartitionType != all && $imgPartitionType != $part_number ]] && return 0
+    # Captured raw, and dm-verity needs each block as it is
+    isChromeOSPart "$part" && return 0
+    openSourceVolumes "$part"
+    # A volume group that is copied raw keeps its journals for the next start
+    [[ -n $lvm_unsupported ]] && sourceVolumes=""
+    for volume in $sourceVolumes; do
+        fsTypeSetting "$volume"
+        # A resizable capture runs a full e2fsck on each ext file system
+        [[ $fstype == extfs && $imgType == [Nn] ]] && ! isReadOnlyPart "$part" && continue
+        hasOpenJournal "$volume" "$fstype" || continue
+        if isReadOnlyPart "$part"; then
+            closeSourceVolumes
+            handleError "Linux was not shut down cleanly: it has open changes on $volume. FOS cannot finish them, because Windows on this disk used Fast Startup and FOS only reads the disk. Start Linux, shut it down with: systemctl poweroff, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+        dots "Finishing the last writes on ${volume##*/}"
+        if replayJournal "$volume" "$fstype" >/tmp/replay.txt 2>&1; then
+            echo "Done"
+            debugPause
+            continue
+        fi
+        echo "Failed"
+        debugPause
+        closeSourceVolumes
+        handleError "Linux was not shut down cleanly, and FOS cannot finish the last writes on $volume. An image of it could have damaged files. Start Linux, shut it down with: systemctl poweroff, then capture again. (${FUNCNAME[0]})\n   Info: $(tail -n 5 /tmp/replay.txt)\n   Args Passed: $*"
+    done
+    closeSourceVolumes
+}
+# Writes the open changes of a file system to their place. Returns 1 when that
+# fails, or when changes are still open afterward.
+#
+# $1 is the device
+# $2 is its type, from fsTypeSetting
+replayJournal() {
+    local dev="$1"
+    local fstype="$2"
+    case $fstype in
+        extfs)
+            # What Linux runs at its start. Not only the journal: the superblock keeps old
+            # free counts until e2fsck corrects them, and partclone refuses to copy then.
+            # Below 4 is clean or corrected, see checkExtfs
+            e2fsck -p "$dev"
+            [[ $? -lt 4 ]] || return 1
+            ;;
+        xfs)
+            # Only the kernel can replay it. nouuid: a clone can be in this computer too
+            mountAndUnmount "$dev" xfs -o nouuid || return 1
+            # The kernel took a log that xfs_logprint cannot read
+            [[ $(xfsLogState "$dev") != *'<DIRTY>'* ]]
+            return
+            ;;
+        btrfs)
+            # For a file system on more than one device
+            btrfs device scan
+            # skip_balance: a balance that was interrupted would go on, and move data
+            mountAndUnmount "$dev" btrfs -o skip_balance || return 1
+            ;;
+    esac
+    ! hasOpenJournal "$dev" "$fstype"
+}
+# Mounts a file system and unmounts it, so that the kernel replays its journal.
+# Returns 1 when one of the two fails.
+#
+# $1 is the device
+# $2 is its type for mount
+# $3 and more are other arguments of mount
+mountAndUnmount() {
+    local dev="$1"
+    local fstype="$2"
+    shift 2
+    mkdir -p /tmp/replay
+    mount -t "$fstype" "$@" "$dev" /tmp/replay && umount /tmp/replay
 }
 # Gets the filesystem type of the partition passed
 #
@@ -889,13 +2453,38 @@ movePartition() {
     [[ -z $prevPart ]] && return
     # Its table entry never moves: an error or a power loss before the table is
     # put back would leave Windows unable to find the volume (ADR-0028).
-    isClearKeyPart "$part" && return
+    isReadOnlyPart "$part" && return
     local disk=""
     getDiskFromPartition "$part"
     local tmp_file1="/tmp/move1.$$"
     local tmp_file2="/tmp/move2.$$"
     rm -f /tmp/move{1,2}.*
     saveSfdiskPartitions "$disk" "$tmp_file1"
+    movePartitionInTable "$part" "$prevPart" "$tmp_file1" "$tmp_file2" || return 0
+    if [[ $ismajordebug -gt 0 ]]; then
+        majorDebugEcho "Partition table *before* moving $part:"
+        cat $tmp_file1
+        majorDebugPause
+        majorDebugEcho "Partition table *after* moving $part - will be applied when you hit ENTER:"
+        cat $tmp_file2
+        majorDebugPause
+    fi
+    applySfdiskPartitions "$disk" "$tmp_file2"
+}
+# Computes the table in which a partition starts right behind the previous one.
+# It reads and writes files only, never a disk. Returns 1 when the partition
+# stays where it is.
+#
+# $1 is the partition
+# $2 is the previous partition
+# $3 is the file with the table (sfdisk -d)
+# $4 is the file for the new table
+# $disk is the disk of the table. processSfdisk reads its size.
+movePartitionInTable() {
+    local part="$1"
+    local prevPart="$2"
+    local tmp_file1="$3"
+    local tmp_file2="$4"
     # Match the device name exactly in the first field. A substring grep for
     # /dev/sda1 also matches /dev/sda14 and /dev/sda15 (Debian/Ubuntu cloud
     # images), which turns each value below into several lines (fos#189).
@@ -903,28 +2492,117 @@ movePartition() {
     prevPartSize=$(awk -v p="$prevPart" '$1 == p' $tmp_file1 | cut -d',' -f2 | awk -F'=' '{print $2}' | tr -d ' ')
     newStart=$(calculate "${prevPartStart}+${prevPartSize}")
     currPartStart=$(awk -v p="$part" '$1 == p' $tmp_file1 | cut -d',' -f1 | awk -F'=' '{print $2}' | tr -d ' ')
-    if [[ $currPartStart -gt $newStart ]]; then
-        echo " * Moving $part forward to close gap between end of $prevPart and start of $part."
-        debugPause
-        processSfdisk "$tmp_file1" move "$part" "$newStart" > "$tmp_file2"
-        # procsfdisk.awk refuses a move that would overlap another partition. It
-        # prints an ERROR line into the table and leaves the partition where it
-        # was, so a table with that line must not reach sfdisk. Keep the
-        # partition in place and carry on with the capture.
-        if grep -q '^ERROR' "$tmp_file2"; then
-            echo " * Not moving $part: it would overlap another partition. Leaving it in place."
-            return
-        fi
-        if [[ $ismajordebug -gt 0 ]]; then
-            majorDebugEcho "Partition table *before* moving $part:"
-            cat $tmp_file1
-            majorDebugPause
-            majorDebugEcho "Partition table *after* moving $part - will be applied when you hit ENTER:"
-            cat $tmp_file2
-            majorDebugPause
-        fi
-        applySfdiskPartitions "$disk" "$tmp_file2"
+    [[ $currPartStart -gt $newStart ]] || return 1
+    echo " * Moving $part forward to close gap between end of $prevPart and start of $part."
+    debugPause
+    processSfdisk "$tmp_file1" move "$part" "$newStart" > "$tmp_file2"
+    # procsfdisk.awk refuses a move that would overlap another partition. It
+    # prints an ERROR line into the table and leaves the partition where it
+    # was, so a table with that line must not reach sfdisk. Keep the
+    # partition in place and carry on with the capture.
+    if grep -q '^ERROR' "$tmp_file2"; then
+        echo " * Not moving $part: it would overlap another partition. Leaving it in place."
+        return 1
     fi
+    return 0
+}
+# Finds the size that an NTFS volume can shrink to and tests it with a dry run.
+# It writes nothing to the volume and never calls handleError: shrinkPartition
+# stops the capture on a failure, and a layer falls back to the full size.
+# It sets:
+#   ntfsShrinkKiB     the target size
+#   ntfsShrinkResult  endedsuccessfully, volumesizeisalreadyOK,
+#                     biggerthanthedevicesize, outofroom or badclust
+#   ntfsShrinkOutput  the text of the last ntfsresize
+# Returns 1 when the volume check failed, 2 when ntfsresize named no size, 3 when
+# there is no target size, and 4 when the dry run failed.
+#
+# $1 is the device that holds the volume
+# $2 is the name for the screen (default: the device)
+ntfsShrinkTarget() {
+    local part="$1"
+    local name="${2:-$1}"
+    ntfsShrinkKiB=0
+    ntfsShrinkResult=""
+    ntfsresize -fivP $part >/tmp/tmpoutput.txt 2>&1 || return 1
+    ntfsShrinkOutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
+    local size=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/.*you might resize at\s\+\([0-9]\+\).*$/\1/pi')
+    # The volume's present size, in bytes. It is the ceiling for the
+    # retry loop below: a target at or past it is no shrink at all.
+    local ntfs_volume_bytes=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/^Current volume size:\s\+\([0-9]\+\) bytes.*$/\1/pi')
+    [[ -z $size ]] && return 2
+    local min_slack_bytes=$((500 * 1024 * 1024))
+
+    # percent-based slack, in bytes (integer math)
+    # NOTE: relies on your calculate() handling basic math; if calculate uses bc, this is fine too.
+    local sizeadd_bytes
+    sizeadd_bytes=$(calculate "${percent}/100*${size}")
+    [[ -z $sizeadd_bytes ]] && sizeadd_bytes=0
+
+    # ensure at least 500MB slack
+    local slack_bytes="$sizeadd_bytes"
+    if [[ $slack_bytes -lt $min_slack_bytes ]]; then
+        slack_bytes=$min_slack_bytes
+    fi
+
+    # target size in KiB for ntfsresize
+    # (bytes -> KiB), and add slack (also bytes -> KiB)
+    rm /tmp/tmpoutput.txt >/dev/null 2>&1
+    ntfsShrinkKiB=$(calculate "(${size}+${slack_bytes})/1024")
+    [[ -z $ntfsShrinkKiB || $ntfsShrinkKiB -lt 1 ]] && return 3
+
+    echo " * Possible resize partition size (includes >=500MB slack): ${ntfsShrinkKiB}k"
+    echo " * Possible resize partition size: ${ntfsShrinkKiB}k"
+    dots "Running resize test $name"
+    local ntfsstatus=1
+    local grown_from=0
+    while true; do
+        # "ki" is 1024 bytes, "k" is 1000. The partition is cut at 1024 too, so
+        # the filesystem fills it.
+        yes | ntfsresize -fns ${ntfsShrinkKiB}ki ${part} >/tmp/tmpoutput.txt 2>&1
+        ntfsstatus="$?"
+        ntfsShrinkOutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
+        ntfsShrinkResult=$(cat /tmp/tmpoutput.txt | egrep -io "(ended successfully|bigger than the device size|volume size is already OK)" | tr -d '[[:space:]]' | tr -d \\0)
+        [[ $ntfsstatus -eq 0 || -n $ntfsShrinkResult ]] && break
+        # ntfsresize shrinks $BadClus:$Bad, the sparse file that spans
+        # the whole volume, as part of every resize, and on some
+        # Windows 11 volumes (fogproject issue #762) that truncate
+        # fails while chkdsk finds nothing wrong. The real resize
+        # would fail the same way, so treat the partition as one that
+        # cannot shrink and capture it at its present size, which is
+        # the "not resizable" image type applied to one partition
+        # instead of the whole image.
+        if grep -q "Could not adjust the bad sector list" /tmp/tmpoutput.txt; then
+            ntfsShrinkResult="badclust"
+            break
+        fi
+        # ntfsresize relocates every cluster that lies past the new end
+        # into the space before it, and on a Windows 11 volume the file
+        # holding those relocations can run out of runlist room before
+        # the data runs out of clusters (ntfs-3g issue #142, fogproject
+        # issue #789). It reports that as ENOSPC even though the target
+        # has hundreds of MB free. More room means fewer relocations and
+        # less fragmentation, so double the slack and ask again, up to
+        # the volume's present size. Any other failure is a failure.
+        grep -qi "no space left on device" /tmp/tmpoutput.txt || break
+        grown_from=$ntfsShrinkKiB
+        slack_bytes=$(calculate "${slack_bytes}*2")
+        ntfsShrinkKiB=$(calculate "(${size}+${slack_bytes})/1024")
+        if [[ -z $ntfs_volume_bytes || $(calculate "${ntfsShrinkKiB}*1024") -ge $ntfs_volume_bytes ]]; then
+            # No target below the current size fits, so the partition
+            # keeps its size: same outcome as "bigger than the device
+            # size", chosen here instead of asking ntfsresize.
+            ntfsShrinkResult="outofroom"
+            break
+        fi
+        echo
+        echo " * ntfsresize ran out of room relocating data at ${grown_from}k, retrying at ${ntfsShrinkKiB}k"
+        debugPause
+    done
+    echo "Done"
+    debugPause
+    rm /tmp/tmpoutput.txt >/dev/null 2>&1
+    [[ $ntfsstatus -eq 0 || -n $ntfsShrinkResult ]] || return 4
 }
 # Shrinks partitions for upload (resizable images only)
 #
@@ -956,8 +2634,13 @@ shrinkPartition() {
     local fstype=""
     fsTypeSetting "$part"
     echo "$part $fstype" >> $fstypefile
-    if isClearKeyPart "$part"; then
-        echo " * Not shrinking ($part) BitLocker partition, read only"
+    if isLayeredPart "$part"; then
+        echo " * Not shrinking ($part) again: it is stored already"
+        debugPause
+        return
+    fi
+    if isReadOnlyPart "$part"; then
+        echo " * Not shrinking ($part) FOS only reads it"
         debugPause
         return
     fi
@@ -976,89 +2659,29 @@ shrinkPartition() {
     local part_block_size=0
     case $fstype in
         ntfs)
-            ntfsresize -fivP $part >/tmp/tmpoutput.txt 2>&1
-            if [[ ! $? -eq 0 ]]; then
-                echo " * Not shrinking ($part) trying fixed size"
-                debugPause
-                echo "$(cat "$imagePath/d1.fixed_size_partitions" | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
-                return
-                #handleError " * (${FUNCNAME[0]})\n    Args Passed: $*\n\nFatal Error, unable to find size data out on $part. Cmd: ntfsresize -f -i -v -P $part"
-            fi
-            tmpoutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
-            size=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/.*you might resize at\s\+\([0-9]\+\).*$/\1/pi')
-            # The volume's present size, in bytes. It is the ceiling for the
-            # retry loop below: a target at or past it is no shrink at all.
-            local ntfs_volume_bytes=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/^Current volume size:\s\+\([0-9]\+\) bytes.*$/\1/pi')
-            [[ -z $size ]] && handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine possible ntfs size\n * To better help you debug we will run the ntfs resize\n\t but this time with full output, please wait!\n\t $(cat /tmp/tmpoutput.txt | tr -d \\0)"
-            local min_slack_bytes=$((500 * 1024 * 1024))
-
-            # percent-based slack, in bytes (integer math)
-            # NOTE: relies on your calculate() handling basic math; if calculate uses bc, this is fine too.
-            local sizeadd_bytes
-            sizeadd_bytes=$(calculate "${percent}/100*${size}")
-            [[ -z $sizeadd_bytes ]] && sizeadd_bytes=0
-
-            # ensure at least 500MB slack
-            local slack_bytes="$sizeadd_bytes"
-            if [[ $slack_bytes -lt $min_slack_bytes ]]; then
-                slack_bytes=$min_slack_bytes
-            fi
-
-            # target size in KiB for ntfsresize
-            # (bytes -> KiB), and add slack (also bytes -> KiB)
-            rm /tmp/tmpoutput.txt >/dev/null 2>&1
-            sizentfsresize=$(calculate "(${size}+${slack_bytes})/1024")
-            [[ -z $sizentfsresize || $sizentfsresize -lt 1 ]] && handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine NTFS target size with 500MB minimum slack"
-
-            echo " * Possible resize partition size (includes >=500MB slack): ${sizentfsresize}k"
-            echo " * Possible resize partition size: ${sizentfsresize}k"
-            dots "Running resize test $part"
-            local ntfsstatus=1
-            local grown_from=0
-            while true; do
-                yes | ntfsresize -fns ${sizentfsresize}k ${part} >/tmp/tmpoutput.txt 2>&1
-                ntfsstatus="$?"
-                tmpoutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
-                test_string=$(cat /tmp/tmpoutput.txt | egrep -io "(ended successfully|bigger than the device size|volume size is already OK)" | tr -d '[[:space:]]' | tr -d \\0)
-                [[ $ntfsstatus -eq 0 || -n $test_string ]] && break
-                # ntfsresize shrinks $BadClus:$Bad, the sparse file that spans
-                # the whole volume, as part of every resize, and on some
-                # Windows 11 volumes (fogproject issue #762) that truncate
-                # fails while chkdsk finds nothing wrong. The real resize
-                # would fail the same way, so treat the partition as one that
-                # cannot shrink and capture it at its present size, which is
-                # the "not resizable" image type applied to one partition
-                # instead of the whole image.
-                if grep -q "Could not adjust the bad sector list" /tmp/tmpoutput.txt; then
-                    test_string="badclust"
-                    break
-                fi
-                # ntfsresize relocates every cluster that lies past the new end
-                # into the space before it, and on a Windows 11 volume the file
-                # holding those relocations can run out of runlist room before
-                # the data runs out of clusters (ntfs-3g issue #142, fogproject
-                # issue #789). It reports that as ENOSPC even though the target
-                # has hundreds of MB free. More room means fewer relocations and
-                # less fragmentation, so double the slack and ask again, up to
-                # the volume's present size. Any other failure is still fatal.
-                grep -qi "no space left on device" /tmp/tmpoutput.txt || break
-                grown_from=$sizentfsresize
-                slack_bytes=$(calculate "${slack_bytes}*2")
-                sizentfsresize=$(calculate "(${size}+${slack_bytes})/1024")
-                if [[ -z $ntfs_volume_bytes || $(calculate "${sizentfsresize}*1024") -ge $ntfs_volume_bytes ]]; then
-                    # No target below the current size fits, so the partition
-                    # keeps its size: same outcome as "bigger than the device
-                    # size", chosen here instead of asking ntfsresize.
-                    test_string="outofroom"
-                    break
-                fi
-                echo
-                echo " * ntfsresize ran out of room relocating data at ${grown_from}k, retrying at ${sizentfsresize}k"
-                debugPause
-            done
-            echo "Done"
-            debugPause
-            rm /tmp/tmpoutput.txt >/dev/null 2>&1
+            local ntfsstatus=0
+            ntfsShrinkTarget "$part"
+            case $? in
+                1)
+                    echo " * Not shrinking ($part) trying fixed size"
+                    debugPause
+                    echo "$(cat "$imagePath/d1.fixed_size_partitions" | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
+                    return
+                    #handleError " * (${FUNCNAME[0]})\n    Args Passed: $*\n\nFatal Error, unable to find size data out on $part. Cmd: ntfsresize -f -i -v -P $part"
+                    ;;
+                2)
+                    handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine possible ntfs size\n * To better help you debug we will run the ntfs resize\n\t but this time with full output, please wait!\n\t $ntfsShrinkOutput"
+                    ;;
+                3)
+                    handleError " * (${FUNCNAME[0]})\n   Args Passed: $*\n\nFatal Error, Unable to determine NTFS target size with 500MB minimum slack"
+                    ;;
+                4)
+                    ntfsstatus=1
+                    ;;
+            esac
+            sizentfsresize="$ntfsShrinkKiB"
+            tmpoutput="$ntfsShrinkOutput"
+            test_string="$ntfsShrinkResult"
             case $test_string in
                 endedsuccessfully)
                     echo " * Resize test was successful"
@@ -1083,10 +2706,13 @@ shrinkPartition() {
                     ;;
             esac
             [[ ! $ntfsstatus -eq 0 ]] && handleError "Resize test failed!\n    Info: $tmpoutput\n    (${FUNCNAME[0]})\n    Args Passed: $*"
+            # For growSourceBackOnError. Also when the volume is small already: an
+            # earlier capture that stopped can have left it so.
+            [[ $do_resizepart -eq 1 ]] && shrunkParts="$shrunkParts $part:$fstype"
             if [[ $do_resizefs -eq 1 ]]; then
                 debugPause
                 dots "Resizing filesystem"
-                yes | ntfsresize -fs ${sizentfsresize}k ${part} >/tmp/output.txt 2>&1
+                yes | ntfsresize -fs ${sizentfsresize}ki ${part} >/tmp/output.txt 2>&1
                 checkStatus $? "done" "Could not resize disk (${FUNCNAME[0]})\n   Info: $(cat /tmp/output.txt)\n   Args Passed: $*"
             fi
             if [[ $do_resizepart -eq 1 ]]; then
@@ -1096,7 +2722,8 @@ shrinkPartition() {
                 case $osClass in
                     xp|vista|winother)
                         resizePartition "$part" "$(calculate "$sizentfsresize*1024")" "$imagePath"
-                        [[ $osClass == vista ]] && correctVistaMBR "$disk"
+                        # As in fog.upload
+                        [[ $osClass == vista ]] && ! isReadOnlyDisk "$disk" && correctVistaMBR "$disk"
                         ;;
                     win7|winmodern)
                         [[ $part_number -eq $win7partcnt ]] && part_start=$(blkid -po udev $part 2>/dev/null | awk -F= '/PART_ENTRY_OFFSET=/{printf("%.0f\n",$2*'$part_block_size'/1000)}') || part_start=1048576
@@ -1124,6 +2751,7 @@ shrinkPartition() {
             local sizeadd=$(calculate "${percent}/100*${size}")
             sizeextresize=$(calculate "${size}+${sizeadd}")
             [[ -z $sizeextresize || $sizeextresize -lt 1 ]] && handleError "Error calculating the new size of extfs ($part) (${FUNCNAME[0]})\n   Args Passed: $*"
+            shrunkParts="$shrunkParts $part:$fstype"
             dots "Shrinking $fstype volume ($part)"
             resize2fs $part -M >/tmp/resize2fs.txt 2>&1
             checkStatus $? "done" "Could not shrink $fstype volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
@@ -1158,6 +2786,7 @@ shrinkPartition() {
             local fsize_pct=$(calculate_float "${percent}/100")
             local mult_val=$(calculate_float "1-${fsize_pct}")
             local free_size=$(calculate "${mult_val}*${free_size_original}")
+            shrunkParts="$shrunkParts $part:$fstype"
             while ! btrfs filesystem resize -${free_size} /tmp/btrfs >>/tmp/btrfslog.txt 2>&1; do
                 [[ $(echo "${mult_val} <= 0" | bc -l) -gt 0 ]] && break || mult_val=$(calculate_float "${mult_val} - 0.05")
                 free_size=$(calculate "${mult_val}*${free_size_original}")
@@ -1191,7 +2820,7 @@ shrinkPartition() {
 resetFlag() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    isClearKeyPart "$part" && return
+    isReadOnlyPart "$part" && return
     local fstype=""
     fsTypeSetting "$part"
     case $fstype in
@@ -1771,7 +3400,14 @@ contentCleanup() {
     rm -rf /tmp/fogcontent.vars /tmp/fogcontent.hdr /tmp/fogcontent.manifest /tmp/fogcontent.img
     rm -f /tmp/fogcontent.sum.*
     # The capture upload (fogproject#3028): its values file, its staging folder
-    # and the header file that holds its token.
+    # and the header file that holds its token. The server can still hold the
+    # token, and then it takes the capture only from the HTTPS staging folder.
+    # The marker makes a later fog.upload of this boot ask again
+    # (contentUpAskAgain()), because without the values it would use NFS. It is
+    # written first, so an interrupt between the two lines cannot lose it. It
+    # holds no secret. A boot without taskinfo=1 (an older server) never asked, so
+    # there is no token and no marker.
+    [[ $taskinfo == 1 ]] && contentUpWanted && : > /tmp/fogcontentup.ended
     rm -rf /tmp/fogcontentup.vars /tmp/fogcontentup.asked "$contentUpDir"
     contentUnsetVars
     contentUnsetUpVars
@@ -1802,7 +3438,7 @@ contentUnsetVars() {
 }
 # ---- Capture upload over HTTPS (fogproject#3028, ADR 0046 amended) -------------
 #
-# When the hostinfo reply to the one contentup=1 request names an upload URL, a
+# When the hostinfo reply to a contentup=1 request names an upload URL, a
 # pin and a token, a capture writes to the storage node over pinned HTTPS and
 # never mounts NFS. An empty offer can use NFS.
 #
@@ -1819,7 +3455,8 @@ contentUpDir="/tmp/fogup"
 export -n contentUpDir
 
 # True when this boot may ask for an upload token: a capture, not a USB boot, an
-# https:// web= and a fogpin=. Only the loadTaskInfo() request asks. Every
+# https:// web= and a fogpin=. loadTaskInfo() asks at boot, and
+# contentUpAskAgain() asks before a later capture of the same boot. Every
 # hostinfo.php call that carries contentup=1 replaces the task's token and ends
 # the one in use, so no other call sends it.
 contentUpWanted() {
@@ -2243,7 +3880,8 @@ stageContentImage() {
         records=$(jq -r '.files[] | [(.path | @base64), (.size | tostring), .sha256] | join(" ")' /tmp/fogcontent.manifest)
         rm -rf "$mirror"
         mkdir -p "$mirror" || contentFail "could not create $mirror"
-        while read -r b64 size sha; do
+        # Not on stdin: the pause of handleError in a debug task reads the keyboard
+        while read -r -u 3 b64 size sha; do
             [[ -z $b64 ]] && continue
             rel=$(printf '%s' "$b64" | base64 -d)
             mkdir -p "$(dirname "$mirror/$rel")" 2>/dev/null || contentFail "could not stage $rel"
@@ -2273,7 +3911,7 @@ stageContentImage() {
                 if [[ $code == 401 && ( $rc -eq 0 || $rc -eq 63 ) && $refetched -eq 0 ]]; then
                     why="the node refused the token for $rel"
                     refetched=1
-                    # stdin is the record list: nothing in the re-fetch may read it.
+                    # Nothing in the re-fetch may read the keyboard.
                     contentRefetch </dev/null
                     # Keep these arms the same as the manifest loop's case above.
                     case $? in
@@ -2304,7 +3942,7 @@ stageContentImage() {
             if [[ $got != "$sha" || $((have)) -ne $size ]]; then
                 handleError "The storage node ${ctNode} holds $rel with different content from its own manifest (${FUNCNAME[0]})\n   Args Passed: $*"
             fi
-        done <<< "$records"
+        done 3<<< "$records"
         [[ $restage -eq 0 ]] && break
         # The re-fetch is spent: a 401 or a digest mismatch on the new manifest
         # fails the task in the loop above. The mirror is removed again before
@@ -2419,7 +4057,8 @@ fetchFosScripts() {
         fosScriptsFail "$tree" "$fosScriptsDir already exists" "Restart the task."
     fi
     mkdir -p "$fosScriptsDir" 2>/dev/null || fosScriptsFail "$tree" "could not create $fosScriptsDir" "Restart the task."
-    while read -r b64 size sha; do
+    # Not on stdin: the pause of handleError in a debug task reads the keyboard
+    while read -r -u 3 b64 size sha; do
         [[ -z $b64 ]] && continue
         rel=$(printf '%s' "$b64" | base64 -d)
         mkdir -p "$(dirname "$fosScriptsDir/$rel")" 2>/dev/null || fosScriptsFail "$tree" "could not stage the script $rel" "Restart the task."
@@ -2441,7 +4080,7 @@ fetchFosScripts() {
             fosScriptsFail "$tree" "the script $rel differs from the listing" "Check the script store of the FOG server, and restart the task."
         fi
         chmod 755 "$fosScriptsDir/$rel" || fosScriptsFail "$tree" "could not set the mode of the script $rel" "Restart the task."
-    done <<< "$records"
+    done 3<<< "$records"
     return 0
 }
 # Prepares the post-init scripts for bin/fog, which sources
@@ -2605,6 +4244,7 @@ writeImage()  {
     esac
     local format=$imgLegacy
     [[ -z $format ]] && format=$imgFormat
+    # imagePartNeeds makes the same choice before the erase. Change both
     set -o pipefail
     case $format in
         5|6)
@@ -2776,7 +4416,7 @@ changeHostname() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $hostname || $hostearly -eq 0 ]] && return
-    local regfile="" failed=""
+    local regfile="" failed="" open=""
     dots "Mounting directory"
     mkdir -p /ntfs >/dev/null 2>&1
     umount /ntfs >/dev/null 2>&1
@@ -2800,11 +4440,16 @@ changeHostname() {
     esac
     if [[ -e $regfile ]]; then
         dots "Changing hostname"
-        if setHostnameInHive "$regfile" "$hostname"; then
-            echo "Done"
-        else
+        isHiveClosed "$regfile"
+        [[ $? -eq 1 ]] && open=1
+        if ! setHostnameInHive "$regfile" "$hostname"; then
             echo "Failed"
             failed=1
+        elif [[ -n $open ]]; then
+            echo "Warning"
+            openHiveWarn "$part" "the new computer name" ", or let the FOG agent set the name"
+        else
+            echo "Done"
         fi
         debugPause
     fi
@@ -2814,6 +4459,17 @@ changeHostname() {
         reportToServer warning "Failed to change hostname on $part"
     fi
     return 0
+}
+# Says that Windows can undo a change in its registry, on the console and in the
+# task log. Its registry was open when the image was captured (isHiveClosed), and it
+# writes the changes from the log files over ours. FOS never touches the log files or
+# the sequence numbers (ADR-0029).
+#
+# $1 is the partition, $2 the change, $3 optional: more advice
+openHiveWarn() {
+    local str="Windows on $1 was not fully shut down when this image was captured. At its first start it can undo $2. Capture the image again after a restart or a full shutdown of Windows$3."
+    echo " * $str"
+    reportToServer warning "$str"
 }
 # Runs reged commands on a registry hive.
 #
@@ -3010,7 +4666,7 @@ turnOffFastStartup() {
     [[ $osClass == @(vista|winother|win7|winmodern) ]] || return 0
     [[ $imgPartitionType == mbr ]] && return 0
     local parts="" part="" fstype=""
-    local found=0 failed="" unmounted=""
+    local found=0 failed="" unmounted="" open=""
     deployedPartitions
     mkdir -p /ntfs >/dev/null 2>&1
     for part in $parts; do
@@ -3024,11 +4680,17 @@ turnOffFastStartup() {
         if [[ -f $REG_LOCAL_MACHINE_7 ]]; then
             found=1
             dots "Turning off Fast Startup ($part)"
-            if setHiberbootOff "$REG_LOCAL_MACHINE_7"; then
-                echo "Done"
-            else
+            open=""
+            isHiveClosed "$REG_LOCAL_MACHINE_7"
+            [[ $? -eq 1 ]] && open=1
+            if ! setHiberbootOff "$REG_LOCAL_MACHINE_7"; then
                 echo "Failed"
                 failed="$failed $part"
+            elif [[ -n $open ]]; then
+                echo "Warning"
+                openHiveWarn "$part" "the Fast Startup setting"
+            else
+                echo "Done"
             fi
             debugPause
         fi
@@ -3105,7 +4767,7 @@ fixWin7boot() {
 clearMountedDevices() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    isClearKeyPart "$part" && return
+    isReadOnlyPart "$part" && return
     if [[ ! -d /ntfs ]]; then
         mkdir -p /ntfs >/dev/null 2>&1
         case $? in
@@ -3176,7 +4838,7 @@ clearMountedDevices() {
 removePageFile() {
     local part="$1"
     [[ -z $part ]] && handleError "No partition passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    isClearKeyPart "$part" && return
+    isReadOnlyPart "$part" && return
     local fstype=""
     fsTypeSetting "$part"
     [[ ! $ignorepg -eq 1 ]] && return
@@ -3229,14 +4891,18 @@ removePageFile() {
             ;;
     esac
 }
-# Prints what to do when ntfs-3g refused a partition because Windows still has
-# changes for it in its cache. remove_hiberfile does not help there. Prints
+# Prints what to do in Windows when it still has changes in its cache
+windowsCacheText() {
+    printf '%s' '\n\n   Windows was shut down with Fast Startup, is hibernated, or did not shut down cleanly.\n   Start Windows, then restart it or run "shutdown /s /t 0", and capture again.\n   To avoid this, turn off Fast Startup in Windows.'
+}
+# Prints windowsCacheText when ntfs-3g refused a partition because Windows still
+# has changes for it in its cache. remove_hiberfile does not help there. Prints
 # nothing for any other error.
 #
 # $1 is the file with the messages of ntfs-3g
 windowsCacheHelp() {
     grep -qi "kept in Windows cache" "$1" 2>/dev/null || return 0
-    printf '%s' '\n\n   Windows was shut down with Fast Startup, is hibernated, or did not shut down cleanly.\n   Start Windows, then restart it or run "shutdown /s /t 0", and capture again.\n   To avoid this, turn off Fast Startup in Windows.'
+    windowsCacheText
 }
 # Sets OS mbr, as needed, and returns the Name
 #    based on the OS id passed.
@@ -3530,10 +5196,12 @@ raidModeHint() {
 # first device that matches a spec wins and leaves the pool, so no disk is named
 # twice (fogproject #743). A spec that matches nothing is warned about.
 #
-# Sets $matchedDisks (the matches, in spec order, one line of words) and
-# $unmatchedDisks (the rest of the pool, one disk per line). Returns 1 when no
-# spec matched anything. The caller raises the error: getHardDisk() and
-# getAllHardDisks() each do, with the same text.
+# Sets $matchedDisks (the matches, in spec order, one line of words),
+# $unmatchedDisks (the rest of the pool, one disk per line), $unmatchedSpecs (the
+# specs that matched nothing) and $missingSpecs (those of them that are not a second
+# name for a disk that is named already). Returns 1 when no spec matched anything. The
+# caller raises the error: getHardDisk() and getAllHardDisks() each do, with the
+# same text.
 #
 # $1 is the pool, one disk per line. It also reads $fdrive (the specs) and
 # $isdebug.
@@ -3542,12 +5210,14 @@ matchDiskSpecs() {
     local spec_resolved spec_normalized size uuid serial wwn kv serial_raw wwn_raw
     matchedDisks=""
     unmatchedDisks=""
+    unmatchedSpecs=""
+    missingSpecs=""
     for spec in ${fdrive//,/ }; do
         spec_resolved=$(resolve_path "$spec")
         spec_normalized=$(normalize "$spec")
         matched=0
 
-        for dev in $devs; do
+        for dev in $devs $matchedDisks; do
             size=$(blockdev --getsize64 "$dev" | normalize)
             uuid=$(blkid -s UUID -o value "$dev" 2>/dev/null | normalize)
             # Grab SERIAL and WWN safely (handles blanks and spacing)
@@ -3567,6 +5237,8 @@ matchDiskSpecs() {
                   "x$spec_normalized" == "x$wwn" || \
                   "x$spec_normalized" == "x$serial" || \
                   "x$spec_normalized" == "x$uuid" ]]; then
+                # A second name for a disk that is named already
+                [[ " $matchedDisks " == *" $dev "* ]] && matched=2 && break
                 [[ -n $isdebug ]] && echo "Matched spec '$spec' to device '$dev' (size=$size, serial=$serial, wwn=$wwn, uuid=$uuid)"
                 matched=1
                 found_match=1
@@ -3581,11 +5253,20 @@ matchDiskSpecs() {
             fi
         done
 
-        [[ $matched -eq 0 ]] && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
+        [[ $matched -eq 0 ]] && missingSpecs="$missingSpecs $spec"
+        [[ $matched -ne 1 ]] && unmatchedSpecs="$unmatchedSpecs $spec" && echo "WARNING: Drive spec '$spec' does not match any available device." >&2
     done
     unmatchedDisks="$devs"
     matchedDisks=$(echo "$matchedDisks" | xargs)
     [[ $found_match -eq 1 ]]
+}
+# All disks only. The disks after a name that is for no disk move up by one, and nobody
+# sees the warning of matchDiskSpecs. So say it on the screen and in the task log.
+warnDiskNames() {
+    [[ -z $fdrive || -z $unmatchedSpecs ]] && return 0
+    local text="The Host Primary Disk field of the host names ${unmatchedSpecs# }, but this computer has no such disk, or another name in the field is for the same disk. FOS does not use that name."
+    echo " * Warning: $text"
+    reportToServer warning "$text"
 }
 # Prints one field from a line that lsblk -P printed, for example
 # lsblkValue WWN "$kv". Prints nothing when the field is empty or absent.
@@ -3704,6 +5385,13 @@ getHardDisk() {
     hd=""
     disks=""
 
+    # checkImageDisks has decided. A post-download script of a site can call this again
+    if [[ $type == down && $imgType == mpa && -n $imageDisks ]]; then
+        disks="$imageDisks"
+        hd="${disks%% *}"
+        return 0
+    fi
+
     # Get valid devices (filter out 0B disks) once, keeping lsblk enumeration order
     local devs
     devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ { print $1 }')
@@ -3719,7 +5407,7 @@ getHardDisk() {
     # A whole disk held by an md array is a member, never a target. The
     # array's own md device is in the pool instead. Before this, the first
     # enumerated disk won even when it was a member (fogproject#2269).
-    local internal="" removable="" held="" kv d holders
+    local internal="" removable="" held="" d holders
     for d in $devs; do
         holders=$(mdHolders "$d")
         if [[ -n $holders ]]; then
@@ -3727,8 +5415,7 @@ getHardDisk() {
             held="$held$d"$'\n'
             continue
         fi
-        kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
-        if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
+        if isRemovableDisk "$d"; then
             removable="$removable$d"$'\n'
         else
             internal="$internal$d"$'\n'
@@ -3756,6 +5443,8 @@ getHardDisk() {
         fi
     fi
     devs=$(printf '%s%s' "$internal" "$removable")
+    # For checkHibernatedOtherDisks
+    allDisks="$devs"
     local autodevs="$internal"
     [[ -z $autodevs ]] && autodevs="$devs"
 
@@ -3782,62 +5471,9 @@ getHardDisk() {
         disks=$(echo "$matchedDisks $unmatchedDisks" | xargs)   # add unmatched devices for completeness
 
     elif [[ "x$imgType" == "xmpa" ]]; then
-        # Multi-disk image: keep enumeration order
+        # Multi-disk image: keep enumeration order. For a deploy, checkImageDisks
+        # decides which disk gets which disk of the image (ADR-0030).
         disks="$devs"
-        if [[ "x$type" == "xdown" ]]; then
-            # Expected disk sizes from image (d1.size, d2.size, ...)
-            local sizefiles expected_sizes=()
-            sizefiles=$(ls -1 "${imagePath}"/d*.size 2>/dev/null | sort -V)
-
-            if [[ -n "$sizefiles" ]]; then
-                local f exp
-                for f in $sizefiles; do
-                    # file format: d1: 123456789
-                    exp="$(awk -F: '{gsub(/[[:space:]]/,"",$2); print $2}' "$f")"
-                    [[ -n "$exp" ]] && expected_sizes+=("$exp")
-                done
-
-                # Actual disks (keep lsblk order)
-                local actual_disks=()
-                for d in $devs; do actual_disks+=("$d"); done
-
-                # Build mapping in d1,d2,... order
-                local mapped=() used=" "
-                local i match candidates
-
-                for i in "${!expected_sizes[@]}"; do
-                    exp="${expected_sizes[$i]}"
-                    match=""
-                    candidates=0
-
-                    # Exact match pass
-                    for d in "${actual_disks[@]}"; do
-                        [[ "$used" == *" $d "* ]] && continue
-                        if [[ "$(blockdev --getsize64 "$d" 2>/dev/null)" == "$exp" ]]; then
-                            match="$d"
-                            candidates=$((candidates+1))
-                        fi
-                    done
-
-                    if [[ $candidates -eq 1 ]]; then
-                        mapped+=("$match")
-                        used+=" $match "
-                        continue
-                    fi
-
-                    # Ambiguous or missing -> warn and fall back
-                    echo "WARNING: Could not uniquely match disk for expected size $exp (found $candidates exact matches). Falling back to enumeration order." >&2
-                    mapped=()
-                    break
-                done
-
-                if [[ ${#mapped[@]} -gt 0 ]]; then
-                    disks="${mapped[*]}"
-                    hd="${mapped[0]}"
-                    return 0
-                fi
-            fi
-        fi
     else
         if [[ -n $largesize || -n $smallsize ]]; then
             # Kernel arguments largesize=1 / smallsize=1 pick the largest or
@@ -3917,7 +5553,7 @@ getAllHardDisks() {
     fi
     hd=""
     disks=""
-    local devs d kv h internal="" removable="" arrays="" running
+    local devs d h internal="" removable="" arrays="" running
     devs=$(lsblk -dpno KNAME,SIZE -I 3,8,9,179,202,253,259 | awk '$2 != "0B" && !seen[$1]++ { print $1 }')
     for d in $devs; do
         if [[ $d == /dev/md* ]]; then
@@ -3932,8 +5568,7 @@ getAllHardDisks() {
             done
             [[ -n $running ]] && continue
         fi
-        kv=$(lsblk -dPno TRAN,RM "$d" 2>/dev/null)
-        if [[ $kv == *'TRAN="usb"'* || $kv == *'RM="1"'* ]]; then
+        if isRemovableDisk "$d"; then
             removable="$removable$d"$'\n'
         else
             internal="$internal$d"$'\n'
@@ -4143,9 +5778,11 @@ _firmwarePost() {
     fi
     # The body goes through a file, never an argument. Linux caps one
     # argument at 128 KB, and a host with many devices (a dock, Thunderbolt)
-    # can pass that. urlEncode hands its value to jq as an argument, and
-    # callServer hands the body to curl as one, so both would fail. jq -sR
-    # reads stdin instead, and curl reads "--data @file" from the file.
+    # can pass that. urlEncode hands its value to jq as an argument, so it
+    # would fail. jq -sR reads stdin instead, and curl reads "--data @file"
+    # from the file. It holds a token, so only root may read it.
+    rm -f "$fwpost"
+    (umask 077; : > "$fwpost")
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
@@ -4185,9 +5822,11 @@ firmwareOfferPost() {
 }
 
 # The temporary firmware attempt uses the native fogtoken on every request.
+# Printed as it is, not through urlEncode, which would show it in the arguments
+# of jq. Only the 64 hex digits of a boot token are sent.
 firmwareMaintenanceProof() {
-    if [[ -n ${fwmaintenance-} ]]; then
-        printf '&fogtoken=%s' "$(urlEncode "${fogtoken-}")"
+    if [[ -n ${fwmaintenance-} && ${fogtoken-} =~ ^[0-9a-f]{64}$ ]]; then
+        printf '&fogtoken=%s' "$fogtoken"
     fi
 }
 # Reads the detail fields of one disk from `smartctl -j -a` (fogproject#2354)
@@ -4381,8 +6020,9 @@ reportDiskHealth() {
     body+="&reallocated=${have_detail:+$dh_reallocated}&pending=${have_detail:+$dh_pending}&poweronhours=${have_detail:+$dh_poweronhours}"
     body+="&selftest=$(urlEncode "$selftest")$(reportTokenField)"
     while ((tries < maxtries)); do
-        # Not callServer: it sets no time limit on the request.
-        raw=$(fog.curl -Ls --max-time "$maxtime" -w $'\n%{http_code}' --data "$body" "${web}service/diskhealth.php" 2>/dev/null)
+        # Not callServer: it sets no time limit on the request. The body holds the
+        # tokens, so it goes in on stdin too.
+        raw=$(printf '%s' "$body" | fog.curl -Ls --max-time "$maxtime" -w $'\n%{http_code}' --data-binary @- "${web}service/diskhealth.php" 2>/dev/null)
         status="${raw##*$'\n'}"
         reply="${raw%$'\n'*}"
         while [[ $reply == *$'\n' ]]; do reply="${reply%$'\n'}"; done
@@ -4442,6 +6082,727 @@ diskHealthCheck() {
     handleWarning "Disk health check: SMART reports a failing disk:$failing\n   Deploying anyway because FOG_DISK_HEALTH_CHECK is warn (${FUNCNAME[0]})"
 }
 
+# Prints a disk with its size and model, for a person: /dev/sda (465.8G, Model)
+#
+# $1 is the disk
+diskLabel() {
+    local kv=$(lsblk -dPno SIZE,MODEL "$1" 2>/dev/null)
+    local model=$(lsblkValue MODEL "$kv")
+    echo "$1 ($(lsblkValue SIZE "$kv")${model:+, $model})"
+}
+# Decides which disk of the computer gets which disk of an all disks image, before
+# anything is written (ADR-0030). Sets disks, in the order of the image, and hd.
+# It stops when that is not certain, or when a file that a disk needs is missing.
+#
+# Each internal disk is a possible target. In this order:
+#   1. Host Primary Disk names disks: they are the first disks of the image.
+#   2. The sizes to the byte, when they give each disk of the image that is left a disk.
+#   3. The order, when there are as many possible targets as disks in the image. With
+#      fewer, a warning names the disks of the image that are not deployed.
+#   4. With more, it stops: a disk that is not in the image could be erased. So it
+#      also stops when a name is for no disk then, or when a USB disk was meant.
+# A disk that is too small stops the deploy. It never helps to choose: the disk that is
+# large enough can be the one with the data of the user.
+checkImageDisks() {
+    local count=$(ls "$imagePath" 2>/dev/null | sed -n 's/^d\([0-9]\+\)[.p].*/\1/p' | sort -n | tail -n 1)
+    local pool="" open="" possible="" internal="" named=0
+    local target=() size=() need=() same=() i="" d=""
+    [[ -z $count ]] && handleError "The image $img has no files of a disk in $imagePath. No change was made to any disk. (${FUNCNAME[0]})"
+    for ((i = 1; i <= count; i++)); do
+        size[i]=$(awk -F: '{gsub(/[[:space:]]/, "", $2); print $2}' "$imagePath/d$i.size" 2>/dev/null)
+        need[i]=$(imageDiskNeed "$i")
+        open="$open $i"
+    done
+    # The boot areas of an eMMC are not disks. A capture skips them too.
+    for d in $disks; do
+        [[ $d =~ mmcblk[0-9]+boot[0-9]+ ]] || pool="$pool $d"
+    done
+    # A USB or removable disk is a target only by name, or when there is no other
+    # disk. getHardDisk has the same rule for one disk.
+    for d in $pool; do
+        isRemovableDisk "$d" || internal="$internal $d"
+    done
+    possible="${internal:-$pool}"
+    if [[ -n $fdrive ]]; then
+        # A named disk is a target too, also a USB disk. Each disk counts once
+        [[ -n $missingSpecs && $(printf '%s\n' $possible $matchedDisks | sort -u | wc -l) -gt $count ]] && handleError "The Host Primary Disk field of the host names ${missingSpecs# }, but this computer has no such disk. It has more disks than the image $img, so FOS could erase a disk that is not in the image. No change was made to any disk. Correct the field, or empty it. (${FUNCNAME[0]})"
+        # With no more disks than the image, each of them is written in any case
+        warnDiskNames
+        for d in $matchedDisks; do
+            named=$((named + 1))
+            [[ $named -gt $count ]] && break
+            giveDisk "$named" "$d"
+        done
+    fi
+    if allSameSize; then
+        giveDisksBySize
+    elif [[ $(wc -w <<< "$possible") -le $(wc -w <<< "$open") ]] && ! usbIsMeant; then
+        for i in $open; do
+            read -r d _ <<< "$possible"
+            [[ -n $d ]] && giveDisk "$i" "$d"
+        done
+    else
+        # Only for the list in the error
+        giveDisksBySize
+        imageDisksError
+    fi
+    [[ ${#target[@]} -eq 0 ]] && imageDisksError
+    for ((i = 1; i <= ${#target[@]}; i++)); do
+        diskFits "$i" "${target[i]}" || imageDisksError
+    done
+    checkImageDiskFiles
+    # Each disk gets this check again at its own erase. For the second disk that is
+    # too late: the first one is erased by then. Without a new table it does not count.
+    for ((i = 1; i <= ${#target[@]}; i++)); do
+        [[ $nombr -eq 1 ]] || validateImageSectorSize "${target[i]}" "$i" "$imagePath" check
+    done
+    [[ -n ${open// } ]] && fewerDisksWarning
+    # For verifyImageDisks
+    imageDiskIds=()
+    for d in "${target[@]}"; do
+        imageDiskIds[${#imageDiskIds[@]}]="$(diskIdentity "$d") $(blockdev --getsize64 "$d" 2>/dev/null)"
+    done
+    # For getHardDisk, also in a script that a post-download script starts
+    export imageDisks="${target[*]}"
+    [[ $disks == "$imageDisks" ]] && return 0
+    disks="$imageDisks"
+    hd="${target[1]}"
+    echo " * Using Hard Disks: $disks"
+}
+# Confirms, just before the first write, that each disk that checkImageDisks chose
+# is still the same one. A device path can move when a disk drops out.
+verifyImageDisks() {
+    local d=""
+    local i=0
+    for d in $disks; do
+        [[ "$(diskIdentity "$d") $(blockdev --getsize64 "$d" 2>/dev/null)" == "${imageDiskIds[i]}" ]] || handleError "The disk $d changed or disappeared before the deploy: expected ${imageDiskIds[i]% *}\n   No change was made to any disk. Deploy again. (${FUNCNAME[0]})"
+        i=$((i + 1))
+    done
+}
+isRemovableDisk() {
+    [[ $(lsblk -dPno TRAN,RM "$1" 2>/dev/null) == @(*'TRAN="usb"'*|*'RM="1"'*) ]]
+}
+# The next functions share the variables of checkImageDisks
+#
+# Gives each disk of the image a possible target of the same size, when the image
+# and the computer have the same number of disks of that size. The order decides
+# within one size.
+giveDisksBySize() {
+    local i=""
+    for i in $open; do
+        findSameSize "$i" && giveDisk "$i" "${same[0]}"
+    done
+}
+# Whether giveDisksBySize would give each disk of the image that is left a disk
+allSameSize() {
+    local i=""
+    for i in $open; do
+        findSameSize "$i" || return 1
+    done
+}
+# Sets same to the possible targets with the size of a disk of the image. Returns 1
+# when there are not as many as disks of that size are left in the image.
+#
+# $1 is the disk number
+findSameSize() {
+    local other=""
+    local group=0
+    same=($(disksOfSize "$1" "$possible"))
+    for other in $open; do
+        [[ ${size[other]} == "${size[$1]}" ]] && group=$((group + 1))
+    done
+    [[ ${#same[@]} -eq $group ]]
+}
+# Prints the disks of a list that have the size of a disk of the image
+#
+# $1 is the disk number
+# $2 is the list
+disksOfSize() {
+    local d=""
+    for d in $2; do
+        [[ -n ${size[$1]} && $(blockdev --getsize64 "$d" 2>/dev/null) == "${size[$1]}" ]] && echo "$d"
+    done
+}
+# Whether an internal disk would get, by order, a disk of the image that was meant for
+# a USB disk: the image can be of that USB disk, and the internal disk full of data.
+usbIsMeant() {
+    local i="" d="" rest="$possible" seen="" fewer=""
+    if [[ $(wc -w <<< "$possible") -lt $(wc -w <<< "$open") ]]; then
+        # Here FOS always went by order, unless each disk of the image had just one
+        # match by size, USB disks included
+        [[ -n $fdrive ]] && return 1
+        for i in $open; do
+            [[ $(disksOfSize "$i" "$pool" | wc -l) -eq 1 && " $seen " != *" ${size[i]} "* ]] || return 1
+            seen="$seen ${size[i]}"
+        done
+        fewer=1
+    fi
+    for i in $open; do
+        read -r d rest <<< "$rest"
+        [[ -z $d ]] && return 1
+        [[ -n $(disksOfSize "$i" "$d") ]] && continue
+        [[ -n $fewer ]] && return 0
+        for d in $(disksOfSize "$i" "$pool"); do
+            [[ " $possible " == *" $d "* ]] || return 0
+        done
+    done
+    return 1
+}
+# diskFits <disk number of the image> <disk of the computer>. A size that cannot be
+# read is no reason to refuse.
+diskFits() {
+    local bytes=$(blockdev --getsize64 "$2" 2>/dev/null)
+    [[ -z $bytes || $bytes == "${size[$1]}" || $bytes -ge ${need[$1]} ]]
+}
+# giveDisk <disk number of the image> <disk of the computer>
+giveDisk() {
+    target[$1]="$2"
+    open=$(dropWord "$1" "$open")
+    pool=$(dropWord "$2" "$pool")
+    possible=$(dropWord "$2" "$possible")
+}
+# Says which disks of the image are not deployed. The deploy goes on.
+fewerDisksWarning() {
+    local text="This computer has fewer disks than the image $img. Not deployed:"
+    local usb=""
+    for i in $open; do
+        text="$text disk $i ($(imageDiskSize "$i")),"
+    done
+    text="${text%,}."
+    for d in $pool; do
+        usb="$usb $(diskLabel "$d"),"
+    done
+    [[ -n $usb ]] && text="$text FOS does not write to a USB or removable disk by itself:${usb%,}. To deploy to it, name the disks in the Host Primary Disk field of the host, in the order of the image and with commas between them."
+    echo " * Warning: $text"
+    reportToServer warning "$text"
+}
+# $1 is the disk number of the image
+imageDiskSize() {
+    numfmt --to=iec --round=nearest --format=%.1f "${size[$1]}" 2>/dev/null || echo "size not known"
+}
+# Prints a list of words without one of them
+#
+# $1 is the word
+# $2 is the list
+dropWord() {
+    local word=""
+    for word in $2; do
+        [[ $word == "$1" ]] || echo -n "$word "
+    done
+}
+# Prints how many bytes a disk must have so that a disk of the image can go to it.
+# With less, the deploy always fails, or loses a partition. 0 when that is not known.
+#   GPT  sgdisk refuses a table when the last partition ends behind the last usable
+#        sector, which it sets to the size of the disk less first-lba. It does not
+#        check that on a disk of the old size, so see diskFits.
+#   MBR  the kernel cuts a partition at the end of the disk, and what is on it can
+#        still fit. A partition that starts behind the end does not exist.
+#
+# $1 is the disk number
+# $2 is a file with the table, when it is not the original one
+imageDiskNeed() {
+    local sfdiskoriginalpartitionfilename=""
+    local files=""
+    sfdiskPartitionFileName "$imagePath" "$1"
+    [[ -n $2 ]] && sfdiskoriginalpartitionfilename="$2"
+    # Without a new table, the partitions on the disk decide. Without its own MBR
+    # file, the disk gets the default one of FOS.
+    if [[ $nombr -eq 1 || ! -r $sfdiskoriginalpartitionfilename || ! -f $imagePath/d$1.mbr ]]; then
+        echo 0
+        return
+    fi
+    [[ $imgPartitionType == mbr ]] || files=$(ls "$imagePath" | sed -n "s/^d$1p\([0-9]\+\)\.\(img\|lvm\).*/\1/p" | xargs)
+    awk -F'[=, ]+' -v files=" $files " -v known="${size[$1]}" '
+        /^sector-size:/ { sector = $2 }
+        /^first-lba:/ { first = $2 }
+        /^label: gpt/ { gpt = 1 }
+        /start=/ {
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size" && start + $(i + 1) > end) end = start + $(i + 1)
+            }
+            if (index(files, " " part " ") && start + 1 > last) last = start + 1
+        }
+        END {
+            if (gpt) last = end + (known && first ? first - 1 : 0)
+            printf "%.0f\n", last * (sector ? sector : 512)
+        }
+    ' "$sfdiskoriginalpartitionfilename"
+}
+# Stops when an image of one disk does not fit on $hd, before anything is written
+# (fos#340). It runs the steps of the deploy without the disk: see imageFits.
+#
+# It never stops a deploy that can work. When the size of the disk is not known, or the
+# image is of an old format, the deploy goes on. Without the sector size of the disk
+# validateImageSectorSize stops it. A raw image needs no check: partclone compares the
+# sizes before it writes.
+#
+# It warns when a disk has little free space for Windows, and the deploy goes on.
+#
+# Sets smallerGPT, the file that restorePartitionTablesAndBootLoaders restores in place of
+# d1.mbr when the disk needs smaller LVM partitions (fos#342), or empties it.
+checkImageFits() {
+    smallerGPT=""
+    [[ $nombr -eq 1 || ! -f $imagePath/d1.mbr ]] && return 0
+    # The old formats have these files, and a layout of their own
+    [[ -f $imagePath/$img || -f $imagePath/sys.img.000 ]] && return 0
+    local sfdiskoriginalpartitionfilename=""
+    local sfdiskminimumpartitionfilename=""
+    local table_type=""
+    local size=() table="" need=0 needs="" last=128
+    local smaller="" smallerNeed=0
+    local bytes=0 sector="" low=0 high=0 middle=0 lost="" text="" files="" room=""
+    sfdiskPartitionFileName "$imagePath" 1
+    sfdiskMinimumPartitionFileName "$imagePath" 1
+    [[ -r $sfdiskoriginalpartitionfilename ]] || return 0
+    case $imgType in
+        [Nn])
+            # preparePartitions writes no table for another class
+            [[ -r $sfdiskminimumpartitionfilename && $osClass == @(xp|vista|win7|winmodern|winother|linux) ]] || return 0
+            ;;
+        mps)
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+    validateImageSectorSize "$hd" 1 "$imagePath" check
+    bytes=$(blockdev --getsize64 "$hd" 2>/dev/null)
+    [[ $bytes =~ ^[1-9][0-9]*$ ]] || return 0
+    # An NVMe disk gets the sector size of the image before its table
+    sector=$(imageSectorSize "$imagePath" 1)
+    [[ -n $sector ]] || sector=$(blockdev --getss "$hd" 2>/dev/null)
+    [[ -n $sector ]] || sector=512
+    getDesiredPartitionTableType "$imagePath" 1
+    if [[ $table_type == GPT ]]; then
+        # sgdisk restores d1.mbr. In a resizable image it has the smaller partitions, but
+        # an LVM one at its old size: applyLVMMinimumSizes changes only the minimum table
+        table=$(gptBackupTable "$imagePath/d1.mbr")
+        size[1]=$(awk '$1 == "old-size:" { print $2 }' <<< "$table")
+        need=$(imageDiskNeed 1 <(echo "$table"))
+        if [[ $imgType == [Nn] ]]; then
+            smaller=$(smallerLVMTable)
+            smallerNeed=$(imageDiskNeed 1 <(echo "$smaller"))
+        fi
+    elif [[ $imgType == mps ]]; then
+        # sfdisk writes no table that is larger than the disk. Then the disk has only d1.mbr,
+        # and the EBR of the extended partition, with the first logical partition. An older
+        # install can have left the next EBRs on the disk, so no one knows about the others
+        last=4
+        [[ $imgPartitionType == all ]] && ls "$imagePath"/d1p[1-4].ebr >/dev/null 2>&1 && last=5
+        # The deploy of an encrypted partition fails when the disk does not have it
+        grep -qs '^LUKSFORMAT' "$imagePath"/d1p*.lvm && need=$(imageDiskNeed 1)
+    fi
+    if [[ $imgPartitionType != mbr ]]; then
+        files=$(imagePartNumbers | xargs)
+        needs=$(imagePartNeeds)
+    fi
+    if imageFits "$bytes"; then
+        if needsSmallerGPT "$bytes"; then
+            smallerGPT="/tmp/d1.smaller.mbr"
+            writeSmallerGPT || handleError "Could not make a partition table with smaller LVM partitions for the disk $hd. No disk was erased. (${FUNCNAME[0]})"
+        fi
+        lost=$(lostParts "$bytes")
+        text="The disk $hd is too small for all partitions of the image $img.$lost"
+        if [[ -z $lost ]]; then
+            # Windows makes hiberfil.sys (40% of the memory) and its page file again at its
+            # first start. It did not start on a disk with only the room of the image
+            [[ $imgType == [Nn] && $imgPartitionType == all && $osClass == @(vista|win7|winmodern|winother) ]] || return 0
+            # Windows ran with the captured sizes, also when its partition was not made smaller
+            [[ $bytes -ge $(imageDiskNeed 1) ]] && return 0
+            room=$(awk '/^MemTotal:/ { printf "%.0f", $2 * 512; exit }' /proc/meminfo)
+            [[ $room =~ ^[1-9][0-9]*$ ]] || return 0
+            [[ $bytes -gt $room ]] && imageFits $((bytes - room)) && return 0
+            text="The disk $hd is only just large enough for the image $img. Windows needs about $((room / 1048576)) MiB of free space for its page file and its hibernation file, and may not start. Use a larger disk if it does not."
+        fi
+        echo " * Warning: $text"
+        reportToServer warning "$text"
+        return 0
+    fi
+    # The smallest disk that fits, with all partitions, in MiB. None: the size is not the
+    # problem
+    low=$((bytes / 1048576))
+    high=$((low + 1))
+    until imageFits $((high * 1048576)) && [[ -z $(lostParts $((high * 1048576))) ]]; do
+        high=$((high * 2))
+        [[ $high -gt 1073741824 ]] && return 0
+    done
+    while [[ $((high - low)) -gt 1 ]]; do
+        middle=$(((low + high) / 2))
+        imageFits $((middle * 1048576)) && [[ -z $(lostParts $((middle * 1048576))) ]] && high=$middle || low=$middle
+    done
+    # Resizable: the files fit on that size with little room. Windows makes its page file and
+    # hiberfil.sys again at its first start, and did not start on a disk of exactly that size
+    [[ $imgType == [Nn] ]] && text=" The operating system needs free space on top of that to start."
+    handleError "The disk $hd is too small for the image. It has $((bytes / 1048576)) MiB, and the image needs at least $high MiB.$text Use a larger disk. No disk was erased. (${FUNCNAME[0]})"
+}
+# The next functions share the variables of checkImageFits
+#
+# Whether the deploy of the image can work on a disk of a size. The steps are:
+#   1. The table of the image goes on the disk. GPT: sgdisk refuses it when the disk is
+#      too small, also with the smaller LVM partitions of needsSmallerGPT. MBR: see
+#      lostParts. A resizable MBR image gets its table in step 2.
+#   2. Resizable: the partitions are fitted to the disk (fillDiskWithPartitions).
+#   3. partclone refuses a partition that is smaller than the one that it captured. The
+#      kernel cuts an MBR partition at the end of the disk. FOS writes nothing to an
+#      extended partition: an old image can have a file for it.
+#   4. A deploy that restores no partition is an error.
+#
+# $1 is the size in bytes
+imageFits() {
+    local made=""
+    [[ $1 -ge $need || $1 == "${size[1]}" ]] || needsSmallerGPT "$1" || return 1
+    if [[ $imgType == mps && $table_type == GPT ]]; then
+        # Not d1.partitions: it has the old sizes when the image was Resizable at the capture
+        made="$table"
+    else
+        made=$(deployTable "$hd" 1 "$1") || return 1
+    fi
+    awk -F'[=, ]+' -v needs="$needs" -v sector="$sector" -v sectors="$(($1 / sector))" -v type="$imgType" -v last="$last" -v files=" $files " '
+        BEGIN {
+            none = files ~ /[0-9]/
+            count = split(needs, list, /[ :\n]+/)
+            for (i = 1; i < count; i += 2) least[list[i]] = list[i + 1]
+        }
+        /start=/ {
+            # The name of a partition can have any word in it
+            sub(/, name=.*/, "")
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            kind = ""
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size") end = start + $(i + 1)
+                if ($i == "type") kind = $(i + 1)
+            }
+            restored = index(files, " " part " ")
+            # It can be anywhere in the extended partition, see last
+            if (extended && restored && part + 0 > last) none = 0
+            if (start >= sectors) {
+                if (type != "mps") small = 1
+                next
+            }
+            if (end > sectors) end = sectors
+            if (kind == "5" || kind == "f" || kind == "85") {
+                extended = 1
+                next
+            }
+            if (restored) none = 0
+            if (part + 0 > last) next
+            if (part in least && (end - start) * sector < least[part]) small = 1
+        }
+        END { exit small || none }' <<< "$made"
+}
+# Whether a disk is too small for the GPT in d1.mbr, and large enough for the one with the
+# smaller LVM partitions
+#
+# $1 is the size in bytes
+needsSmallerGPT() {
+    [[ $1 -lt $need && $1 != "${size[1]}" && $smallerNeed -gt 0 && $1 -ge $smallerNeed ]]
+}
+# Prints $table, in which each LVM partition has the size of the minimum table when that is
+# smaller. A LUKS partition, and one without a sidecar, keep their size.
+smallerLVMTable() {
+    local number="" lvm=""
+    for number in $(imagePartNumbers); do
+        [[ $(head -n 1 "$imagePath/d1p$number.lvm" 2>/dev/null) == LVMFORMAT* ]] && lvm="$lvm $number"
+    done
+    awk -F'[=, ]+' -v lvm="$lvm " '
+        /start=/ {
+            text = $0
+            # The name of a partition can have any word in it
+            sub(/, name=.*/, "")
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            for (i = 1; i < NF; i++) if ($i == "size") sectors = $(i + 1) + 0
+            $0 = text
+            if (FILENAME == ARGV[1]) least[part] = sectors
+            else if (index(lvm, " " part " ") && least[part] > 0 && least[part] < sectors) sub(/size=.*/, "size=" least[part])
+        }
+        FILENAME != ARGV[1]
+    ' "$sfdiskminimumpartitionfilename" <(echo "$table")
+}
+# Writes $smallerGPT: d1.mbr with the partition sizes of $smaller. For the layout, see
+# gptBackupTable. The rest of the file stays as it is. Not with sgdisk: in a file it knows
+# only sectors of 512 bytes, and these are only numbers of sectors.
+writeSmallerGPT() {
+    local part="" start="" sectors="" entries="" sum="" header="" length="" own=""
+    cp "$imagePath/d1.mbr" "$smallerGPT" || return 1
+    while read -r part start sectors; do
+        writeNumber "$smallerGPT" $((1536 + (part - 1) * 128 + 40)) 8 $((start + sectors - 1)) || return 1
+    done < <(sed -n 's#^/dev/sda\([0-9]*\) : start=\([0-9]*\), size=\([0-9]*\)$#\1 \2 \3#p' <<< "$smaller")
+    entries=$(od -An -tu4 -j592 -N4 "$smallerGPT")
+    sum=$(tail -c +1537 "$smallerGPT" | head -c $((entries * 128)) | crcNumber)
+    [[ -n $sum ]] || return 1
+    # The header and its copy have the checksum of the entries, and one of their own, which
+    # counts as 0 in it
+    for header in 512 1024; do
+        writeNumber "$smallerGPT" $((header + 88)) 4 "$sum" && writeNumber "$smallerGPT" $((header + 16)) 4 0 || return 1
+        length=$(od -An -tu4 -j$((header + 12)) -N4 "$smallerGPT")
+        own=$(tail -c +$((header + 1)) "$smallerGPT" | head -c $((length)) | crcNumber)
+        [[ -n $own ]] && writeNumber "$smallerGPT" $((header + 16)) 4 "$own" || return 1
+    done
+    [[ $(gptBackupTable "$smallerGPT") == "$smaller" ]]
+}
+# Prints the CRC32 of stdin as a number. gzip has it in the last 8 bytes of its output
+crcNumber() {
+    gzip -c | tail -c 8 | od -An -tu4 -N4
+}
+# Writes a number into a file, the lowest byte first
+#
+# $1 is the file
+# $2 is the offset
+# $3 is how many bytes it has
+# $4 is the number
+writeNumber() {
+    local text="" byte="" i=0
+    for ((i = 0; i < $3; i++)); do
+        printf -v byte '\\x%02x' $(($4 >> 8 * i & 255))
+        text="$text$byte"
+    done
+    printf '%b' "$text" | dd of="$1" bs=1 seek="$2" conv=notrunc >/dev/null 2>&1
+    return ${PIPESTATUS[1]}
+}
+# Prints a sentence with the partitions that a disk does not get because it is too small,
+# and one with those that it perhaps does not get, see last. The deploy goes on without
+# them. Only an MBR image that is not resizable can lose one: the kernel leaves out a
+# partition that starts behind the end of the disk.
+#
+# $1 is the size in bytes
+lostParts() {
+    [[ $imgType == mps && $table_type == MBR ]] || return 0
+    awk -F'[=, ]+' -v sectors="$(($1 / sector))" -v last="$last" '
+        /start=/ {
+            part = $1
+            sub(/.*[^0-9]/, "", part)
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size" && start + $(i + 1) > sectors) cut = 1
+                if ($i == "type" && $(i + 1) ~ /^(5|f|85)$/ && start < sectors) extended = 1
+            }
+            parts[++count] = part
+            behind[count] = start >= sectors
+        }
+        END {
+            for (i = 1; i <= count; i++) {
+                if (cut && extended && parts[i] + 0 > last) perhaps = perhaps ", partition " parts[i]
+                else if (behind[i]) lost = lost ", partition " parts[i]
+            }
+            if (lost) printf " These will not exist on it: %s.", substr(lost, 3)
+            if (perhaps) printf " These may not exist on it: %s.", substr(perhaps, 3)
+        }' "$sfdiskoriginalpartitionfilename"
+}
+# Prints the partition table that a deploy makes on a disk. Returns non-zero when the
+# partitions do not fit. Reads only.
+#
+# $1 is the disk
+# $2 is the disk number of the image
+# $3 is the size of the disk in bytes, when it is not the real one
+deployTable() {
+    local disk="$1" # processSfdisk reads it
+    local bytes="$3"
+    local sector="" fixed="" fixed_size_file=""
+    local sfdiskminimumpartitionfilename=""
+    local sfdiskoriginalpartitionfilename=""
+    sfdiskOriginalPartitionFileName "$imagePath" "$2"
+    if [[ $imgType != [Nn] ]]; then
+        cat "$sfdiskoriginalpartitionfilename" 2>/dev/null
+        return
+    fi
+    [[ -n $bytes ]] || bytes=$(blockdev --getsize64 "$disk")
+    sector=$(imageSectorSize "$imagePath" "$2")
+    # The same choice of files as in fillDiskWithPartitions, which runs after the erase
+    fixedSizePartitionsFileName "$imagePath" "$2"
+    [[ -r $fixed_size_file ]] && fixed=$(tr -d '\0' < "$fixed_size_file")
+    sfdiskMinimumPartitionFileName "$imagePath" "$2"
+    [[ -r $sfdiskminimumpartitionfilename ]] || sfdiskminimumpartitionfilename="$sfdiskoriginalpartitionfilename"
+    (
+        # processSfdisk asks for the disk as it is after the erase. An NVMe disk can get
+        # the sector size of the image then
+        blockdev() {
+            case $1 in
+                --getsz) echo $((bytes / 512)) ;;
+                --getss) echo "${sector:-$(command blockdev "$@")}" ;;
+                *) command blockdev "$@" ;;
+            esac
+        }
+        processSfdisk "$sfdiskminimumpartitionfilename" filldisk "$disk" "$((bytes / 512))" "$fixed" "$sfdiskoriginalpartitionfilename"
+    )
+}
+# Prints the GPT in d1.mbr as sfdisk does, and the size of the captured disk. The file has
+# the MBR, the header and its copy, a sector of 512 bytes each, and then the entries of 128
+# bytes. An entry without a type is not in use, whatever else it has. It prints nothing for
+# another kind of file, so that the need is 0.
+#
+# $1 is d1.mbr, or its copy
+gptBackupTable() {
+    od -An -v -tu8 -w8 -j512 "$1" | awk -v sector="$sector" '
+        NR == 5 { old = $1 + 1 }
+        NR == 6 { first = $1 }
+        # The number of entries and the size of one, 4 bytes each
+        NR == 11 { count = $1 % 2 ^ 32; if (int($1 / 2 ^ 32) != 128) exit }
+        NR > 11 && NR > 128 + count * 16 { exit }
+        NR > 128 {
+            word = (NR - 129) % 16
+            if (word == 0) used = $1 != 0
+            if (word == 1 && $1 != 0) used = 1
+            if (word == 4) start = $1
+            if (word == 5 && used) parts = parts sprintf("/dev/sda%d : start=%.0f, size=%.0f\n", (NR - 129) / 16 + 1, start, $1 + 1 - start)
+        }
+        END {
+            if (parts) printf "label: gpt\nold-size: %.0f\nsector-size: %d\nfirst-lba: %.0f\n%s", old * sector, sector, first, parts
+        }'
+}
+# Prints the numbers of the partitions that the image has a file for
+imagePartNumbers() {
+    ls "$imagePath" | sed -n 's/^d1p\([0-9]\+\)\.\(img\|lvm\).*/\1/p' | sort -un
+}
+# Prints <partition number>:<bytes> for each partition of the image whose smallest size
+# is known: from the sidecar of LVM, or from the header of partclone. A partition that is
+# not in the list has no known size.
+imagePartNeeds() {
+    local number="" bytes="" split="" begin=$SECONDS left=0
+    local files=() reader=()
+    # As in writeImage. Partimage has no such header
+    case ${imgLegacy:-$imgFormat} in
+        5|6) reader=(zstdmt -dc) ;;
+        3|4) reader=(cat) ;;
+        0|2) reader=(pigz -dc) ;;
+    esac
+    # As in restorePartition, which decides on the files
+    [[ $imgFormat -eq 6 || $imgFormat -eq 4 || $imgFormat -eq 2 ]] && split='*'
+    for number in $(imagePartNumbers); do
+        bytes=""
+        # The nodes have 10 seconds for all partitions together
+        left=$((10 - SECONDS + begin))
+        [[ $left -gt 0 ]] || ! contentOn || reader=()
+        files=("$imagePath/d1p$number.img"$split)
+        if [[ -r $imagePath/d1p$number.lvm ]]; then
+            [[ $(head -n 1 "$imagePath/d1p$number.lvm") == LVMFORMAT* ]] && bytes=$(lvmMinSectors "$imagePath/d1p$number.lvm")
+            [[ -n $bytes ]] && bytes=$((bytes * 512))
+        elif [[ -e ${files[0]} && ${#reader[@]} -gt 0 ]]; then
+            bytes=$(imageStart "${files[@]}" 2>/dev/null | "${reader[@]}" 2>/dev/null | partcloneSize)
+            # A node that did not answer gets no other request
+            [[ -z $bytes ]] && contentOn && reader=()
+        fi
+        [[ -n $bytes ]] && echo "$number:$bytes"
+    done
+}
+# Writes the image of a partition to stdout. The reader needs only the start and closes the
+# pipe. Over HTTPS the files are not here, so the node sends the first one. The token
+# allows any number of requests, and the deploy asks for the file again. It uses $left of
+# imagePartNeeds.
+#
+# $@ are the files
+imageStart() {
+    if contentOn; then
+        fog.curl --node-pin "$ctPin" -sf --max-time "$left" -H @/tmp/fogcontent.hdr "$(contentFileUrl "${1##*/}")"
+    else
+        cat "$@"
+    fi
+}
+# Prints the size in bytes that partclone wants for the image on stdin. Not from
+# partclone.info: it rounds up to a whole block, and the last block of an NTFS partition
+# is often not whole. The header has the size at byte 52. In the old version 1 it is at
+# byte 40. partclone lowers it there to the blocks: their size, at byte 36, times their
+# number, at byte 48.
+partcloneSize() {
+    od -An -v -tu1 -w64 -N64 | awk '
+        function number(at, count,    value) {
+            for (value = 0; count > 0; count--) value = value * 256 + $(at + count)
+            return value
+        }
+        NF == 64 {
+            for (i = 1; i <= 34; i++) text = text ($i ? sprintf("%c", $i) : " ")
+            if (substr(text, 1, 15) != "partclone-image") exit
+            if (substr(text, 31) == "0002") printf "%.0f\n", number(52, 8)
+            if (substr(text, 31) == "0001") {
+                size = number(40, 8)
+                blocks = number(36, 4) * number(48, 8)
+                printf "%.0f\n", (size && size < blocks ? size : blocks)
+            }
+        }'
+}
+# Whether the image has a file with a partition for the deploy to restore
+#
+# $1 is the disk number
+hasImageFile() {
+    local parts="*"
+    local lvmfilename=""
+    [[ $imgPartitionType != all ]] && parts="$imgPartitionType"
+    lvmFileName "$imagePath" "$1" "$parts"
+    ls "$imagePath"/d$1p$parts.img* "$imagePath"/${lvmfilename##*/} 2>/dev/null | grep -q .
+}
+# Whether the image has a swap area for the deploy to make again. It has no file with
+# the partition, only the UUID.
+#
+# $1 is the disk number
+hasImageSwap() {
+    local swapuuidfilename=""
+    swapUUIDFileName "$imagePath" "$1"
+    awk -v part="$imgPartitionType" 'part == "all" || $1 == part { found = 1 } END { exit !found }' "$swapuuidfilename" 2>/dev/null
+}
+# Stops when the image has nothing for a disk that the deploy would erase
+checkImageDiskFiles() {
+    local number=""
+    local mbr=""
+    local found=""
+    for ((number = 1; number <= ${#target[@]}; number++)); do
+        # It stops when there is no file and FOS has no default MBR
+        [[ $nombr -eq 1 ]] || MBRFileName "$imagePath" "$number" mbr
+        [[ $imgPartitionType == mbr ]] && continue
+        if hasImageFile "$number"; then
+            found=1
+        elif hasImageSwap "$number"; then
+            continue
+        elif [[ $imgPartitionType == all ]]; then
+            handleError "The image $img has no file with any partition of disk $number. No change was made to any disk. Capture the image again. (${FUNCNAME[0]})"
+        else
+            echo " * Disk $number of the image has no partition $imgPartitionType. FOS writes nothing to ${target[number]}."
+        fi
+    done
+    [[ -n $found || $imgPartitionType == mbr ]] && return 0
+    [[ $imgPartitionType == all ]] && found="a partition" || found="partition $imgPartitionType"
+    handleError "The image $img has no file with $found for the disks of this computer. No change was made to any disk. (${FUNCNAME[0]})"
+}
+# Stops the deploy, with a list of the disks and what to do. handleError prints about
+# 14 more lines, so only four disks: the first line stays on a console of 25 lines.
+# The disks that are the reason come first.
+imageDisksError() {
+    local text="FOS cannot tell which disk is for which disk of the image $img."
+    local help="Disconnect the disks that are not in the image. Or name"
+    local list="" state="" word="\n   Image:" reasons=() others=()
+    for ((i = 1; i <= count && i <= 4; i++)); do
+        list="$list$word disk $i $(imageDiskSize "$i") (${target[i]:-no match})"
+        word=","
+    done
+    [[ $count -gt 4 ]] && list="$list, and $((count - 4)) more"
+    for d in $disks; do
+        [[ $d =~ mmcblk[0-9]+boot[0-9]+ ]] && continue
+        state="no match"
+        [[ -n $internal ]] && isRemovableDisk "$d" && state="USB or removable, not used"
+        for ((i = 1; i <= count; i++)); do
+            [[ $state == USB* && -n $(disksOfSize "$i" "$d") ]] && state="USB or removable, the same size as disk $i"
+            [[ ${target[i]} == "$d" ]] || continue
+            state="for disk $i"
+            diskFits "$i" "$d" && continue
+            state="too small for disk $i"
+            text="A disk of this computer is too small for its disk of the image $img."
+            help="Connect a larger disk. Or name"
+        done
+        if [[ $state == @("no match"|"too small"*|*"the same size"*) ]]; then
+            reasons[${#reasons[@]}]="$(diskLabel "$d"): $state"
+        else
+            others[${#others[@]}]="$(diskLabel "$d"): $state"
+        fi
+    done
+    reasons=("${reasons[@]}" "${others[@]}")
+    list="$list$(printf '\\n   %s' "${reasons[@]:0:4}")"
+    [[ ${#reasons[@]} -gt 4 ]] && list="$list\n   and $((${#reasons[@]} - 4)) more"
+    handleError "$text No change was made to any disk.$list\n   $help the right disks in order, with commas, in the Host Primary Disk field of the host."
+}
 # Finds the hard drive info and set's up the type
 findHDDInfo() {
     dots "Looking for Hard Disk(s)"
@@ -4636,12 +6997,15 @@ reportToServer() {
     [[ -z $web ]] && return 0
     # An unregistered or pending host has a hostless task that the server finds
     # by its boot token, so the report names the task the same way.
-    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+    # curl reads the token from the pipe below, so that it is no argument.
+    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode fogtoken@-)
+    local -a transport=()
+    serverTransport
     # printf %b first so the "\n" the callers embed in their message becomes a
     # real newline; the server flattens control characters back to spaces, and
     # would otherwise be handed the two literal characters.
     report=$(printf '%b' "$str" 2>/dev/null) || report="$str"
-    fog.curl -Ls --max-time 5 \
+    printf '%s' "${fogtoken-}" | fog.curl "${transport[@]}" --max-time 5 \
         --data-urlencode "mac=$mac" \
         --data-urlencode "sysuuid=$sysuuid" \
         --data-urlencode "type=$type" \
@@ -4650,6 +7014,17 @@ reportToServer() {
         "${tokenArg[@]}" \
         "${web}service/taskerror.php" &>/dev/null || :
     return 0
+}
+# Sets the caller's array transport: how curl may reach the FOG server. A
+# temporary firmware task sends its boot proof with every request, so it follows
+# no redirect. One that can write firmware, or that confirms a write, also needs
+# HTTPS with a certificate that verifies. Every other task is as before.
+serverTransport() {
+    case ${fwmaintenance-} in
+        '') transport=(-Ls) ;;
+        update|verify) transport=(--strict --proto '=https' -s) ;;
+        *) transport=(-s) ;;
+    esac
 }
 # Calls a FOG service endpoint and says what actually came back.
 #
@@ -4683,6 +7058,9 @@ reportToServer() {
 #                   header is absent or not 0/1 (fogproject#2286)
 #   serverNext    "firmware" from the X-FOG-Next response header, "" when the
 #                 header is absent or names anything else (fogproject#3147)
+#   serverTask    "none" from the X-FOG-Task response header: the server has
+#                 no active task for this computer. "" for any other value,
+#                 and for a failed call
 #
 # GET when $2 is omitted or empty, POST otherwise -- the two are the same
 # exchange and splitting them would duplicate all of the parsing below.
@@ -4691,10 +7069,13 @@ reportToServer() {
 # body and the description, and `x=$(callServer ...)` runs in a subshell where
 # every variable it set is discarded. Call it directly and read the three.
 #
+# The data goes to curl on stdin, because any program can read the arguments of
+# another one in /proc, and the data can hold a token or a password. Data that
+# starts with "@" names a file, which curl reads.
+#
 # $1 is the URL
-# $2 is the already-encoded post data, or empty for a GET
+# $2 is the already-encoded post data, "@<file>", or empty for a GET
 # $3 optionally bounds the curl transfer in seconds
-# $4 "stdin" keeps sensitive POST data out of curl argv
 callServer() {
     local url="$1"
     # +x and export -n: see contentRefetch(). The data and the reply can hold a
@@ -4709,25 +7090,25 @@ callServer() {
     serverBody=""
     serverStatus="000"
     serverReason=""
-    local -a transport=(-Ls)
-    if [[ ${fwmaintenance-} == update || ${fwmaintenance-} == verify ]]; then
-        transport=(--strict --proto '=https' -s)
-    fi
+    local -a transport=()
+    serverTransport
     # The task's CURRENT shutdown flag, from the X-FOG-Shutdown response header
     # (fogproject#2286). "" when the server sent none (an old server) or sent
     # anything but 0 or 1. fog.imgcomplete hands it to S99fog.
     serverShutdown=""
     # The task that the server queued behind the one that just completed.
     serverNext=""
-    # The write-out appends three lines after the body: two header values, then
+    # A missing task, as the server names it. checkin() counts these.
+    serverTask=""
+    # The write-out appends four lines after the body: three header values, then
     # the status. %header{} prints nothing when the header is absent, so the line
     # is still there, empty, and the status stays the last field.
-    if [[ -n $data && ${4-} == stdin ]]; then
-        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
+    if [[ $data == @* ]]; then
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     elif [[ -n $data ]]; then
-        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     else
-        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     serverCurlRc=$rc
@@ -4742,12 +7123,17 @@ callServer() {
     fi
     serverStatus="${raw##*$'\n'}"
     serverBody="${raw%$'\n'*}"
-    # The header values are the last two lines left of the body; the body itself
+    # The header values are the last three lines left of the body; the body itself
     # may hold newlines, so peel from the end only.
     serverShutdown="${serverBody##*$'\n'}"
     serverBody="${serverBody%$'\n'*}"
     serverNext="${serverBody##*$'\n'}"
     serverBody="${serverBody%$'\n'*}"
+    serverTask="${serverBody##*$'\n'}"
+    serverBody="${serverBody%$'\n'*}"
+    # The server sets the header before it looks the task up, so an error reply
+    # can carry it. That is not a missing task.
+    [[ $serverTask == none && $serverStatus -lt 400 ]] || serverTask=""
     # Only 0 and 1 mean anything. Whitespace or a CR from the header is dropped
     # by the match failing, which leaves "" (no change to the shutdown choice).
     [[ $serverShutdown == [01] ]] || serverShutdown=""
@@ -5118,7 +7504,28 @@ reportTokenField() {
 loadTaskInfo() {
     [[ $taskinfo == 1 && $boottype != usb && -n $web ]] || return 0
     local up=""
-    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars /tmp/fogcontentup.vars /tmp/fogcontentup.asked
+    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars /tmp/fogcontentup.vars /tmp/fogcontentup.asked /tmp/fogcontentup.ended
+    contentUpWanted && up="up"
+    if readTaskInfo "$up"; then
+        echo " * Task settings read from the server"
+    else
+        echo " * Could not read the task settings from the server; using the boot settings"
+        # Nothing was posted, so this boot got no token. But an earlier boot of
+        # the task can have left one, and then an NFS capture would be lost. So
+        # fog.upload asks again (contentUpAskAgain()).
+        [[ -n $up && ! -e /tmp/fogcontentup.asked ]] && echo "boot" > /tmp/fogcontentup.ended
+    fi
+    return 0
+}
+# Asks hostinfo.php for the task settings and installs a good reply in
+# /tmp/hinfo.continue. Shared by loadTaskInfo() and contentUpAskAgain(), so a
+# later capture handles the reply as the boot does. Returns 1 without a good
+# reply, and leaves /tmp/hinfo.continue as it was.
+#
+# $1 is "up" to ask for the capture upload token too (optional)
+readTaskInfo() {
+    local up=""
+    local rc=1
     # taskinfo=1 tells hostinfo.php that this boot came through the boot menu.
     # It then answers with the storage node that boot recorded, and does not
     # ask the plugins again. A same-boot registration does not send it.
@@ -5126,25 +7533,44 @@ loadTaskInfo() {
     # server sends them empty without it. This reply goes through
     # writeHostInfoOverride(), which keeps them out of hinfo.continue.
     # contentup=1 asks for the capture upload token (fogproject#3028). This is
-    # the only call that sends it: each send mints a new token and ends the one
+    # the only line that sends it: each send mints a new token and ends the one
     # in use, and when the server minted one, it moves the capture only from
-    # the HTTPS staging folder. So this is the one call of the boot, with no
-    # repeat. A call that failed after the post leaves /tmp/fogcontentup.asked,
-    # and fog.upload then stops the task: the server may have minted a token,
-    # and an NFS capture would never be moved into place. The stop is not
-    # here, because handleError() at this level ends S99fog before its reboot.
-    contentUpWanted && up="&contentup=1"
+    # the HTTPS staging folder. So it is sent once at boot and once before each
+    # later capture of the boot, with no repeat. A call that failed after the
+    # post leaves /tmp/fogcontentup.asked, and fog.upload then stops the task:
+    # the server may have minted a token, and an NFS capture would never be
+    # moved into place. The stop is not here, because handleError() at the
+    # level of loadTaskInfo() ends S99fog before its reboot.
+    [[ $1 == up ]] && up="&contentup=1"
     if fetchHostInfo strict "&taskinfo=1&content=1$up" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
         writeHostInfoOverride
         rm -f /tmp/fogcontentup.asked
-        echo " * Task settings read from the server"
+        rc=0
     else
         # A reply that failed halfway never leaves an upload token behind.
-        rm -f /tmp/fogcontentup.vars /tmp/hinfo.txt
-        echo " * Could not read the task settings from the server; using the boot settings"
+        rm -f /tmp/fogcontentup.vars
     fi
     rm -f /tmp/hinfo.txt
-    return 0
+    return $rc
+}
+# Gets new upload settings for a capture that is started again in the same boot
+# (a debug task). contentCleanup() removed the old ones, and the server can
+# still hold their token: an NFS capture would be lost, or a partial HTTPS
+# capture would replace the good image. The new request makes the server mint a
+# new token, or clear the old one, so HTTPS with an offer and NFS without one
+# are both right after it. fog.upload runs it before readContentUpVars().
+#
+# A first capture has a marker only when the request at boot failed before its
+# post; the marker then holds "boot". When the second request fails there too,
+# the capture uses NFS as before: a key failure never stops a first capture.
+# A request that fails after the post stops it in readContentUpVars().
+#
+# The marker goes last: a failed or interrupted request leaves it, and the next
+# run asks again.
+contentUpAskAgain() {
+    [[ -e /tmp/fogcontentup.ended ]] || return 0
+    readTaskInfo up || [[ $(< /tmp/fogcontentup.ended) == boot ]] || handleError "FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again."
+    rm -f /tmp/fogcontentup.ended
 }
 # True when storage= starts with a dotted IPv4 address, <address>:/images/...
 storageIsIPv4() {
@@ -5314,8 +7740,7 @@ installDebugSshKeys() {
 # replaces it. So /tmp/fogreport.vars stays until a complete one arrives, and a
 # request with no complete reply is made again, four times in all: a reply that
 # was cut off counts as none. Every complete reply is final, also an HTTP error:
-# 409 is the server's refusal. That body goes in on stdin, so the token is in no
-# argument list.
+# 409 is the server's refusal.
 #
 # $1 is "strict" or empty
 # $2 is extra post data for hostinfo.php, starting with "&" (optional)
@@ -5365,7 +7790,7 @@ fetchHostInfo() {
             up="up"
             rm -f /tmp/fogcontentup.vars
             # Set before the post: from here on the server may mint a token.
-            # loadTaskInfo() removes it once the reply is read; fog.upload stops
+            # readTaskInfo() removes it once the reply is read; fog.upload stops
             # the task while it is left (readContentUpVars()).
             : > /tmp/fogcontentup.asked
         fi
@@ -5375,12 +7800,9 @@ fetchHostInfo() {
             # keeps that. This one can hold the token.
             local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
             local flags=-Ls
-            local -a body=(--data "$post")
-            if [[ $admission -eq 1 ]]; then
-                flags=-fLs
-                body=(--data-binary @-)
-            fi
-            fog.curl "$flags" -o /tmp/hinfo.txt "${body[@]}" "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
+            [[ $admission -eq 1 ]] && flags=-fLs
+            # On stdin, so the tokens are in no argument list
+            fog.curl "$flags" -o /tmp/hinfo.txt --data-binary @- "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
             rc=$?
             if [[ $admission -eq 1 ]]; then
                 hostInfoReplied $rc || exit $rc
@@ -5496,6 +7918,14 @@ removeFosSecrets() {
     rm -f /tmp/fogsecrets.vars /tmp/fogsecrets.raw
     return 0
 }
+# Puts the terminal back in its normal modes. partclone turns off onlcr, icanon
+# and echo, and leaves them off when a broken pipe ends it. The lines of the
+# error screen then start where the line before them ended. stdin can be a pipe
+# (the loops over logical volumes), so the console gets it too. No terminal is
+# not an error.
+resetTerminal() {
+    { stty sane; stty sane </dev/console; } >/dev/null 2>&1 || :
+}
 # Prints an error with visible information
 #
 # $1 is the string to inform what went wrong
@@ -5503,10 +7933,17 @@ handleError() {
     local str="$1"
     local parts=""
     local part=""
+    # First of all, so nothing below can show or send a passphrase
+    forgetLuksPass
+    # S99fog reads it for its last line
+    touch /tmp/fog.error 2>/dev/null || :
+    resetTerminal
     # A dots() line is still open: close it so the banner starts on its own line.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
-    # An open clear key mapping keeps the disk busy
+    # An open layer or mapping keeps the disk busy
+    closeLayer
     closeClearKeyPart
+    closeLuks
     # Before the hybrid MBR: sfdisk writes the MBR of a GPT disk too.
     restoreSourceTableOnError
     # fos#283: put back a hybrid MBR that a resizable capture made protective
@@ -5527,24 +7964,8 @@ handleError() {
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'
-    #
-    # expand the file systems in the restored partitions
-    #
-    # Windows 7, 8, 8.1:
-    # Windows 2000/XP, Vista:
-    # Linux:
-    if [[ -n $2 ]]; then
-        case $osClass in
-            xp|vista|winother|win7|winmodern|linux)
-                if [[ -n "$hd" ]]; then
-                    getPartitions "$hd"
-                    for part in $parts; do
-                        expandPartition "$part"
-                    done
-                fi
-                ;;
-        esac
-    fi
+    # The source of a resizable capture: after the message, because it is slow
+    growSourceBackOnError
     # Last, so it is still on the screen while the computer waits (fogproject#4012).
     printClientAddresses
     if [[ -z $isdebug ]]; then
@@ -5564,6 +7985,7 @@ handleError() {
 # $1 The string to inform the user what the problem is
 handleWarning() {
     local str="$1"
+    resetTerminal
     # A dots() line is still open: close it so the banner starts on its own line.
     # The task goes on after a warning, so the line reads Warning, not Failed.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Warning"
@@ -5697,6 +8119,15 @@ uploadFormatContent() {
     ) &
     formatPID=$!
 }
+# Prints a number of logical sectors, as sfdisk counts them, in blocks of 512
+# bytes, as dd counts them here. Returns 1 when the sector size is not known.
+#
+# $1 is the number of sectors
+# $2 is the size of a logical sector in bytes
+sectorsToBlocks() {
+    [[ $2 =~ ^[1-9][0-9]*$ ]] || return 1
+    echo $(($1 * $2 / 512))
+}
 # Thank you, fractal13 Code Base
 #
 # Save enough MBR and embedding area to capture all of GRUB
@@ -5718,6 +8149,9 @@ uploadFormatContent() {
 # $2 is the disk number
 # $3 is the image path to save the file to.
 # $4 is the determinator of sgdisk use or not
+#
+# Leaves the table in $sfdiskTable, for a caller that saves it too. It is empty
+# for a disk on which the kernel has no partitions.
 saveGRUB() {
     local disk="$1"
     local disk_number="$2"
@@ -5726,22 +8160,73 @@ saveGRUB() {
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # A failed read must not look like a disk without partitions: the image would
+    # not have the boot loader
+    local parts=""
+    local table=""
+    sfdiskTable=""
+    getPartitions "$disk"
+    if [[ -n $parts ]]; then
+        readSfdiskTable "$disk"
+        table="$sfdiskTable"
+    else
+        table=$(flock $disk sfdisk -d $disk 2>/dev/null)
+    fi
     # Determine the number of sectors to copy
     # Hack Note: print $4+0 causes the column to be interpretted as a number
     #            so the comma is tossed
-    local count=$(flock $disk sfdisk -d $disk 2>/dev/null | awk '/start=[ ]*[1-9]/{print $4+0}' | sort -n | head -n1)
+    local count=$(echo "$table" | awk '/start=[ ]*[1-9]/{print $4+0}' | sort -n | head -n1)
     local has_grub=$(dd if=$disk bs=512 count=1 2>&1 | grep -i 'grub')
     local hasgrubfilename=""
     if [[ -n $has_grub ]]; then
         hasGrubFileName "$imagePath" "$disk_number" "$sgdisk"
-        touch $hasgrubfilename
+        touch $hasgrubfilename >/dev/null 2>&1 || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
+    fi
+    if [[ -n $count ]]; then
+        # An sfdisk before 2.35 does not print the size
+        local sectorsize=$(echo "$table" | awk '/^sector-size:/{print $2}')
+        [[ -n $sectorsize ]] || sectorsize=$(blockdev --getss $disk 2>/dev/null)
+        count=$(sectorsToBlocks "$count" "$sectorsize")
+        if [[ -z $count ]]; then
+            echo "Failed"
+            debugPause
+            handleError "Could not read the sector size of $disk. Check this disk, or capture with the Raw image type. (${FUNCNAME[0]})"
+        fi
     fi
     # Ensure that no more than 1MiB of data is copied (already have this size used elsewhere)
     [[ $count -gt 2048 ]] && count=2048
-    [[ $count -eq 8 || $count -eq 63 ]] && count=1
     local mbrfilename=""
     MBRFileName "$imagePath" "$disk_number" "mbrfilename" "$sgdisk"
-    dd if=$disk of=$mbrfilename count=$count bs=512 >/dev/null 2>&1
+    # Without a count the disk has no partitions, and there is nothing to save
+    local dderror=""
+    dderror=$(dd if=$disk of=$mbrfilename count=$count bs=512 2>&1 >/dev/null)
+    [[ $? -eq 0 || -z $count ]] && return 0
+    # dd names the side that failed. A source with a bad sector here does not
+    # stop the capture, as before, but says so.
+    [[ $dderror == *"$disk"* ]] || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
+    echo
+    echo " * Could not read all of the boot loader of $disk, so the image does not have all of it. Check this disk."
+}
+# Clears the text "EFI PART" of an old GPT in d<N>.mbr of an MBR disk. The disk
+# keeps it. A deploy of an older FOS takes an image with that text for a GPT one,
+# erases the disk and stops. fixparts removes an
+# old GPT, but it does not run when only this header is left and it is damaged.
+#
+# $1 is the disk
+# $2 is the file
+clearOldGPTText() {
+    [[ $(dd if=$2 bs=1 skip=512 count=8 2>/dev/null | tr -d '\0') == "EFI PART" ]] || return 0
+    dd if=/dev/zero of=$2 bs=1 seek=512 count=8 conv=notrunc,fsync >/dev/null 2>&1 || captureFileFailed "the boot loader" "$1" "$2"
+}
+# Stops a capture that could not write one of the small files of the image
+#
+# $1 is what the file holds
+# $2 is the disk
+# $3 is the file
+captureFileFailed() {
+    echo "Failed"
+    debugPause
+    handleError "Could not save $1 of $2 to $3. Check the free space and the permissions of the image folder. (${FUNCNAME[1]})"
 }
 # Checks for the existence of the grub embedding area in the image directory.
 # Echos 1 for true, and 0 for false.
@@ -5786,8 +8271,23 @@ restoreGRUB() {
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local tmpMBR=""
     MBRFileName "$imagePath" "$disk_number" "tmpMBR" "$sgdisk"
-    local count=$(du -B 512 $tmpMBR | awk '{print $1}')
-    [[ $count -eq 8 || $count -eq 63 ]] && count=1
+    # The size of the file, not the blocks that it uses: a sparse or compressed
+    # file on the share uses fewer, and a file of 512 bytes uses 8.
+    local count=$(stat -c %s $tmpMBR 2>/dev/null)
+    count=$(((count + 511) / 512))
+    # Never into the first partition: a deploy of the MBR only does not write its
+    # data again. The GPT backup in d<N>.mbr has 35 blocks, and a partition can
+    # start at 34. sgdisk reads that backup from the file, not from the disk.
+    local first=$(imageFirstStart "$imagePath" "$disk_number")
+    if [[ -n $first ]]; then
+        first=$(sectorsToBlocks "$first" "$(blockdev --getss $disk 2>/dev/null)")
+        if [[ -z $first ]]; then
+            echo "Failed"
+            debugPause
+            handleError "Could not read the sector size of $disk, so FOS did not write the boot loader. Check this disk. (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+        [[ $count -gt $first ]] && count=$first
+    fi
     dd if=$tmpMBR of=$disk bs=512 count=$count >/dev/null 2>&1
     runPartprobe "$disk"
 }
@@ -5964,6 +8464,12 @@ lvmVgcfgFileName() {
     lvmFileName "$1" "$2" "$3"
     lvmvgcfgfilename="${lvmfilename}.vgcfg"
 }
+# The file system in a LUKS partition
+luksImageFileName() {
+    local lvmfilename=""
+    lvmFileName "$1" "$2" "$3"
+    luksimagefilename="${lvmfilename%.lvm}.luks.img"
+}
 lvmLVImageFileName() {
     local imagePath="$1"  # e.g. /net/dev/foo
     local disk_number="$2"    # e.g. 1
@@ -5974,6 +8480,55 @@ lvmLVImageFileName() {
     [[ -z $part_number ]] && handleError "No partition number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $lv_name ]] && handleError "No logical volume name passed (${FUNCNAME[0]})\n   Args Passed: $*"
     lvmlvimagefilename="$imagePath/d${disk_number}p${part_number}.${lv_name}.img"
+}
+# Saves the partition table of the disk to a file of the image, and reads the
+# file back: on a full share it is empty or cut, and that is no image. A capture
+# of all disks can have a disk without partitions, and its table can be empty.
+#
+# $1 is the disk
+# $2 is the file
+# $3 is the table, when this step has read it already (readSfdiskTable)
+saveImageTable() {
+    local sfdiskTable="$3"
+    local parts=""
+    getPartitions "$1"
+    if [[ -n $sfdiskTable || -n $parts ]]; then
+        [[ -n $sfdiskTable ]] || readSfdiskTable "$1"
+        writeSfdiskTable "$2" || captureFileFailed "the partition table" "$1" "$2"
+        return 0
+    fi
+    flock $1 sfdisk -d $1 2>/dev/null > $2
+    [[ $(flock $1 sfdisk -d $1 2>/dev/null) == "$(cat $2 2>/dev/null)" ]] || captureFileFailed "the partition table" "$1" "$2"
+}
+# Writes the backup of a GPT over the start of d<N>.mbr. The rest of that file
+# must stay: without GRUB, saveGRUB put the sectors before the first partition in
+# it, and a deploy writes them all back (restoreGRUB). sgdisk exits 0 when it
+# cannot write or when a full disk cuts its file, so it writes to RAM first.
+#
+# $1 is the disk
+# $2 is the file
+saveGPTBackup() {
+    local disk="$1"
+    local file="$2"
+    local backup="/tmp/gpt.backup"
+    local entries=""
+    local size=0
+    rm -f $backup >/dev/null 2>&1
+    if sgdisk -b $backup $disk >/dev/null 2>&1; then
+        # Three sectors (the MBR and both headers), then the entries of 128
+        # bytes. The first header has their number at byte 80.
+        entries=$(od -An -tu4 -j592 -N4 $backup 2>/dev/null)
+        size=$(stat -c %s $backup 2>/dev/null)
+    fi
+    if [[ -z $entries || $size -lt $((1536 + entries * 128)) ]]; then
+        echo "Failed"
+        debugPause
+        handleError "Error trying to save GPT partition tables: sgdisk could not read $disk or could not write $backup. (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    # fsync: a full share can report the error late
+    dd if=$backup of=$file bs=512 conv=notrunc,fsync >/dev/null 2>&1
+    [[ $? -eq 0 && $(head -c $size $file 2>/dev/null | md5sum) == "$(md5sum < $backup)" ]] || captureFileFailed "the GPT" "$disk" "$file"
+    rm -f $backup >/dev/null 2>&1
 }
 #
 # Works for MBR/DOS or GPT style partition tables
@@ -6006,6 +8561,7 @@ savePartitionTablesAndBootLoaders() {
     local hasgpt=0
     hasGPT "$disk"
     local have_extended_partition=0  # e.g. 0 or 1-n (extended partition count)
+    local sfdiskTable=""               # saveGRUB reads it, saveImageTable saves it
     local strdots=""
     [[ $hasgpt -eq 0 ]] && have_extended_partition=$(flock $disk sfdisk -l $disk 2>/dev/null | egrep "^${disk}.* (Extended|W95 Ext'd \(LBA\))$" | wc -l)
     runPartprobe "$disk"
@@ -6019,7 +8575,8 @@ savePartitionTablesAndBootLoaders() {
             esac
             dots "$strdots"
             saveGRUB "$disk" "$disk_number" "$imagePath"
-            flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
+            clearOldGPTText "$disk" "$imagePath/d${disk_number}.mbr"
+            saveImageTable "$disk" "$sfdiskfilename" "$sfdiskTable"
             echo "Done"
             debugPause
             [[ $have_extended_partition -ge 1 ]] && saveAllEBRs "$disk" "$disk_number" "$imagePath"
@@ -6028,12 +8585,7 @@ savePartitionTablesAndBootLoaders() {
         1)
             dots "Saving Partition Tables (GPT)"
             saveGRUB "$disk" "$disk_number" "$imagePath" "true"
-            sgdisk -b "$imagePath/d${disk_number}.mbr" $disk >/dev/null 2>&1
-            if [[ ! $? -eq 0 ]]; then
-                echo "Failed"
-                debugPause
-                handleError "Error trying to save GPT partition tables (${FUNCNAME[0]})\n   Args Passed: $*"
-            fi
+            saveGPTBackup "$disk" "$imagePath/d${disk_number}.mbr"
             # fos#283: a hybrid MBR is recorded in d<N>.hybrid, and d<N>.mbr
             # keeps a protective one so a deploy never writes the source's
             # hybrid LBAs. A resizable capture recorded it already.
@@ -6042,8 +8594,10 @@ savePartitionTablesAndBootLoaders() {
             getPartitionTableType "$disk"
             hybridMBRFileName "$imagePath" "$disk_number"
             [[ ! -f $hybridmbrfilename && $table_type == GPT-HYBRID ]] && saveHybridMBR "$disk" "$imagePath" "$disk_number"
-            [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
-            flock $disk sfdisk -d $disk 2>/dev/null > $sfdiskfilename
+            if [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]]; then
+                writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")" || captureFileFailed "the protective MBR" "$disk" "$imagePath/d${disk_number}.mbr"
+            fi
+            saveImageTable "$disk" "$sfdiskfilename" "$sfdiskTable"
             echo "Done"
             ;;
     esac
@@ -6482,32 +9036,63 @@ sectorSizeMismatchHint() {
             ;;
     esac
 }
-# Prints the logical sector size the image's stored partition table records for a
-# disk, or nothing when it records none.
+# Sets $tableFiles to the names of the stored partition tables of a disk: the
+# minimum, the original and the legacy one
 #
 # $1 is the image path
 # $2 is the disk number
-imageSectorSize() {
+storedTableFiles() {
     local sfdiskminimumpartitionfilename=""
     local sfdiskoriginalpartitionfilename=""
     local sfdisklegacyoriginalpartitionfilename=""
     sfdiskMinimumPartitionFileName "$1" "$2"
     sfdiskPartitionFileName "$1" "$2"
     sfdiskLegacyOriginalPartitionFileName "$1" "$2"
+    tableFiles=("$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename")
+}
+# Prints the logical sector size the image's stored partition table records for a
+# disk, or nothing when it records none.
+#
+# $1 is the image path
+# $2 is the disk number
+imageSectorSize() {
+    local tableFiles=()
+    storedTableFiles "$1" "$2"
     local candidate=""
-    for candidate in "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename"; do
+    for candidate in "${tableFiles[@]}"; do
         [[ -r $candidate ]] || continue
         awk '/^sector-size:/{print $2; exit}' "$candidate"
         return
     done
+}
+# Prints the stored partition tables of a disk. A resizable image has two, and the
+# deploy uses both. The legacy file counts only without them, as in the deploy.
+#
+# $1 is the image path
+# $2 is the disk number
+storedTables() {
+    local tableFiles=()
+    storedTableFiles "$1" "$2"
+    local tables=$(cat "${tableFiles[0]}" "${tableFiles[1]}" 2>/dev/null)
+    [[ -n $tables ]] || tables=$(cat "${tableFiles[2]}" 2>/dev/null)
+    echo "$tables"
+}
+# Prints the first start of a partition in the stored tables of a disk, in logical
+# sectors, or nothing when they have none.
+#
+# $1 is the image path
+# $2 is the disk number
+imageFirstStart() {
+    storedTables "$1" "$2" | sed -n 's/^[^,]*start=[ ]*\([1-9][0-9]*\).*$/\1/p' | sort -n | head -n1
 }
 # Refuses a deploy when the target disk's logical sector size does not match the
 # sector size the image was captured with. Partition-table LBA units and
 # filesystem metadata bake in the source disk's logical sector size at capture
 # and are not rewritten on restore, so a mismatch yields an unmountable/
 # unbootable result. The source size is read from the stored sfdisk dump's
-# "sector-size:" line and the target size comes from `blockdev --getss`; we only
-# refuse when both are known and differ. sfdisk did not emit "sector-size:"
+# "sector-size:" line and the target size comes from `blockdev --getss`; we
+# refuse when both are known and differ, and when the target size is not known
+# but the image has a stored partition. sfdisk did not emit "sector-size:"
 # until util-linux 2.35 (~2020), so an older dump (including a genuine 4Kn one)
 # records no source size; there we allow the deploy rather than guess 512 and
 # wrongly refuse a matching 4Kn->4Kn deploy that works today. See
@@ -6521,26 +9106,61 @@ imageSectorSize() {
 # $1 is the disk (e.g. /dev/sda)
 # $2 is the disk number
 # $3 is the image path
+# $4 is "check" to write nothing: an NVMe drive that can be reformatted passes
 validateImageSectorSize() {
     local disk="$1"
     local disk_number="$2"
     local imagePath="$3"
+    local check="$4"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local targetsectorsize=$(blockdev --getss $disk 2>/dev/null)
-    # If the target size can't be read, don't introduce a new failure.
-    [[ -z $targetsectorsize ]] && return 0
+    if [[ ! $targetsectorsize =~ ^[1-9][0-9]*$ ]]; then
+        # restoreGRUB needs the size for the end of the boot loader, and after the
+        # erase it is too late to stop. Without a stored partition it does not.
+        [[ -z $(imageFirstStart "$imagePath" "$disk_number") ]] && return 0
+        handleError "Could not read the sector size of $disk, so FOS did not write to it. Check this disk.${check:+ No disk was erased.} (${FUNCNAME[0]})"
+    fi
     # The source size is only known if the dump recorded it. With no dump, or a
     # pre-util-linux-2.35 dump that has no "sector-size:" line, the source size
     # is unknown; allow the deploy rather than guess and risk a wrong refusal.
     local imagesectorsize=$(imageSectorSize "$imagePath" "$disk_number")
     [[ -z $imagesectorsize ]] && return 0
     if [[ $imagesectorsize -ne $targetsectorsize ]]; then
-        nvmeReformatToSectorSize "$disk" "$imagesectorsize" && return 0
+        if [[ $check == check ]]; then
+            [[ -n $(nvmeMatchingLbaf "$disk" "$imagesectorsize") ]] && return 0
+        else
+            nvmeReformatToSectorSize "$disk" "$imagesectorsize" && return 0
+        fi
         local hint=$(sectorSizeMismatchHint "$disk" "$imagesectorsize" "$targetsectorsize")
         [[ -n $hint ]] && hint="\n   ${hint}"
-        handleError "Sector size mismatch (${FUNCNAME[0]})\n   Image was captured on a disk with ${imagesectorsize}-byte logical sectors, but $disk uses ${targetsectorsize}-byte logical sectors.\n   Partition-table and filesystem geometry cannot be translated between logical sector sizes, so this image cannot be deployed to this disk.${hint}\n   Deploy this image only to a disk with ${imagesectorsize}-byte logical sectors, or capture a new image on a disk with ${targetsectorsize}-byte logical sectors."
+        handleError "Sector size mismatch (${FUNCNAME[0]})\n   Image was captured on a disk with ${imagesectorsize}-byte logical sectors, but $disk uses ${targetsectorsize}-byte logical sectors.\n   Partition-table and filesystem geometry cannot be translated between logical sector sizes, so this image cannot be deployed to this disk.${hint}\n   Deploy this image only to a disk with ${imagesectorsize}-byte logical sectors, or capture a new image on a disk with ${targetsectorsize}-byte logical sectors.${check:+ No disk was erased.}"
+    fi
+}
+# Ends the line of a table that sfdisk did not write. sfdisk refuses a table that
+# ends past the end of the disk, which is normal on a disk that is smaller than the
+# one of the image.
+#
+# $1 is the disk
+# $2 is the file with the table
+tableNotInserted() {
+    local bytes=$(blockdev --getsize64 "$1" 2>/dev/null)
+    local need=$(awk -F'[=, ]+' '
+        /^sector-size:/ { sector = $2 }
+        /start=/ {
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size" && start + $(i + 1) > end) end = start + $(i + 1)
+            }
+        }
+        END { printf "%.0f\n", end * (sector ? sector : 512) }
+    ' "$2" 2>/dev/null)
+    if [[ $bytes =~ ^[1-9][0-9]*$ && ${need:-0} -gt $bytes ]]; then
+        echo "Skipped"
+        echo " * The table of the image ends past the end of this disk."
+    else
+        echo "Failed"
     fi
 }
 # Restores the partition tables and boot loaders
@@ -6582,6 +9202,8 @@ restorePartitionTablesAndBootLoaders() {
         dots "Restoring Partition Tables (GPT)"
         restoreGRUB "$disk" "$disk_number" "$imagePath" "true"
         sgdisk -z $disk >/dev/null 2>&1
+        # Only for an LVM image on a smaller disk, see checkImageFits
+        [[ -n $smallerGPT ]] && tmpMBR="$smallerGPT"
         sgdisk -gl $tmpMBR $disk >/tmp/sgdisk-gl.err 2>&1
         sgdiskexit="$?"
         if [[ ! $sgdiskexit -eq 0 ]]; then
@@ -6623,7 +9245,7 @@ restorePartitionTablesAndBootLoaders() {
                     echo "Done"
                     ;;
                 *)
-                    echo "Failed"
+                    tableNotInserted "$disk" "$sfdiskoriginalpartitionfilename"
                     ;;
             esac
         elif [[ -e $sfdisklegacyoriginalpartitionfilename ]]; then
@@ -6634,7 +9256,7 @@ restorePartitionTablesAndBootLoaders() {
                     echo "Done"
                     ;;
                 *)
-                    echo "Failed"
+                    tableNotInserted "$disk" "$sfdisklegacyoriginalpartitionfilename"
                     ;;
             esac
         else
@@ -6645,6 +9267,139 @@ restorePartitionTablesAndBootLoaders() {
     runPartprobe "$disk"
     majorDebugShowCurrentPartitionTable "$disk" "$disk_number"
     majorDebugPause
+}
+# Capture facts (fogproject#4025): what this capture stored for each partition, for the
+# FOG server to show. Facts are lost before a capture is. So nothing here calls
+# handleError, writes to the image or to a disk, or changes a variable of the capture:
+# the functions with ( ) run in a subshell. The caller does not look at their status.
+#
+# captureFacts has one line for each fact, with a tab between the fields:
+#   disk <number> <bytes>
+#   size <partition> <bytes>
+#   reason <partition> <why it is copied raw>
+#   volume <device of the LVM> <name> <type> <how>
+#   stored <partition> <disk number> <number> <type> <device read> <its type> <how>
+# <type> is that of blkid. <how> is the type of partclone (imager is raw), swap or lvm.
+# The file is there only while no line was lost: a part of the facts would be wrong.
+# captureFacts.post is the field that fog.imgcomplete sends.
+captureFacts="/tmp/capturefacts"
+# At the start of a capture, before the first reason. A debug task can capture again
+resetCaptureFacts() {
+    rm -f "$captureFacts" "$captureFacts.post"
+    : > "$captureFacts"
+} 2>/dev/null
+# Adds one line
+#
+# $@ are the fields
+noteCaptureFact() (
+    [[ -f $captureFacts ]] || exit 0
+    IFS=$'\t'
+    printf '%s\n' "$*" >> "$captureFacts" || rm -f "$captureFacts"
+) 2>/dev/null
+# Prints the type of what is on a device, or nothing
+#
+# $1 is the device
+captureFactType() {
+    blkid -p -s TYPE -o value "$1" 2>/dev/null
+}
+# Notes the size of a disk and of each partition in $parts. Call it before the shrink.
+#
+# $1 is the disk
+# $2 is the disk number of the image
+startCaptureFacts() (
+    [[ -f $captureFacts ]] || exit 0
+    noteCaptureFact disk "$2" "$(blockdev --getsize64 "$1")"
+    for part in $parts; do
+        noteCaptureFact size "$part" "$(blockdev --getsize64 "$part")"
+    done
+) 2>/dev/null
+# Notes why a partition is copied raw. The first reason counts.
+#
+# $1 is the partition
+# $2 is the reason
+rawFact() {
+    noteCaptureFact reason "$1" "${2//[[:cntrl:]]/ }"
+}
+# Notes a partition that is stored. Call it while the device that was read is open.
+#
+# $1 is the partition
+# $2 is the disk number of the image
+# $3 is the device that was read
+# $4 is how: the type of partclone, swap or lvm
+addCaptureFact() (
+    [[ -f $captureFacts ]] || exit 0
+    how="$4"
+    found=$(captureFactType "$1")
+    getPartitionNumber "$1"
+    [[ $how == lvm && -n $lvm_unsupported ]] && how="imager"
+    [[ $found == LVM2_member && $skiplvm -eq 1 ]] && rawFact "$1" "the kernel argument skiplvm=1 is set"
+    noteCaptureFact stored "$1" "$2" "$part_number" "$found" "$3" "$(captureFactType "$3")" "$how"
+) 2>/dev/null
+# Makes the field for the server. Call it while d1.fixed_size_partitions is still there.
+finishCaptureFacts() (
+    [[ -f $captureFacts ]] || exit 0
+    resizable="no"
+    fixed=""
+    if [[ $imgType == [Nn] ]]; then
+        # Without the list, nobody knows which partition keeps its size
+        fixed=$(tr -d '\0' < "$imagePath/d1.fixed_size_partitions") && resizable="yes" || resizable="unknown"
+    fi
+    jq -Rnr --arg resizable "$resizable" --arg fixed "$fixed" '
+        def encryption:
+            if . == "BitLocker" then "bitlocker"
+            elif . == "crypto_LUKS" then "luks"
+            elif IN("ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "ntfs", "exfat", "vfat", "hfsplus", "swap") then "none"
+            else "unknown" end;
+        def bytes: (tonumber? // 0) | if . > 0 then . else null end;
+        [inputs | split("\t")] as $lines
+        | def lines($kind; $key): $lines[] | select(.[0] == $kind and .[1] == $key);
+        {v: 1, disks: [$lines[] | select(.[0] == "disk") | .[1] as $disk | {
+            number: ($disk | tonumber),
+            size: (.[2] | bytes),
+            partitions: ([$lines[] | select(.[0] == "stored" and .[2] == $disk)
+                | . as [$kind, $part, $on, $number, $type, $device, $read, $how]
+                | [lines("volume"; $device)] as $volumes
+                | [$volumes[] | select(.[4] == "imager") | .[2]] as $raw
+                | (if $how == "imager" then "raw"
+                    elif $how == "swap" then "uuid"
+                    elif $how != "lvm" or ($raw | length) == 0 then "used"
+                    elif ($raw | length) == ($volumes | length) then "raw"
+                    else "mixed" end) as $method
+                | (if $type != "LVM2_member" or $how != "lvm" then $type | encryption
+                    else [$volumes[][3] | encryption]
+                        | if any(. == "luks") then "luks"
+                        elif length > 0 and all(. == "none") then "none"
+                        else "unknown" end
+                    end) as $encryption
+                | {
+                    number: ($number | tonumber),
+                    size: ((first(lines("size"; $part) | .[2]) // "") | bytes),
+                    fs: (if $read | IN("", "crypto_LUKS", "BitLocker") then null else $read end),
+                    encryption: $encryption,
+                    method: $method,
+                    reason: (if $method | IN("raw", "mixed") | not then ""
+                        else (first(lines("reason"; $part) | .[2])
+                            // if ($raw | length) > 0 then "these volumes were copied raw: " + ($raw | join(", "))
+                            elif $type == "" then "FOS found no file system that it knows"
+                            else "FOS copies \($type) only raw" end)[0:300]
+                        end),
+                    resize: (if $resizable == "unknown" then null
+                        else $resizable == "yes" and ($fixed | split(":") | any(. == $number) | not) end),
+                    encrypted: (if $encryption == "unknown" then null
+                        else $encryption != "none" and ($method | IN("raw", "mixed")) end)
+                }] | sort_by(.number))
+        }]}
+        | select(.disks | length > 0) | tojson | @base64
+        # The server reads no more than this
+        | select(length <= 65536) | @uri' < "$captureFacts" > "$captureFacts.post" || rm -f "$captureFacts.post"
+) 2>/dev/null
+# Prints the facts and the report token for the last post, or nothing: the server takes
+# the facts only with the token.
+captureFactsField() {
+    local +x token=""
+    [[ -s $captureFacts.post ]] || return 0
+    token=$(reportTokenField)
+    [[ -z $token ]] || printf '&capturefacts=%s%s' "$(cat "$captureFacts.post")" "$token"
 }
 savePartition() {
     local part="$1"
@@ -6664,6 +9419,11 @@ savePartition() {
         debugPause
         return
     fi
+    if isLayeredPart "$part"; then
+        echo " * Partition $part ($part_number) is stored already"
+        debugPause
+        return
+    fi
     echo " * Processing Partition: $part ($part_number)"
     debugPause
     fsTypeSetting "$part"
@@ -6673,6 +9433,7 @@ savePartition() {
     # partclone.imager image.
     if isChromeOSPart "$part"; then
         fstype="imager"
+        rawFact "$part" "it is a ChromeOS kernel or root partition"
     fi
     local ebrfilename=""
     local swapuuidfilename=""
@@ -6695,10 +9456,16 @@ savePartition() {
         touch "$ebrfilename"
         return
     fi
-    local src="$part"
-    if isClearKeyPart "$part"; then
-        openClearKeyPart "$part" || handleError "Could not open the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
-        src="$clearKeyMap"
+    if [[ " $luksParts " == *" $part "* ]]; then
+        saveLuksPartition "$part" "$disk_number" "$imagePath"
+        return
+    fi
+    local src="$layerDevice"
+    local dev=""
+    # storeOnLayer opened a layer, and closes it
+    if [[ -z $src ]]; then
+        openNtfsVolume "$part"
+        src="$dev"
     fi
     case $fstype in
         swap)
@@ -6759,7 +9526,9 @@ savePartition() {
             ;;
     esac
     rm -rf $fifoname >/dev/null 2>&1
-    closeClearKeyPart || handleError "Could not close the BitLocker partition $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/cryptsetup.txt)\n   Args Passed: $*"
+    addCaptureFact "$part" "$disk_number" "$src" "$fstype"
+    [[ -n $layerDevice ]] && return 0
+    closeNtfsVolume "$part"
 }
 restorePartition() {
     local part="$1"
@@ -6866,9 +9635,19 @@ restorePartition() {
     esac
     # A partition captured as LVM has a sidecar instead of a dNpM.img.
     local lvmfilename=""
+    local isluks=""
+    local wasluks=""
     [[ -d $imagePath ]] && lvmFileName "$imagePath" "$disk_number" "$part_number"
+    [[ -n $lvmfilename && $(head -n 1 "$lvmfilename" 2>/dev/null) == LUKSFORMAT* ]] && isluks=1
+    [[ " $luksParts " == *" d${disk_number}p$part_number "* ]] && wasluks=1
+    # Else a change on the share would deploy it without encryption, or without a check
+    [[ $isluks == "$wasluks" ]] || luksChanged "$part"
     if [[ -n $lvmfilename && -r $lvmfilename ]]; then
-        restoreLVMPartition "$part" "$disk_number" "$imagePath" "$mc"
+        if [[ -n $isluks ]]; then
+            restoreLuksPartition "$part" "$disk_number" "$imagePath" "$mc"
+        else
+            restoreLVMPartition "$part" "$disk_number" "$imagePath" "$mc"
+        fi
         restoredParts="$restoredParts $part"
         runPartprobe "$disk"
         return
@@ -6905,10 +9684,10 @@ runFixparts() {
         # default again, as it was before fos#284. The FOG server setting
         # FOG_CAPTURE_AUTO_REPAIR sends captureautorepair=0 to turn it off. An
         # older FOG server sends no argument, so FOS repairs. A disk with a clear
-        # key BitLocker partition is never repaired (ADR-0028).
-        local keyparts=$(tr ' ' '\n' <<< "$clearKeyParts" | grep -xE "${disk}p?[0-9]+" | tr '\n' ' ')
-        if [[ -n $keyparts ]]; then
-            handleError "The partition table on $disk failed the check (sgdisk -v). FOS does not repair it, because the disk has a BitLocker partition ($(trim "$keyparts")) that FOS only reads. Repair the table with gdisk (GPT) or fixparts (MBR) from a debug task or another OS, or turn BitLocker off in Windows, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+        # key BitLocker partition (ADR-0028) or a Windows that was shut down with
+        # Fast Startup (ADR-0029) is never repaired.
+        if isReadOnlyDisk "$disk"; then
+            handleError "The partition table on $disk needs a repair ($reason). FOS does not repair it, because $readOnlyReason. $readOnlyHelp, then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
             return 1
         fi
         if ! captureAutoRepairEnabled; then
@@ -6920,7 +9699,7 @@ runFixparts() {
     echo
     dots "Attempting fixparts"
     fixparts $disk </usr/share/fog/lib/EOFFIXPARTS >/dev/null 2>&1
-    checkStatus $? "done" "Could not fix partition layout (${FUNCNAME[0]})\n   Args Passed: $*" "yes"
+    checkStatus $? "done" "Could not fix partition layout (${FUNCNAME[0]})\n   Args Passed: $*"
     debugPause
     runPartprobe "$disk"
     # The repair changed the source disk. handleWarning reports it to the server,
@@ -6987,13 +9766,33 @@ performRestore() {
     local disk_number=1
     local part_number=0
     local restoreparts=""
+    local part=""
+    local listed=""
     local sfdiskoriginalpartitionfilename=""
     [[ $imgType =~ [Nn] ]] && local tmpebrfilename=""
     for disk in $disks; do
         sfdiskoriginalpartitionfilename=""
         sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
         getValidRestorePartitions "$disk" "$disk_number" "$imagePath" "$restoreparts"
-        [[ -z $restoreparts ]] && handleError "No image file(s) found that would match the partition(s) to be restored (${FUNCNAME[0]})\n   Args Passed: $*"
+        # Without its files, a partition is not in the list, and nothing else would notice
+        listed=" "
+        for restorepart in $restoreparts; do
+            getPartitionNumber "$restorepart"
+            listed="${listed}d${disk_number}p$part_number "
+        done
+        for part in $luksParts; do
+            [[ $part != d${disk_number}p* || $listed == *" $part "* ]] || luksChanged "${part##*p} on $disk"
+        done
+        if [[ -z $restoreparts && $imgType == mpa ]] && ! hasImageFile "$disk_number"; then
+            # See checkImageDiskFiles: the disk does not have the chosen partition.
+            # Or it has only swap, which is made below.
+            if ! hasImageSwap "$disk_number"; then
+                disk_number=$((disk_number + 1))
+                continue
+            fi
+        elif [[ -z $restoreparts ]]; then
+            handleError "No image file(s) found that would match the partition(s) to be restored (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
         for restorepart in $restoreparts; do
             getPartitionNumber "$restorepart"
             [[ $imgType =~ [Nn] ]] && tmpEBRFileName "$disk_number" "$part_number"
@@ -7150,7 +9949,8 @@ probeLVMPartition() {
         lvm_unsupported="no volume group found on the physical volume"
     elif [[ $pvcount -ne 1 ]]; then
         lvm_unsupported="volume group $lvm_vggroup spans $pvcount physical volumes"
-    elif lvs --noheadings -o lv_layout "$lvm_vggroup" 2>/dev/null | grep -qv '^[[:space:]]*linear[[:space:]]*$'; then
+    # The layout of a snapshot and of its origin is linear too, only the role differs
+    elif lvs --noheadings -o lv_layout,lv_role "$lvm_vggroup" 2>/dev/null | awk '$1 != "linear" || $2 ~ /snapshot|origin/' | grep -q .; then
         lvm_unsupported="volume group $lvm_vggroup contains non-linear volumes (thin/RAID/cache/snapshot)"
     fi
 }
@@ -7193,7 +9993,8 @@ shrinkLVMPartition() {
     local lvname=""
     local lvsize=""
     local minsectors=0
-    while read -r lvname lvsize; do
+    # Not on stdin: debugPause reads the keyboard, and would take the next volume
+    while read -r -u 3 lvname lvsize; do
         [[ -z $lvname ]] && continue
         lvsize=${lvsize%.*}
         local lvdev="/dev/${vggroup}/${lvname}"
@@ -7212,6 +10013,8 @@ shrinkLVMPartition() {
             local sizeadd=$(calculate "${percent}/100*${size}")
             local sizeextresize=$(calculate "${size}+${sizeadd}")
             [[ -z $sizeextresize || $sizeextresize -lt 1 ]] && handleError "Error calculating the minimum size of extfs ($lvdev) (${FUNCNAME[0]})\n   Args Passed: $*"
+            # One entry for the partition: expandLVMPartition grows all its volumes
+            [[ "$shrunkParts " == *" $part:lvm "* ]] || shrunkParts="$shrunkParts $part:lvm"
             dots "Shrinking $fstype volume ($lvdev)"
             resize2fs $lvdev -M >/tmp/resize2fs.txt 2>&1
             checkStatus $? "done" "Could not shrink $fstype volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
@@ -7229,7 +10032,7 @@ shrinkLVMPartition() {
         fi
         echo "LV $lvname $minsectors" >> "$minfile"
         totalextents=$(( totalextents + (minsectors + extentsize - 1) / extentsize ))
-    done < <(lvs --noheadings --units s --nosuffix -o lv_name,lv_size "$vggroup" 2>/dev/null)
+    done 3< <(lvs --noheadings --units s --nosuffix -o lv_name,lv_size "$vggroup" 2>/dev/null)
     # one spare extent absorbs metadata rounding on the rebuilt target
     local pvminsectors=$(( pestart + (totalextents + 1) * extentsize ))
     [[ $pvminsectors -gt $lvm_pvsize ]] && pvminsectors=$lvm_pvsize
@@ -7239,6 +10042,7 @@ shrinkLVMPartition() {
 # Grows the ext filesystems inside a supported LVM stack out to their LV
 # boundaries. Runs on the source after capture (undoing shrinkLVMPartition)
 # and on the deploy target (claiming space the restore added to the LVs).
+# XFS and btrfs grow on the deploy target only: a capture does not shrink them.
 # Layouts probeLVMPartition rejects were captured raw and are skipped.
 #
 # $1 = partition device holding the PV
@@ -7258,11 +10062,13 @@ expandLVMPartition() {
     udevadm settle >/dev/null 2>&1
     debugPause
     local lvname=""
-    while read -r lvname; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 lvname; do
         [[ -z $lvname ]] && continue
         local lvdev="/dev/${vggroup}/${lvname}"
         local fstype=""
         fsTypeSetting "$lvdev"
+        [[ $type == down && $fstype == @(xfs|btrfs) ]] && growMounted "$lvdev" "$fstype"
         [[ $fstype != extfs ]] && continue
         dots "Resizing $fstype volume ($lvdev)"
         checkExtfs "$lvdev"
@@ -7272,8 +10078,102 @@ expandLVMPartition() {
         checkExtfs "$lvdev"
         checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
         debugPause
-    done < <(lvs --noheadings -o lv_name "$vggroup" 2>/dev/null | awk '{print $1}')
+    done 3< <(lvs --noheadings -o lv_name "$vggroup" 2>/dev/null | awk '{print $1}')
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"
+}
+# Prints the partition lines of an sfdisk dump by number, without the device
+# names. The name of a partition is left out too: sfdisk drops one that is not
+# valid UTF-16 (see sameSfdiskPartitions).
+#
+# $1 is the file with the dump
+sfdiskEntries() {
+    sed -nE 's/, name="[^"]*"//; s/^[^ ]*[^0-9]([0-9]+) : (start=.*)/\1 \2/p' "$1" | tr -d ' ' | sort
+}
+# Saves the tables of a disk from which storeOnLayer stored a partition. It
+# replaces the move, the save and the move back of an ordinary capture.
+# The image gets the table in which the stored partitions have their new size and
+# no gap is left. FOS writes that table to a copy of the disk in memory, so on
+# the disk itself no entry moves.
+#
+# $1 is the disk
+# $2 is the disk number of the image
+# $3 is the path to the image
+# $4 is the osid
+# $5 is imgPartitionType
+saveLayeredTables() {
+    local disk="$1"
+    local disk_number="$2"
+    local imagePath="$3"
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    local want="/tmp/layer-table.want"
+    local next="/tmp/layer-table.next"
+    local got="/tmp/layer-table.got"
+    local sfdiskminimumpartitionfilename=""
+    local hybridmbrfilename=""
+    local hasgpt=0
+    local part=""
+    local prevPart=""
+    local bytes=0
+    local parts=""
+    getPartitions "$disk"
+    sfdiskMinimumPartitionFileName "$imagePath" "$disk_number"
+    # Everything that comes from the disk itself: GRUB, and a hybrid MBR
+    savePartitionTablesAndBootLoaders "$disk" "$disk_number" "$imagePath" "$4" "$5" "$sfdiskminimumpartitionfilename"
+    saveLocalTableCopy "$disk" "$want"
+    hasGPT "$disk"
+    dots "Recording the new partition sizes"
+    # Not on stdin: the pause of handleError in a debug task reads the keyboard
+    while read -r -u 3 part bytes; do
+        if [[ $hasgpt -eq 1 ]]; then
+            processSfdisk "$want" resize "$part" "$bytes" > "$next"
+        else
+            # An ordinary capture moves nothing on an MBR disk. Only the size
+            # changes, in the unit of the table.
+            awk -v p="$part" -v b="$bytes" '$1 == "sector-size:" {s = $2} $1 == p {sub(/size=[ ]*[0-9]+/, "size=" b / (s ? s : 512))} {print}' "$want" > "$next"
+        fi
+        # processSfdisk prints an ERROR line and leaves the size as it was
+        if grep -q '^ERROR' "$next" || ! awk -v p="$part" -v b="$bytes" '$1 == "sector-size:" {s = $2} $1 == p && match($0, /size=[ ]*[0-9]+/) {ok = substr($0, RSTART + 5, RLENGTH - 5) + 0 == b / (s ? s : 512)} END {exit !ok}' "$next"; then
+            handleError "Could not give $part its new size of $bytes bytes in the partition table (${FUNCNAME[0]})\n   Info: $(cat "$next")\n   Args Passed: $*"
+        fi
+        mv "$next" "$want"
+    done 3< "$layerSizes"
+    echo "Done"
+    debugPause
+    if [[ $hasgpt -eq 1 ]]; then
+        for part in $parts; do
+            if [[ -n $prevPart ]] && movePartitionInTable "$part" "$prevPart" "$want" "$next"; then
+                mv "$next" "$want"
+            fi
+            prevPart="$part"
+        done
+        dots "Saving the smaller partition table"
+        # 16 MiB: the two tables of a GPT disk need less than 1 MiB
+        openLayer "$disk" 16 || handleError "Could not make a temporary copy of the partition table: $layerReason (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        sfdisk --no-reread --no-tell-kernel "$layerSnap" < "$want" >>/tmp/foglayer.txt 2>&1 || handleError "sfdisk could not write the smaller partition table to the temporary copy (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        layerStatus || handleError "The temporary copy of the partition table failed (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        # The table as sfdisk reads it back, with the device names of the disk
+        sfdisk -d "$layerSnap" 2>>/tmp/foglayer.txt | awk '
+            function number(name) { return match(name, /[0-9]+$/) ? substr(name, RSTART) + 0 : 0 }
+            NR == FNR { if ($1 == "device:") disk = $2; if ($2 == ":") names[number($1)] = $1; next }
+            $1 == "device:" { print "device: " disk; next }
+            $2 == ":" { n = number($1); sub(/^[^ ]+/, ""); print names[n] $0; next }
+            { print }' "$want" - > "$got"
+        [[ -n $(sfdiskEntries "$got") && $(sfdiskEntries "$got") == "$(sfdiskEntries "$want")" ]] || handleError "The temporary copy does not have the smaller partition table (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        saveGPTBackup "$layerSnap" "$imagePath/d${disk_number}.mbr"
+        layerStatus || handleError "The temporary copy of the partition table failed (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        closeLayer || handleError "Could not close the temporary copy of the partition table (${FUNCNAME[0]})\n   Info: $(cat /tmp/foglayer.txt)\n   Args Passed: $*"
+        # fos#283: savePartitionTablesAndBootLoaders recorded a hybrid MBR, and
+        # d<N>.mbr keeps a protective one
+        hybridMBRFileName "$imagePath" "$disk_number"
+        [[ -f $hybridmbrfilename ]] && writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")"
+        mv "$got" "$want"
+        echo "Done"
+        debugPause
+    fi
+    cat "$want" > "$sfdiskminimumpartitionfilename" && cmp -s "$want" "$sfdiskminimumpartitionfilename" || captureFileFailed "the smaller partition table" "$disk" "$sfdiskminimumpartitionfilename"
+    rm -f "$want"
 }
 # Rewrites each shrunken PV partition's size in the minimum-size sfdisk dump
 # to the PARTMIN shrinkLVMPartition recorded, so the deploy fill engine may
@@ -7308,8 +10208,10 @@ applyLVMMinimumSizes() {
         dots "Recording LVM minimum size for ($part)"
         awk -v part="$part" -v newsize="$minsize" '$1 == part {sub(/size=[[:space:]]*[0-9]+/, "size=" newsize)} {print}' "$sfdiskminimumpartitionfilename" > /tmp/lvmmindump.tmp
         checkStatus $? "silent" "Could not rewrite minimum partition dump (${FUNCNAME[0]})\n   Args Passed: $*"
-        mv /tmp/lvmmindump.tmp "$sfdiskminimumpartitionfilename"
-        checkStatus $? "done" "Could not replace minimum partition dump (${FUNCNAME[0]})\n   Args Passed: $*"
+        # Not mv: it warns when it cannot keep the owner on the image folder
+        cat /tmp/lvmmindump.tmp 2>/dev/null > "$sfdiskminimumpartitionfilename" && cmp -s /tmp/lvmmindump.tmp "$sfdiskminimumpartitionfilename" || captureFileFailed "the smaller partition table" "$disk" "$sfdiskminimumpartitionfilename"
+        rm -f /tmp/lvmmindump.tmp
+        echo "Done"
         debugPause
     done
 }
@@ -7336,14 +10238,18 @@ saveLVMPartition() {
     local pvuuid="$lvm_pvuuid"
     local pvsize="$lvm_pvsize"
     if [[ -n $lvm_unsupported ]]; then
+        # Raw would be the open data of a LUKS partition, as if it had no encryption
+        [[ -n $luksOpen ]] && handleError "FOS cannot read the LVM volumes in the encrypted partition any more: $lvm_unsupported. Capture again. If it fails again, $(luksRawHint "$part"). (${FUNCNAME[0]})\n   Args Passed: $*"
         echo " * LVM layout is not supported for per-LV capture: $lvm_unsupported"
         echo " * Falling back to raw capture of the whole physical volume"
         debugPause
         savePartclone "$part" "$imagePath/d${disk_number}p${part_number}.img" "imager"
+        rawFact "$part" "$lvm_unsupported"
         return
     fi
+    setLvmReadOnly "$vggroup"
     dots "Activating volume group ($vggroup)"
-    vgchange -ay "$vggroup" >/dev/null 2>&1
+    vgchange -ay "${lvmReadOnly[@]}" "$vggroup" >/dev/null 2>&1
     checkStatus $? "done" "Could not activate volume group $vggroup (${FUNCNAME[0]})\n   Args Passed: $*"
     udevadm settle >/dev/null 2>&1
     debugPause
@@ -7362,14 +10268,16 @@ saveLVMPartition() {
     local pvminsize=""
     [[ -r $minfile ]] && pvminsize=$(awk '$1=="PARTMIN"{print $2; exit}' "$minfile")
     [[ -z $pvminsize ]] && pvminsize=$pvsize
-    echo "LVMFORMAT 2" > "$lvmfilename"
+    # saveLuksPartition has written the first lines already
+    [[ -n $luksOpen ]] || echo "LVMFORMAT 2" > "$lvmfilename"
     echo "PV $pvuuid $part $pvsize $pvminsize" >> "$lvmfilename"
     echo "VG $vggroup $vguuid $extentsize" >> "$lvmfilename"
     local lvname=""
     local lvuuid=""
     local lvsize=""
     local lvminsize=""
-    while read -r lvname lvuuid lvsize; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 lvname lvuuid lvsize; do
         [[ -z $lvname ]] && continue
         local lvdev="/dev/${vggroup}/${lvname}"
         [[ ! -e $lvdev ]] && handleError "Logical volume device missing: $lvdev (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -7377,6 +10285,8 @@ saveLVMPartition() {
         fsTypeSetting "$lvdev"
         # A PV nested inside an LV is out of scope; capture that LV raw.
         [[ $fstype == lvm ]] && fstype="imager"
+        # Here, because after the loop the volumes cannot be read
+        noteCaptureFact volume "$part" "$lvname" "$(captureFactType "$lvdev")" "$fstype"
         lvminsize=""
         [[ -r $minfile ]] && lvminsize=$(awk -v lv="$lvname" '$1=="LV" && $2==lv {print $3; exit}' "$minfile")
         [[ -z $lvminsize ]] && lvminsize=${lvsize%.*}
@@ -7393,7 +10303,7 @@ saveLVMPartition() {
         echo " * Processing Logical Volume: $lvdev ($fstype)"
         debugPause
         savePartclone "$lvdev" "$lvmlvimagefilename" "$fstype"
-    done < <(lvs --noheadings --units s --nosuffix -o lv_name,lv_uuid,lv_size "$vggroup" 2>/dev/null)
+    done 3< <(lvs --noheadings --units s --nosuffix -o lv_name,lv_uuid,lv_size "$vggroup" 2>/dev/null)
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"
 }
 # Grows a restored volume group into a target partition larger than the
@@ -7435,7 +10345,8 @@ growLVMPartition() {
     [[ $totalorig -lt 1 ]] && return
     local usedextents=0
     local share=0
-    while read -r tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
         [[ $tag != LV || $lvfstype == swap ]] && continue
         if [[ $lvname == $lastlv ]]; then
             share=$(( freeextents - usedextents ))
@@ -7448,7 +10359,7 @@ growLVMPartition() {
         lvextend -l +${share} "/dev/${vggroup}/${lvname}" >/dev/null 2>&1
         checkStatus $? "done" "Could not grow logical volume $lvname (${FUNCNAME[0]})\n   Args Passed: $*"
         debugPause
-    done < "$lvmfilename"
+    done 3< "$lvmfilename"
 }
 # Rebuilds an LVM stack in a target partition smaller than the original PV.
 # vgcfgrestore cannot apply metadata describing more extents than the PV
@@ -7506,7 +10417,8 @@ rebuildLVMPartition() {
     local usedsurplus=0
     local share=0
     local extents=0
-    while read -r tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
         [[ $tag != LV ]] && continue
         if [[ $lvfstype == swap ]]; then
             extents=$(( (lvsize + extentsize - 1) / extentsize ))
@@ -7523,12 +10435,29 @@ rebuildLVMPartition() {
         lvcreate -y -Wn -Zn -l "$extents" -n "$lvname" "$vggroup" >/dev/null 2>&1
         checkStatus $? "done" "Could not recreate logical volume $lvname (${FUNCNAME[0]})\n   Args Passed: $*"
         debugPause
-    done < "$lvmfilename"
+    done 3< "$lvmfilename"
     dots "Activating volume group ($vggroup)"
     vgchange -ay "$vggroup" >/dev/null 2>&1
     checkStatus $? "done" "Could not activate volume group $vggroup (${FUNCNAME[0]})\n   Args Passed: $*"
     udevadm settle >/dev/null 2>&1
     debugPause
+}
+# Prints the smallest partition on which the captured metadata of an LVM image can be
+# restored, in sectors of 512 bytes. The sidecar has only the size of the extents. The
+# space before them (pe_start) is in the metadata backup beside it, normally 2048.
+#
+# $1 is the sidecar
+lvmFullSectors() {
+    local pestart=$(awk '$1 == "pe_start" && $3 ~ /^[0-9]+$/ { print $3; exit }' "$1.vgcfg" 2>/dev/null)
+    awk -v pestart="${pestart:-2048}" '$1 == "PV" && $4 != "" { printf "%.0f\n", $4 + pestart; exit }' "$1"
+}
+# Prints the smallest partition that an LVM image can go to, in sectors of 512 bytes:
+# the recorded minimum. Without one (format 1), or when the capture could not make the
+# volume group smaller, it is the size of lvmFullSectors.
+#
+# $1 is the sidecar
+lvmMinSectors() {
+    awk -v full="$(lvmFullSectors "$1")" '$1 == "PV" { print ($5 == "" || $5 + 0 >= $4 + 0 ? full : $5); exit }' "$1"
 }
 # Recreates and restores an LVM2 stack captured by saveLVMPartition,
 # dispatching on the target partition's size. Same size or larger runs
@@ -7578,6 +10507,8 @@ restoreLVMPartition() {
     lvmVgcfgFileName "$imagePath" "$disk_number" "$part_number"
     [[ ! -r $lvmvgcfgfilename ]] && handleError "LVM metadata backup missing: $lvmvgcfgfilename (${FUNCNAME[0]})\n   Args Passed: $*"
     local lvmformat=$(head -n 1 "$lvmfilename")
+    # In a LUKS partition the lines about LVM are those of format 2
+    [[ -n $luksOpen && $lvmformat == "LUKSFORMAT 1" ]] && lvmformat="LVMFORMAT 2"
     case $lvmformat in
         "LVMFORMAT 1"|"LVMFORMAT 2")
             ;;
@@ -7587,15 +10518,15 @@ restoreLVMPartition() {
     esac
     local pvuuid=$(awk '$1=="PV"{print $2; exit}' "$lvmfilename")
     local pvsize=$(awk '$1=="PV"{print $4; exit}' "$lvmfilename")
-    local pvminsize=$(awk '$1=="PV"{print $5; exit}' "$lvmfilename")
-    [[ -z $pvminsize ]] && pvminsize=$pvsize
+    local pvfullsize=$(lvmFullSectors "$lvmfilename")
+    local pvminsize=$(lvmMinSectors "$lvmfilename")
     local vggroup=$(awk '$1=="VG"{print $2; exit}' "$lvmfilename")
     local extentsize=$(awk '$1=="VG"{print $4; exit}' "$lvmfilename")
     [[ -z $pvuuid || -z $vggroup || -z $pvsize ]] && handleError "Incomplete LVM sidecar: $lvmfilename (${FUNCNAME[0]})\n   Args Passed: $*"
     local targetsize=$(blockdev --getsz "$part" 2>/dev/null)
     [[ -z $targetsize || $targetsize -lt 1 ]] && handleError "Could not read the size of $part (${FUNCNAME[0]})\n   Args Passed: $*"
     # Refuse before the target is touched.
-    if [[ $targetsize -lt $pvsize ]]; then
+    if [[ $targetsize -lt $pvfullsize ]]; then
         [[ $lvmformat == "LVMFORMAT 1" ]] && handleError "Target partition $part is smaller than the original physical volume and the image records no LVM minimum sizes; recapture with a current FOS or deploy to a same-size-or-larger disk (${FUNCNAME[0]})\n   Args Passed: $*"
         [[ $targetsize -lt $pvminsize ]] && handleError "Target partition $part ($targetsize sectors) is smaller than the minimum this image can shrink to ($pvminsize sectors) (${FUNCNAME[0]})\n   Args Passed: $*"
     fi
@@ -7609,7 +10540,7 @@ restoreLVMPartition() {
     # stale device mappings would collide with the names being restored.
     vgchange -an >/dev/null 2>&1
     wipefs -a "$part" >/dev/null 2>&1
-    if [[ $targetsize -ge $pvsize ]]; then
+    if [[ $targetsize -ge $pvfullsize ]]; then
         dots "Recreating physical volume"
         pvcreate -ff -y --uuid "$pvuuid" --restorefile "$lvmvgcfgfilename" "$part" >/dev/null 2>&1
         checkStatus $? "done" "Could not recreate physical volume on $part (${FUNCNAME[0]})\n   Args Passed: $*"
@@ -7639,7 +10570,8 @@ restoreLVMPartition() {
     local lvfstype=""
     local lvimage=""
     local swapuuid=""
-    while read -r tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
+    # Not on stdin: see shrinkLVMPartition
+    while read -r -u 3 tag lvname lvuuid lvsize lvminsize lvfstype lvimage swapuuid; do
         [[ $tag != LV ]] && continue
         if [[ $lvmformat == "LVMFORMAT 1" ]]; then
             # format 1 has no minimum-size column; shift the trailing fields
@@ -7666,7 +10598,7 @@ restoreLVMPartition() {
         echo " * Processing Logical Volume: $lvdev"
         debugPause
         writeImage "$imgfile" "$lvdev" "$mc"
-    done < "$lvmfilename"
+    done 3< "$lvmfilename"
     # Leave the stack inactive so the deployed OS boots from a clean state.
     vgchange -an "$vggroup" >/dev/null 2>&1 || echo " * Warning: could not deactivate volume group $vggroup"
 }

@@ -54,12 +54,17 @@ in the field.
 
 1. Find the VG on the PV and activate it (`vgchange -ay`). Phase 1 capture
    never writes to the source — no LV shrinking — so a capture cannot
-   damage the machine being imaged.
+   damage the machine being imaged. One exception came later: a file
+   system that was not shut down cleanly gets the changes from its own
+   journal first, see [ADR-0031](0031-capture-finishes-the-journal.md).
 2. Guard the supported topology: exactly one VG on the PV, the VG spans
    only that one PV, and every LV is linear. Anything else (multi-disk
    VGs, thin pools, RAID/cache/snapshot LVs) falls back to the raw
    `partclone.imager` blob with a loud warning — the pre-change behavior,
-   not a failure.
+   not a failure. LVM gives the layout `linear` also for a thick snapshot
+   and its origin, so the guard reads `lv_role` too. The raw way never
+   activates the group. Only the check for a hibernated Linux activates
+   its plain volumes, see ADR-0031.
 3. Write `d<disk>p<part>.lvm`, a versioned, whitespace-delimited schema:
    the PV UUID and size, the VG name/UUID/extent size, and one line per LV
    with name, UUID, size in sectors, detected fstype, image file name, and
