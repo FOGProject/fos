@@ -3,7 +3,7 @@
 set -e
 
 lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib" && pwd)"
-sandbox=$(mktemp -d)
+sandbox=$(mktemp -d) && [[ -n $sandbox ]] || exit 1
 trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/tmp"
 cp "$lib/partition-funcs.sh" "$lib/ipv6-funcs.sh" "$sandbox/"
@@ -87,7 +87,7 @@ again() {
             printf "[[ -z \$mac ]] && export mac=%s\n" "'"'02:00:00:00:0e:11'"'" > "$sandbox/tmp/hinfo.txt"
             cp "$sandbox/$answer" "$sandbox/tmp/fogcontentup.vars"
         }
-        answer=$1 type=$2 boottype=$3 fogpin=abc
+        answer=$1 type=$2 boottype=$3 fogpin=abc taskinfo=1
         contentCleanup
         contentUpAskAgain
         if readContentUpVars; then printf https; else printf nfs; fi

@@ -48,7 +48,8 @@ UPLOAD_SCRIPT="${UPLOAD_SCRIPT:-$OVERLAY/bin/fog.upload}"
 [[ -f $REPO_LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $REPO_LIB" >&2; exit 2; }
 
 export SANDBOX
-SANDBOX="$(mktemp -d)"
+# Without a sandbox the paths below would mean the real /tmp.
+SANDBOX="$(mktemp -d)" && [[ -n $SANDBOX ]] || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export NODE="$SANDBOX/node"
 mkdir -p "$SANDBOX/bin" "$NODE"
@@ -750,13 +751,11 @@ hasnt "$OUT" "HANDLEERROR" 'a key failure never stops a first capture'
 askcase post
 has "$OUT" "HANDLEERROR: Could not read the capture upload settings" 'a second asking that fails after the post stops the task'
 hasnt "$OUT" "after_readContentUpVars" 'a second asking that fails after the post never uses NFS'
-# A failed call without contentup=1 leaves no marker, so no later call asks.
-FAIL_ALL=1 loadcase "${UPCMD/type=up/type=down}"
-check "$([[ -e $SANDBOX/tmp/fogcontentup.ended ]] && echo yes || echo no)" no 'a failed deploy call leaves no marker to ask again'
 # A failed call that did not ask keeps today's behavior: the boot settings stand.
 FAIL_ALL=1 loadcase "${UPCMD/type=up/type=down}"
 has "$OUT" "Could not read the task settings" 'a failed deploy call says so and the kernel settings stand'
 has "$OUT" "after_loadTaskInfo" 'a failed deploy call goes on'
+check "$([[ -e $SANDBOX/tmp/fogcontentup.ended ]] && echo yes || echo no)" no 'a failed deploy call leaves no marker to ask again'
 # The outcome of the one call when the server offers nothing.
 mkreply "$SANDBOX/reply.nothing" "" "" ""
 REPLY_FILE=reply.nothing loadcase "$UPCMD"
@@ -874,11 +873,17 @@ EOF
 for name in checkin mount checkmount checkmountdrivesize; do
     printf 'echo "%s" >> "$SANDBOX/events.log"\n' "$name" > "$SANDBOX/double.fog.$name"
 done
+# Without this line, or with a real script left in, the cases would run the rest
+# of fog.upload with the tools of this computer. So stop here then.
+grep -qx '\. /bin/fog\.checkimgvar' "$UPLOAD_SCRIPT" || { echo "FAIL: fog.upload has no '. /bin/fog.checkimgvar' line"; exit 1; }
 awk '/^\. \/bin\/fog\.checkimgvar$/ {exit} {print}' "$UPLOAD_SCRIPT" \
     | sed -e "s#\"/images/#\"$SANDBOX/images/#" \
         -e "s#\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/upload-lib.sh#" \
         -e "s#\. /bin/fog\.#. $SANDBOX/double.fog.#" > "$SANDBOX/upload-head.sh"
-check "$(grep -c '\. /' "$SANDBOX/upload-head.sh")" "$(grep -c "\. $SANDBOX/" "$SANDBOX/upload-head.sh")" 'the top of fog.upload sources doubles only'
+if grep '\. /' "$SANDBOX/upload-head.sh" | grep -vF ". $SANDBOX/"; then
+    echo "FAIL: the top of fog.upload sources a real script"
+    exit 1
+fi
 
 step() { # step <script>   -> OUT, RC
     OUT=$(cd "$SANDBOX" && PATH="$SANDBOX/bin:$PATH" timeout 120 bash -c "$1" _ 2>&1 </dev/null)
@@ -993,6 +998,12 @@ fetchHostInfo() { : > "$SANDBOX/tmp/fogcontentup.asked"; return 1; }
 loadTaskInfo
 EOF
 check "$(marker)" no 'loadTaskInfo removes the marker'
+
+# A server without taskinfo=1 gave this boot no token, so nothing asks later.
+case_run "${UPCMD/taskinfo=1 /}" <<<'contentCleanup'
+check "$(marker)" no 'the end of a capture on an older server leaves no marker'
+case_run "$UPCMD" <<<'contentCleanup'
+check "$(marker)" yes 'the end of a capture on a server that gives tokens leaves the marker'
 
 # No marker where FOS never asks for a token, so those runs stay as they were.
 for line in "${UPCMD/type=up/type=down}" "$UPCMD boottype=usb" "${UPCMD/https:/http:}" "${UPCMD/fogpin=abc/}"; do

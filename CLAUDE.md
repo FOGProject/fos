@@ -554,6 +554,8 @@ and add a new ADR for any similarly hard-to-reverse decision:
   post up to four times: a post with no complete reply is made again.
   `continueIntoFirmware()` makes one more after a deploy completed, for the
   Firmware Update task that the server queued behind it (fogproject#3147).
+  `contentUpAskAgain()` makes one more before a capture that needs a new upload
+  token (see below).
   Every other call ends the task's token on the server, so do not add a caller. A
   failed HTTPS stream or restore runs
   `wipefs -a` on its target before `handleError`; NFS is unchanged. Do not read
@@ -602,9 +604,10 @@ and add a new ADR for any similarly hard-to-reverse decision:
   of the same boot (`contentUpAskAgain()`), with no repeat.
   `contentCleanup()` leaves `/tmp/fogcontentup.ended` for a capture, and
   `fog.upload` asks again while it is there. Without that request a second
-  capture would use NFS while the server holds the token. A boot whose asking
-  failed before its post leaves the marker too, because an earlier boot can
-  have left a token; only a second key failure then means NFS. A failed asking call, or
+  capture would use NFS while the server holds the token. A boot
+  request that failed before its post leaves the marker too. An earlier boot
+  can have left a token on the server. When the second request also gets no
+  host key, the capture uses NFS. A failed asking call, or
   upload values that are present but not usable, stop the task: the server
   may hold a token, and then it moves the capture only from the HTTPS staging
   folder. Guarded by

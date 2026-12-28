@@ -3405,8 +3405,9 @@ contentCleanup() {
     # The marker makes a later fog.upload of this boot ask again
     # (contentUpAskAgain()), because without the values it would use NFS. It is
     # written first, so an interrupt between the two lines cannot lose it. It
-    # holds no secret.
-    contentUpWanted && : > /tmp/fogcontentup.ended
+    # holds no secret. A boot without taskinfo=1 (an older server) never asked, so
+    # there is no token and no marker.
+    [[ $taskinfo == 1 ]] && contentUpWanted && : > /tmp/fogcontentup.ended
     rm -rf /tmp/fogcontentup.vars /tmp/fogcontentup.asked "$contentUpDir"
     contentUnsetVars
     contentUnsetUpVars
