@@ -5722,8 +5722,12 @@ firmwareScanPost() {
         done
     fi
     echo
-    dots "Sending firmware inventory"
-    firmwareSend "$fw"
+    if [[ ${fwmaintenance-} == availability && ${fwMaintenanceStatus-} == metadata-verified ]]; then
+        firmwareOfferPost
+    else
+        dots "Sending firmware inventory"
+        firmwareSend "$fw"
+    fi
     return 0
 }
 # Sends the device list $1 (compact JSON) to service/firmware.php, with the
@@ -5772,7 +5776,12 @@ _firmwarePost() {
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
-        reportTokenField
+        if [[ -n ${fwmaintenance-} ]]; then
+            firmwareMaintenanceProof
+            [[ -z ${fwMaintenanceStatus-} ]] || printf '&maintenance_status=%s' "$fwMaintenanceStatus"
+        else
+            reportTokenField
+        fi
         if [[ ${2:-} == final ]]; then
             printf '&firmware_verification=final'
         fi
@@ -5800,6 +5809,15 @@ firmwareOfferPost() {
     dots "Sending offered firmware releases"
     firmwareSend "$fw"
     return 0
+}
+
+# The temporary firmware attempt uses the native fogtoken on every request.
+# Printed as it is, not through urlEncode, which would show it in the arguments
+# of jq. Only the 64 hex digits of a boot token are sent.
+firmwareMaintenanceProof() {
+    if [[ -n ${fwmaintenance-} && ${fogtoken-} =~ ^[0-9a-f]{64}$ ]]; then
+        printf '&fogtoken=%s' "$fogtoken"
+    fi
 }
 # Reads the detail fields of one disk from `smartctl -j -a` (fogproject#2354)
 # and sets them in globals, because a caller needs all of them and a subshell
@@ -6967,12 +6985,18 @@ reportToServer() {
     [[ -z $web ]] && return 0
     # An unregistered or pending host has a hostless task that the server finds
     # by its boot token, so the report names the task the same way.
-    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+    if [[ -n $fogtoken ]]; then
+        tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+        # The boot proof of a temporary firmware task stays out of the arguments
+        [[ -z ${fwmaintenance-} ]] || tokenArg=(--data-urlencode fogtoken@-)
+    fi
+    local -a transport=()
+    serverTransport
     # printf %b first so the "\n" the callers embed in their message becomes a
     # real newline; the server flattens control characters back to spaces, and
     # would otherwise be handed the two literal characters.
     report=$(printf '%b' "$str" 2>/dev/null) || report="$str"
-    fog.curl -Ls --max-time 5 \
+    printf '%s' "${fogtoken-}" | fog.curl "${transport[@]}" --max-time 5 \
         --data-urlencode "mac=$mac" \
         --data-urlencode "sysuuid=$sysuuid" \
         --data-urlencode "type=$type" \
@@ -6981,6 +7005,17 @@ reportToServer() {
         "${tokenArg[@]}" \
         "${web}service/taskerror.php" &>/dev/null || :
     return 0
+}
+# Sets the caller's array transport: how curl may reach the FOG server. A
+# temporary firmware task sends its boot proof with every request, so it follows
+# no redirect. One that can write firmware, or that confirms a write, also needs
+# HTTPS with a certificate that verifies. Every other task is as before.
+serverTransport() {
+    case ${fwmaintenance-} in
+        '') transport=(-Ls) ;;
+        update|verify) transport=(--strict --proto '=https' -s) ;;
+        *) transport=(-s) ;;
+    esac
 }
 # Calls a FOG service endpoint and says what actually came back.
 #
@@ -7040,6 +7075,8 @@ callServer() {
     serverBody=""
     serverStatus="000"
     serverReason=""
+    local -a transport=()
+    serverTransport
     # The task's CURRENT shutdown flag, from the X-FOG-Shutdown response header
     # (fogproject#2286). "" when the server sent none (an old server) or sent
     # anything but 0 or 1. fog.imgcomplete hands it to S99fog.
@@ -7050,11 +7087,11 @@ callServer() {
     # the status. %header{} prints nothing when the header is absent, so the line
     # is still there, empty, and the status stays the last field.
     if [[ -n $data && ${4-} == stdin ]]; then
-        raw=$(printf '%s' "$data" | fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
+        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     elif [[ -n $data ]]; then
-        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     else
-        raw=$(fog.curl -Ls "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     serverCurlRc=$rc
