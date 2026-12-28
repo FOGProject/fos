@@ -1,6 +1,9 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
 . /bin/fog.checkin
+# An earlier capture of this boot ended, so its upload settings are gone but the
+# server can still wait for the HTTPS folder. Ask again before the decision.
+contentUpAskAgain
 # Decided before the mount (fogproject#3028): when the server offered an upload
 # token, the capture goes to the storage node over HTTPS. Then there is no NFS
 # mount and no NFS free-space check, and the image path is a local staging folder.
