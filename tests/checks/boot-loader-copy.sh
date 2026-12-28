@@ -17,12 +17,12 @@
 #      sectors of 512 and of 4096 bytes. A start at 8 or 63 on a disk with
 #      sectors of 512 bytes still saves one sector.
 #   2. A disk without partitions saves nothing and is no error.
-#   3. A deploy writes every byte of d<N>.mbr, and nothing after it. A file of 8
-#      or 63 blocks still gives one block, and an empty file writes nothing.
+#   3. A deploy writes every byte of d<N>.mbr, and nothing after it, for a file
+#      of any size. An empty file writes nothing.
 #   4. A deploy of an image from a 4K disk never writes past the first partition.
 #
-# Mechanism: the disks are files. PATH doubles of sfdisk, blockdev and flock give
-# the geometry. dd is the real one, with conv=notrunc: a disk does not get
+# Mechanism: the disks are files. PATH doubles of sfdisk, lsblk, blockdev and
+# flock give the geometry. dd is the real one, with conv=notrunc: a disk does not get
 # shorter when dd writes to it.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -62,6 +62,7 @@ cat > "$WORK/bin/blockdev" <<'STUB'
 #!/bin/bash
 [[ $1 == --getss ]] && echo "$SECTOR"
 STUB
+printf '#!/bin/bash\n[[ -n $START ]] && echo "${*: -1}1 part"\n' > "$WORK/bin/lsblk"
 chmod +x "$WORK/bin"/*
 export PATH="$WORK/bin:$PATH" START SECTOR
 
@@ -162,15 +163,15 @@ while read -r bytes want; do
     note "deploy: a file of $bytes bytes writes $want" "$why"
 done <<'CASES'
 1048576 1048576
-32256 512
-4096 512
+32256 32256
+4096 4096
 1000 1000
 512 512
 0 0
 CASES
 
 # 4. From a 4K disk to a 4K disk
-for start in 6 8 256; do
+for start in 1 6 8 256; do
     save 4096 $start
     restore
     why=""

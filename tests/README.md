@@ -127,11 +127,12 @@ tests/checks/restore-moved-table.sh
                               # stops the capture: sgdisk -b exits 0 then
 tests/checks/partition-table-read.sh
                               # the reads of the source's partition table
-                              # (saveSfdiskPartitions, its callers and
-                              # saveImageTable): up to three tries, and no good
-                              # read or a cut file stops the capture before a
-                              # write to the disk. A disk on which the kernel has
-                              # no partitions goes on as before
+                              # (saveSfdiskPartitions, saveLocalTableCopy, their
+                              # callers, saveGRUB and saveImageTable): up to
+                              # three tries, and no good read or a cut file stops
+                              # the capture before a write to the disk, each with
+                              # its own message. A disk on which the kernel has no
+                              # partitions goes on as before
 tests/checks/boot-loader-copy.sh
                               # d<N>.mbr (saveGRUB, restoreGRUB): a capture saves
                               # everything before the first partition, 1 MiB at

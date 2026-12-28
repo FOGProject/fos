@@ -8130,6 +8130,9 @@ uploadFormatContent() {
 # $2 is the disk number
 # $3 is the image path to save the file to.
 # $4 is the determinator of sgdisk use or not
+#
+# Leaves the table in $sfdiskTable, for a caller that saves it too. It is empty
+# for a disk on which the kernel has no partitions.
 saveGRUB() {
     local disk="$1"
     local disk_number="$2"
@@ -8138,10 +8141,22 @@ saveGRUB() {
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # A failed read must not look like a disk without partitions: the image would
+    # not have the boot loader
+    local parts=""
+    local table=""
+    sfdiskTable=""
+    getPartitions "$disk"
+    if [[ -n $parts ]]; then
+        readSfdiskTable "$disk"
+        table="$sfdiskTable"
+    else
+        table=$(flock $disk sfdisk -d $disk 2>/dev/null)
+    fi
     # Determine the number of sectors to copy
     # Hack Note: print $4+0 causes the column to be interpretted as a number
     #            so the comma is tossed
-    local count=$(flock $disk sfdisk -d $disk 2>/dev/null | awk '/start=[ ]*[1-9]/{print $4+0}' | sort -n | head -n1)
+    local count=$(echo "$table" | awk '/start=[ ]*[1-9]/{print $4+0}' | sort -n | head -n1)
     local has_grub=$(dd if=$disk bs=512 count=1 2>&1 | grep -i 'grub')
     local hasgrubfilename=""
     if [[ -n $has_grub ]]; then
@@ -8224,11 +8239,10 @@ restoreGRUB() {
     local tmpMBR=""
     MBRFileName "$imagePath" "$disk_number" "tmpMBR" "$sgdisk"
     # The size of the file, not the blocks that it uses: a sparse or compressed
-    # file on the share uses fewer
+    # file on the share uses fewer, and a file of 512 bytes uses 8. So no size
+    # needs a correction: the capture put into the file what belongs on the disk.
     local count=$(stat -c %s $tmpMBR 2>/dev/null)
     count=$(((count + 511) / 512))
-    # Old images can have a file of 8 or 63 blocks, of which only the MBR counts
-    [[ $count -eq 8 || $count -eq 63 ]] && count=1
     dd if=$tmpMBR of=$disk bs=512 count=$count >/dev/null 2>&1
     runPartprobe "$disk"
 }
@@ -8428,11 +8442,14 @@ lvmLVImageFileName() {
 #
 # $1 is the disk
 # $2 is the file
+# $3 is the table, when this step has read it already (readSfdiskTable)
 saveImageTable() {
+    local sfdiskTable="$3"
     local parts=""
     getPartitions "$1"
-    if [[ -n $parts ]]; then
-        copySfdiskTable "$1" "$2" || captureFileFailed "the partition table" "$1" "$2"
+    if [[ -n $sfdiskTable || -n $parts ]]; then
+        [[ -n $sfdiskTable ]] || readSfdiskTable "$1"
+        writeSfdiskTable "$2" || captureFileFailed "the partition table" "$1" "$2"
         return 0
     fi
     flock $1 sfdisk -d $1 2>/dev/null > $2
@@ -8499,6 +8516,7 @@ savePartitionTablesAndBootLoaders() {
     local hasgpt=0
     hasGPT "$disk"
     local have_extended_partition=0  # e.g. 0 or 1-n (extended partition count)
+    local sfdiskTable=""               # saveGRUB reads it, saveImageTable saves it
     local strdots=""
     [[ $hasgpt -eq 0 ]] && have_extended_partition=$(flock $disk sfdisk -l $disk 2>/dev/null | egrep "^${disk}.* (Extended|W95 Ext'd \(LBA\))$" | wc -l)
     runPartprobe "$disk"
@@ -8512,7 +8530,7 @@ savePartitionTablesAndBootLoaders() {
             esac
             dots "$strdots"
             saveGRUB "$disk" "$disk_number" "$imagePath"
-            saveImageTable "$disk" "$sfdiskfilename"
+            saveImageTable "$disk" "$sfdiskfilename" "$sfdiskTable"
             echo "Done"
             debugPause
             [[ $have_extended_partition -ge 1 ]] && saveAllEBRs "$disk" "$disk_number" "$imagePath"
@@ -8533,7 +8551,7 @@ savePartitionTablesAndBootLoaders() {
             if [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]]; then
                 writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")" || captureFileFailed "the protective MBR" "$disk" "$imagePath/d${disk_number}.mbr"
             fi
-            saveImageTable "$disk" "$sfdiskfilename"
+            saveImageTable "$disk" "$sfdiskfilename" "$sfdiskTable"
             echo "Done"
             ;;
     esac

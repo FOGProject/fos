@@ -1,28 +1,32 @@
 #!/bin/bash
 #
 # Assertion harness for the reads of the partition table of the source during a
-# capture: saveSfdiskPartitions() in partition-funcs.sh, its callers, and
-# saveImageTable() in funcs.sh.
+# capture: saveSfdiskPartitions() and saveLocalTableCopy() in partition-funcs.sh,
+# their callers, and saveGRUB() and saveImageTable() in funcs.sh.
 #
 #   tests/checks/partition-table-read.sh   # run all cases, exit non-zero on any failure
 #   OVERLAY=<rootfs_overlay> tests/checks/partition-table-read.sh   # another tree
 #
 # A failed sfdisk -d left an empty file. The resize or the move then worked on
-# that file, and an image could get an empty table without an error.
+# that file, and an image could get an empty table, or no boot loader, without an
+# error.
 #
 # What this harness locks:
 #
 #   1. The table is read up to three times, one second apart. Good is exit status
 #      0 and at least one partition.
 #   2. No good read, or a file that does not have all of the table, stops the
-#      capture before anything is written to the disk. The message of a file of
-#      the image names that file.
+#      capture before anything is written to the disk. A read that failed names
+#      the disk and says nothing about the image folder. A cut file of the image
+#      is named, with the hint about free space.
 #   3. A disk on which the kernel has no partitions goes on as before, without a
 #      wait: a capture of all disks can have one.
 #   4. An error that finds the disk unreadable ends in one run of handleError.
+#   5. One read serves the boot loader and the table of the image, and one read
+#      serves the local copy and the original table of the image.
 #
-# Mechanism: PATH doubles of sfdisk, lsblk, flock and sleep. The disk is a name,
-# and the sfdisk double logs each write to it.
+# Mechanism: PATH doubles of sfdisk, lsblk, flock and sleep. The disk is a file
+# for dd, and the sfdisk double logs each write to it.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="${OVERLAY:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
@@ -77,6 +81,7 @@ if [[ $1 == -d ]]; then
     cat "$WORK/table"
     exit 0
 fi
+[[ $1 == -l ]] && exit 0
 echo "WRITE $(grep -c start=)" >> "$WORK/calls"
 STUB
 printf '#!/bin/bash\nfor p in $KERNEL; do echo "$DISK$p part"; done\n' > "$WORK/bin/lsblk"
@@ -100,6 +105,7 @@ setup() {
     BAD_READS=${1:-0} BAD=${2:-fail} CUT="" KERNEL="1 2" why=""
     rm -rf "$WORK/image" "$WORK/tmp"
     mkdir -p "$WORK/image" "$WORK/tmp" "$WORK/dev"
+    [[ -f $DISK ]] || head -c 2097152 /dev/urandom | base64 -w0 | tr -c 'A-F' 'A-F' > "$DISK"
     : > "$WORK/calls"
 }
 # run <bash code>: leaves the output in $OUT, the status in $RC and the log in $CALLS
@@ -139,13 +145,19 @@ stopped() {
     [[ $(count REPORT) -eq 1 ]] || add "handleError ran $(count REPORT) times"
     [[ $(count WRITE) -eq 0 ]] || add "wrote to the disk"
 }
+# unread: stopped, after one round of three reads, with the message about the disk
+unread() {
+    stopped "Could not read the partition table of $DISK."
+    [[ $OUT == *"free space"* ]] && add "the message speaks of free space"
+    [[ $(count READ) -eq 3 && $(count SLEEP) -eq 2 ]] || add "$(count READ) reads, $(count SLEEP) waits"
+}
 LOCAL="$WORK/tmp/copy"
 SHARE="$WORK/image/d1.shrunken.partitions"
 
 # 1. saveSfdiskPartitions: a file in RAM and a file of the image
 for file in "$LOCAL" "$SHARE"; do
-    text="$DISK"
-    [[ $file == "$SHARE" ]] && text="Could not save the partition table of $DISK to $SHARE. Check the free space"
+    text="Could not save the partition table of $DISK to $file"
+    [[ $file == "$SHARE" ]] && text="$text. Check the free space"
     name=${file#"$WORK/"}
     setup
     run "saveSfdiskPartitions $DISK $file"
@@ -164,8 +176,7 @@ for file in "$LOCAL" "$SHARE"; do
     for how in fail header partial; do
         setup 3 $how
         run "saveSfdiskPartitions $DISK $file"
-        stopped "$text"
-        [[ $(count READ) -eq 3 ]] || add "$(count READ) reads"
+        unread
         note "$name: three bad reads ($how) stop the capture" "$why"
     done
 
@@ -178,16 +189,25 @@ done
 # 2. The callers: nothing goes to the disk after a failed read
 setup 99
 run "processSfdisk() { cat \"\$1\"; }; resizeSfdiskPartition ${DISK}1 1000000 \$imagePath"
-stopped "$DISK"
+unread
 note "resizeSfdiskPartition writes nothing after three failed reads" "$why"
 setup 99
 run "isReadOnlyPart() { return 1; }; movePartition ${DISK}2 ${DISK}1"
-stopped "$DISK"
+unread
 note "movePartition stops after three failed reads" "$why"
 setup 99 header
 run "saveLocalTableCopy $DISK $LOCAL"
-stopped "$DISK"
+unread
 note "saveLocalTableCopy refuses a table without partitions" "$why"
+setup
+run "saveLocalTableCopy $DISK $LOCAL"
+saved "$LOCAL" "$WORK/table"
+[[ $(count READ) -eq 1 ]] || add "$(count READ) reads"
+note "saveLocalTableCopy reads the disk one time" "$why"
+setup; CUT=tmp/copy
+run "saveLocalTableCopy $DISK $LOCAL"
+stopped "Could not save the partition table of $DISK to $LOCAL, so the capture cannot put it back later."
+note "saveLocalTableCopy: a file that is cut stops the capture" "$why"
 
 # 3. saveImageTable
 IMAGE="$WORK/image/d1.partitions"
@@ -203,7 +223,7 @@ note "saveImageTable: one failed read, then a good one" "$why"
 for how in fail header partial; do
     setup 99 $how
     run "saveImageTable $DISK $IMAGE"
-    stopped "$MESSAGE"
+    unread
     note "saveImageTable: only bad reads ($how) of a disk with partitions stop the capture" "$why"
 done
 setup; CUT=image/d1.partitions
@@ -232,6 +252,50 @@ run "processSfdisk() { cat \"\$1\"; }
 [[ $(grep -c 'could not be put back' <<< "$OUT") -eq 1 ]] || add "not one line about the table"
 [[ $(grep -c "file system on ${DISK}1 is still smaller" <<< "$OUT") -eq 1 ]] || add "not one line about the file system"
 note "an unreadable disk ends in one error, and only the original table is written" "$why"
+
+# 5. saveGRUB, and the steps that read the table for two files
+MBR="$WORK/image/d1.mbr"
+bootloader() { cmp -s -n 1048576 "$DISK" "$MBR" && [[ $(stat -c %s "$MBR") -eq 1048576 ]] || add "d1.mbr has $(stat -c %s "$MBR" 2>/dev/null) bytes"; }
+setup 1
+run "saveGRUB $DISK 1 \$imagePath"
+[[ $RC -eq 0 && $OUT == "WENT ON" ]] || add "exit $RC: $OUT"
+bootloader
+note "saveGRUB: one failed read, then a good one" "$why"
+for how in fail header partial; do
+    setup 99 $how
+    run "saveGRUB $DISK 1 \$imagePath"
+    unread
+    note "saveGRUB: only bad reads ($how) of a disk with partitions stop the capture" "$why"
+done
+setup 99; KERNEL=""
+run "saveGRUB $DISK 1 \$imagePath"
+[[ $RC -eq 0 && $OUT == "WENT ON" && $(count SLEEP) -eq 0 ]] || add "exit $RC, $(count SLEEP) waits: $OUT"
+[[ -s $MBR ]] && add "d1.mbr is not empty"
+note "saveGRUB: a disk without partitions goes on, without a wait" "$why"
+
+STEP="hasGPT() { hasgpt=0; }; runPartprobe() { :; }; savePartitionTablesAndBootLoaders $DISK 1 \$imagePath 50 all $IMAGE"
+setup
+run "$STEP"
+[[ $RC -eq 0 ]] || add "exit $RC"
+cmp -s "$IMAGE" "$WORK/table" || add "the table is wrong"
+bootloader
+[[ $(count READ) -eq 1 ]] || add "$(count READ) reads"
+note "one read serves the boot loader and the table of the image" "$why"
+setup 99
+run "$STEP"
+unread
+note "... and three failed reads stop that step one time" "$why"
+setup 99; KERNEL=""
+run "$STEP"
+[[ $RC -eq 0 && $OUT == *"WENT ON" && $(count SLEEP) -eq 0 ]] || add "exit $RC, $(count SLEEP) waits"
+[[ -f $IMAGE && ! -s $IMAGE ]] || add "the table is not empty"
+note "... and a disk without partitions goes on" "$why"
+setup
+run "getPartitionTableType() { table_type=GPT; }; saveOriginalPartitions $DISK \$imagePath 1"
+saved "$WORK/image/d1.partitions" "$WORK/table"
+cmp -s "$WORK/tmp/original.partitions" "$WORK/table" || add "the local copy is wrong"
+[[ $(count READ) -eq 1 ]] || add "$(count READ) reads"
+note "one read serves the local copy and the original table of the image" "$why"
 
 echo "----"
 echo "$PASS passed, $FAIL failed"
