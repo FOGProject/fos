@@ -16,8 +16,12 @@
 #     "FAIL  c-fail.sh (exit 3)", the marker indented six spaces, the summary
 #     "3 passed, 1 failed", and exits 1.
 #
+# A second run proves that no check reaches umount, mount, reboot or poweroff of
+# this computer: the runner fails and names the check that does, with the calls,
+# also when that check passes. A check with its own double is not named.
+#
 # Mechanism: a copy of the runner in a mktemp tree with its own tests/checks/
-# and no golden/, so the copy runs only these four checks and never this one.
+# and no golden/, so each run has only the checks that this file makes.
 #
 # Pass an older run-all.sh to watch this fail on the serial runner.
 
@@ -57,6 +61,47 @@ order=$(printf '%s\n' "$OUT" | sed -n 's/^\(ok\|FAIL\)  *\([^ ]*\).*/\2/p' | tr 
 check "$order" 'a-sleep-1.sh a-sleep-2.sh b-pass.sh c-fail.sh ' "the checks are reported in name order, not in completion order"
 ((ms < 3500)) ||
     check "${ms} ms" 'under 3500 ms' "two 2 s checks run at once with FOG_TEST_JOBS=4"
+
+# The second run. All arguments are for a path that does not exist, so a runner
+# without the guard does no harm either. The two that stop a computer are only
+# looked up.
+rm -f "$SANDBOX/tests/checks"/*
+cat >"$SANDBOX/tests/checks/a-reaches.sh" <<'EOF'
+[[ $(command -v reboot) == */a-reaches.sh.guard/reboot && $(command -v poweroff) == */a-reaches.sh.guard/poweroff ]] && echo "SKIP: both are guarded"
+umount /no/such/folder && echo "SKIP: umount worked"
+umount /no/such/folder
+mount /no/such/disk /no/such/folder && echo "SKIP: mount worked"
+exit 0
+EOF
+cat >"$SANDBOX/tests/checks/b-double.sh" <<'EOF'
+B="$(mktemp -d)" || exit 1
+trap 'rm -rf "$B"' EXIT
+printf '#!/bin/bash\necho "$*" >"%s/called"\n' "$B" >"$B/umount"
+chmod +x "$B/umount"
+PATH="$B:$PATH"
+umount /no/such/folder && [[ $(cat "$B/called") == /no/such/folder ]]
+EOF
+FIRST=$OUT
+OUT=$(FOG_TEST_JOBS=4 sh "$SANDBOX/tests/run-all.sh" 2>&1)
+check "$?" 1 "the runner exits 1 when a check reaches a command of this computer"
+check "$OUT" 'ok    a-reaches.sh
+      SKIP: both are guarded
+ok    b-double.sh
+FAIL  host-commands (exit 1)
+      These checks called a command of this computer. The runner stopped the call.
+      Put a double of the command on PATH in each check (tests/README.md):
+      a-reaches.sh: mount /no/such/disk /no/such/folder (1 times)
+      a-reaches.sh: umount /no/such/folder (2 times)
+
+2 passed, 1 failed
+failed: host-commands' "the runner names the check and its calls, and not the check with a double"
+rm -f "$SANDBOX/tests/checks/a-reaches.sh"
+SECOND=$OUT
+OUT=$(FOG_TEST_JOBS=4 sh "$SANDBOX/tests/run-all.sh" 2>&1)
+check "$?" 0 "the runner exits 0 when no check reaches one"
+OUT="$FIRST
+$SECOND
+$OUT"
 
 if [[ $fails -gt 0 ]]; then
     echo "runner output:"

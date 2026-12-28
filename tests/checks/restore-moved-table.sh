@@ -92,11 +92,6 @@ cat > "$STUBBIN/sfdisk" <<'STUB'
 #!/bin/bash
 case $1 in
     -d)
-        # A dump into this file on a full share is cut
-        if [[ -n $FAKE_SHARE_FULL && $(readlink /proc/$$/fd/1) == */images/$FAKE_SHARE_FULL ]]; then
-            head ${FAKE_SHARE_CUT:--n -1} "$SANDBOX/table"
-            exit 1
-        fi
         cat "$SANDBOX/table"
         exit 0
         ;;
@@ -272,6 +267,7 @@ TAB
         uploadFormat() { : > "$2.000"; formatPID=""; }
         contentUpOn() { return 1; }
         captureSpaceLine() { :; }
+        . "$HERE/../lib/full-share.sh"
         type=up
         hd=/dev/sda
         disks=/dev/sda
@@ -398,7 +394,7 @@ damage() {
     echo 'eval "$(declare -f saveSfdiskPartitions | sed "1s/saveSfdiskPartitions/realSave/")"
         saveSfdiskPartitions() { realSave "$@"; [[ $2 == *'"$1"'* ]] || return 0; '"$2"' "$2" > "$SANDBOX/cut"; cat "$SANDBOX/cut" > "$2"; }'
 }
-SHARE=images/d1.shrunken LOCAL=before-move
+SHARE=images/d1.shrunken LOCAL=tmp/before-move.partitions
 defaults
 run_upload "$(damage $SHARE 'head -c 0'); savePartition() { handleError stop; }"
 restored "empty share copy, then a later error"
@@ -412,8 +408,8 @@ for cut in "cut at a line end:head -n -1" "cut inside an entry:head -c -100"; do
     note "share copy ${cut%%:*}: the capture works and no partition is lost" "$why"
 done
 for cut in "empty:head -c 0" "cut at a line end:head -n -1" "cut inside an entry:head -c -100" "without partitions:head -n 8"; do
-    defaults
-    run_upload "$(damage $LOCAL "${cut#*:}")"
+    defaults; FAKE_SHARE_FULL=$LOCAL FAKE_SHARE_CUT="${cut#*:head }"
+    run_upload
     why=""
     [[ $RC -eq 1 && $OUT == *"Could not save the partition table"* ]] || add "exit $RC"
     # The shrinks, then one write of the original table
@@ -499,8 +495,8 @@ for LABEL in gpt dos; do
         grep -q '^RESIZE' <<< "$CALLS" && add "a file system was resized"
         original
         note "$LABEL: original table on the share ${cut%%:*}: stops before the first shrink" "$why"
-        defaults
-        run_upload "$(damage tmp/original.partitions "${cut#*:}")"
+        defaults; FAKE_SHARE_FULL=tmp/original.partitions FAKE_SHARE_CUT="${cut#*:head }"
+        run_upload
         why=""
         [[ $RC -eq 1 && $OUT == *"Could not save the partition table"* ]] || add "exit $RC"
         [[ $(writes) -eq 0 ]] || add "writes: $(writes)"
@@ -701,7 +697,7 @@ why=""
 [[ $OUT == *"Could not save the GRUB marker of /dev/sda to $SANDBOX/images/d1.has_grub."* && $OUT != *"touch:"* ]] || add "the message is wrong"
 note "... and the message names the file" "$why"
 defaults
-run_upload 'dd() { [[ $* != *"count= "* ]]; }; beginUpload() { sed "/start=/d" "$SANDBOX/orig" > "$SANDBOX/table"; saveGRUB /dev/sda 1 "$imagePath"; echo "WENT ON"; }'
+run_upload 'dd() { [[ $* != *"count= "* ]]; }; lsblk() { :; }; beginUpload() { sed "/start=/d" "$SANDBOX/orig" > "$SANDBOX/table"; saveGRUB /dev/sda 1 "$imagePath"; echo "WENT ON"; }'
 why=""
 [[ $RC -eq 0 && $OUT == *"WENT ON"* ]] || add "exit $RC"
 note "a disk without partitions has no boot loader to save: no error" "$why"
