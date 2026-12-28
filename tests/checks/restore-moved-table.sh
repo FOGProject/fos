@@ -92,11 +92,6 @@ cat > "$STUBBIN/sfdisk" <<'STUB'
 #!/bin/bash
 case $1 in
     -d)
-        # A dump into this file on a full share is cut
-        if [[ -n $FAKE_SHARE_FULL && $(readlink /proc/$$/fd/1) == */images/$FAKE_SHARE_FULL ]]; then
-            head ${FAKE_SHARE_CUT:--n -1} "$SANDBOX/table"
-            exit 1
-        fi
         cat "$SANDBOX/table"
         exit 0
         ;;
@@ -272,6 +267,15 @@ TAB
         uploadFormat() { : > "$2.000"; formatPID=""; }
         contentUpOn() { return 1; }
         captureSpaceLine() { :; }
+        # copySfdiskTable writes a table with printf. On a full share this file is cut
+        printf() {
+            local pid=$BASHPID
+            if [[ -n $FAKE_SHARE_FULL && $(readlink /proc/$pid/fd/1) == */images/$FAKE_SHARE_FULL ]]; then
+                builtin printf "$@" | head ${FAKE_SHARE_CUT:--n -1}
+            else
+                builtin printf "$@"
+            fi
+        }
         type=up
         hd=/dev/sda
         disks=/dev/sda

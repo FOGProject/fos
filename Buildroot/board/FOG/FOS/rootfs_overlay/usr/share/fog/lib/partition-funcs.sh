@@ -8,6 +8,29 @@
 # Requires the sfdisk tool.
 # Assumes that sfdisk's "unit: sectors" means 512 byte sectors.
 #
+# Reads the partition table of a disk that has partitions, and saves it to a
+# file. One read can fail on a disk that is busy, so there are three tries. A
+# good read exits 0 and has a partition. The file is read back: on a full share
+# it is empty or cut. Returns 1 when the file does not have the table.
+#
+# $1 is the name of the disk drive
+# $2 is name of file to save to.
+copySfdiskTable() {
+    local disk="$1"
+    local file="$2"
+    local table=""
+    local try=0
+    for try in 1 2 3; do
+        [[ $try -gt 1 ]] && sleep 1
+        table=$(flock $disk sfdisk -d $disk 2>/dev/null) && [[ $table == *start=* ]] && break
+        table=""
+    done
+    [[ -n $table ]] || return 1
+    printf '%s\n' "$table" 2>/dev/null > $file && [[ $(cat $file 2>/dev/null) == "$table" ]]
+}
+# Saves the table that a resize or a move works on. Without all of it, the
+# capture stops here, before anything is written to the disk.
+#
 # $1 is the name of the disk drive
 # $2 is name of file to save to.
 saveSfdiskPartitions() {
@@ -15,8 +38,9 @@ saveSfdiskPartitions() {
     local file="$2"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to save to (${FUNCNAME[0]})\n   Args Passed: $*"
-    flock $disk sfdisk -d $disk 2>/dev/null > $file
-    [[ ! $? -eq 0 ]] && majorDebugEcho "sfdisk failed in (${FUNCNAME[0]})"
+    copySfdiskTable "$disk" "$file" && return 0
+    [[ -n $imagePath && $file == "$imagePath"/* ]] && captureFileFailed "the partition table" "$disk" "$file"
+    handleError "Could not read the partition table of $disk, or could not save all of it to $file (${FUNCNAME[0]})\n   Args Passed: $*"
 }
 # $1 is the name of the disk drive
 # $2 is name of file to restore from

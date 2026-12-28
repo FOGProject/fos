@@ -125,6 +125,19 @@ tests/checks/restore-moved-table.sh
                               # The shrunken file systems grow back after the
                               # report. An image file that cannot be written
                               # stops the capture: sgdisk -b exits 0 then
+tests/checks/partition-table-read.sh
+                              # the reads of the source's partition table
+                              # (saveSfdiskPartitions, its callers and
+                              # saveImageTable): up to three tries, and no good
+                              # read or a cut file stops the capture before a
+                              # write to the disk. A disk on which the kernel has
+                              # no partitions goes on as before
+tests/checks/boot-loader-copy.sh
+                              # d<N>.mbr (saveGRUB, restoreGRUB): a capture saves
+                              # everything before the first partition, 1 MiB at
+                              # most, with sectors of 512 and of 4096 bytes. A
+                              # deploy writes every byte of the file, also a
+                              # sparse one, and never past the first partition
 tests/checks/source-file-systems-back.sh
                               # the same with the real ntfsresize, resize2fs,
                               # sfdisk and sgdisk on image files: after an error

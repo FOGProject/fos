@@ -8148,9 +8148,16 @@ saveGRUB() {
         hasGrubFileName "$imagePath" "$disk_number" "$sgdisk"
         touch $hasgrubfilename >/dev/null 2>&1 || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
     fi
+    # sfdisk counts in logical sectors, dd below in blocks of 512 bytes
+    local sectorsize=$(blockdev --getss $disk 2>/dev/null)
+    [[ $sectorsize =~ ^[1-9][0-9]*$ ]] || sectorsize=512
+    if [[ $sectorsize -eq 512 && ( $count -eq 8 || $count -eq 63 ) ]]; then
+        count=1
+    elif [[ -n $count ]]; then
+        count=$((count * sectorsize / 512))
+    fi
     # Ensure that no more than 1MiB of data is copied (already have this size used elsewhere)
     [[ $count -gt 2048 ]] && count=2048
-    [[ $count -eq 8 || $count -eq 63 ]] && count=1
     local mbrfilename=""
     MBRFileName "$imagePath" "$disk_number" "mbrfilename" "$sgdisk"
     # Without a count the disk has no partitions, and there is nothing to save
@@ -8216,7 +8223,11 @@ restoreGRUB() {
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local tmpMBR=""
     MBRFileName "$imagePath" "$disk_number" "tmpMBR" "$sgdisk"
-    local count=$(du -B 512 $tmpMBR | awk '{print $1}')
+    # The size of the file, not the blocks that it uses: a sparse or compressed
+    # file on the share uses fewer
+    local count=$(stat -c %s $tmpMBR 2>/dev/null)
+    count=$(((count + 511) / 512))
+    # Old images can have a file of 8 or 63 blocks, of which only the MBR counts
     [[ $count -eq 8 || $count -eq 63 ]] && count=1
     dd if=$tmpMBR of=$disk bs=512 count=$count >/dev/null 2>&1
     runPartprobe "$disk"
@@ -8412,11 +8423,18 @@ lvmLVImageFileName() {
     lvmlvimagefilename="$imagePath/d${disk_number}p${part_number}.${lv_name}.img"
 }
 # Saves the partition table of the disk to a file of the image, and reads the
-# file back: on a full share it is empty or cut, and that is no image.
+# file back: on a full share it is empty or cut, and that is no image. A capture
+# of all disks can have a disk without partitions, and its table can be empty.
 #
 # $1 is the disk
 # $2 is the file
 saveImageTable() {
+    local parts=""
+    getPartitions "$1"
+    if [[ -n $parts ]]; then
+        copySfdiskTable "$1" "$2" || captureFileFailed "the partition table" "$1" "$2"
+        return 0
+    fi
     flock $1 sfdisk -d $1 2>/dev/null > $2
     [[ $(flock $1 sfdisk -d $1 2>/dev/null) == "$(cat $2 2>/dev/null)" ]] || captureFileFailed "the partition table" "$1" "$2"
 }
