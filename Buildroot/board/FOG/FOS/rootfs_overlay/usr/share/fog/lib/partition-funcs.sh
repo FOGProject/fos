@@ -621,7 +621,14 @@ getDesiredPartitionTableType() {
     dd skip=512 bs=1 if=$mbrfilename of=$tmpfile count=8 >/dev/null 2>&1
     touch $tmpfile
     local gptsig=$(cat $tmpfile | tr -d \\0)
-    [[ $gptsig == "EFI PART" ]] && table_type="GPT"
+    [[ $gptsig == "EFI PART" ]] || return
+    table_type="GPT"
+    # An older FOS put the text of an old GPT into the image of an MBR disk
+    # (clearOldGPTText). Then the MBR has no entry of type EE and the stored table
+    # says dos. No EE alone is not enough: sgdisk -b leaves the table empty when
+    # the EE entry of a GPT disk overlaps another one.
+    od -An -v -tx1 -w16 -j446 -N64 $mbrfilename | awk '$5 == "ee" {found = 1} END {exit !found}' && return
+    [[ $(storedTables "$imagePath" "$disk_number" | awk '$1 == "label:" {print $2}' | sort -u) == dos ]] && table_type="MBR"
 }
 # $1 : device name of drive
 hasHybridMBR() {

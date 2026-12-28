@@ -38,10 +38,11 @@ minimum → original → legacy precedence the restore path uses). It acts **onl
 when both sizes are known and differ**: it first tries to make the target match
 by reformatting an NVMe namespace to the image's sector size (see
 [ADR-0002](0002-nvme-reformat-target-to-match-image.md)), and only refuses —
-calling the existing fatal `handleError` — when that isn't possible. If either
-side is unknown — `blockdev` can't read the target, or the dump records no
-source size — it returns without erroring, so it never introduces a new failure
-on a path that works today.
+calling the existing fatal `handleError` — when that isn't possible. If the
+dump records no source size, it returns without erroring, so it never introduces
+a new failure on a path that works today. If `blockdev` can't read the target, it
+refuses when the image has a stored partition: `restoreGRUB()` needs the size to
+stop the boot loader before that partition, and after the erase it is too late.
 
 ## Known gaps (deliberate)
 

@@ -9055,26 +9055,34 @@ imageSectorSize() {
         return
     done
 }
+# Prints the stored partition tables of a disk. A resizable image has two, and the
+# deploy uses both. The legacy file counts only without them, as in the deploy.
+#
+# $1 is the image path
+# $2 is the disk number
+storedTables() {
+    local tableFiles=()
+    storedTableFiles "$1" "$2"
+    local tables=$(cat "${tableFiles[0]}" "${tableFiles[1]}" 2>/dev/null)
+    [[ -n $tables ]] || tables=$(cat "${tableFiles[2]}" 2>/dev/null)
+    echo "$tables"
+}
 # Prints the first start of a partition in the stored tables of a disk, in logical
-# sectors, or nothing when they have none. A resizable image has two tables, and
-# the deploy uses both. The legacy file counts only without them, as in the deploy.
+# sectors, or nothing when they have none.
 #
 # $1 is the image path
 # $2 is the disk number
 imageFirstStart() {
-    local tableFiles=()
-    storedTableFiles "$1" "$2"
-    local starts=$(cat "${tableFiles[0]}" "${tableFiles[1]}" 2>/dev/null)
-    [[ -n $starts ]] || starts=$(cat "${tableFiles[2]}" 2>/dev/null)
-    echo "$starts" | sed -n 's/^[^,]*start=[ ]*\([1-9][0-9]*\).*$/\1/p' | sort -n | head -n1
+    storedTables "$1" "$2" | sed -n 's/^[^,]*start=[ ]*\([1-9][0-9]*\).*$/\1/p' | sort -n | head -n1
 }
 # Refuses a deploy when the target disk's logical sector size does not match the
 # sector size the image was captured with. Partition-table LBA units and
 # filesystem metadata bake in the source disk's logical sector size at capture
 # and are not rewritten on restore, so a mismatch yields an unmountable/
 # unbootable result. The source size is read from the stored sfdisk dump's
-# "sector-size:" line and the target size comes from `blockdev --getss`; we only
-# refuse when both are known and differ. sfdisk did not emit "sector-size:"
+# "sector-size:" line and the target size comes from `blockdev --getss`; we
+# refuse when both are known and differ, and when the target size is not known
+# but the image has a stored partition. sfdisk did not emit "sector-size:"
 # until util-linux 2.35 (~2020), so an older dump (including a genuine 4Kn one)
 # records no source size; there we allow the deploy rather than guess 512 and
 # wrongly refuse a matching 4Kn->4Kn deploy that works today. See
@@ -9098,8 +9106,12 @@ validateImageSectorSize() {
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local targetsectorsize=$(blockdev --getss $disk 2>/dev/null)
-    # If the target size can't be read, don't introduce a new failure.
-    [[ -z $targetsectorsize ]] && return 0
+    if [[ ! $targetsectorsize =~ ^[1-9][0-9]*$ ]]; then
+        # restoreGRUB needs the size for the end of the boot loader, and after the
+        # erase it is too late to stop. Without a stored partition it does not.
+        [[ -z $(imageFirstStart "$imagePath" "$disk_number") ]] && return 0
+        handleError "Could not read the sector size of $disk, so FOS did not write to it. Check this disk.${check:+ No disk was erased.} (${FUNCNAME[0]})"
+    fi
     # The source size is only known if the dump recorded it. With no dump, or a
     # pre-util-linux-2.35 dump that has no "sector-size:" line, the source size
     # is unknown; allow the deploy rather than guess and risk a wrong refusal.

@@ -31,6 +31,8 @@
 #      remove. d<N>.mbr does not get its "EFI PART": a deploy took that image for
 #      a GPT one and stopped after the erase. The disk keeps it. A GPT and a
 #      hybrid disk stay GPT.
+#   8. An older image that has the text counts as MBR only when its MBR has no EE
+#      entry and its stored table says dos. A GPT image can have no EE entry.
 #
 # Mechanism: the disks are files. PATH doubles of sfdisk, lsblk, blockdev and
 # flock give the geometry. dd is the real one, with conv=notrunc: a disk does not get
@@ -342,6 +344,61 @@ for kind in normal hybrid; do
     deployed gpt 2048 2600
     note "a $kind GPT disk: the image stays GPT, and the deploy works" "$why"
 done
+# A deploy without a sector size stops before the erase
+why=""
+cp "$WORK/blank" "$TARGET"
+OUT="$(type=down osClass=linux SECTOR=""; restorePartitionTablesAndBootLoaders "$TARGET" 1 "$WORK/image" 50 all 2>&1; echo FINISHED)"
+[[ $OUT != *FINISHED && $OUT == *"Could not read the sector size of $TARGET, so FOS did not write to it."* ]] || add "it went on: $OUT"
+cmp -s "$TARGET" "$WORK/blank" || add "wrote to the disk"
+note "a deploy without a sector size stops before the first write" "$why"
+
+# 8. An image from before the text was cleared
+# isType <GPT or MBR>: what a deploy takes the image for
+isType() {
+    rm -f "$WORK/tmp"/*
+    local got="$(type=down; getDesiredPartitionTableType "$WORK/image" 1; echo $table_type)"
+    [[ $(gptText "$MBR") == "EFI PART" && $got == "$1" ]] || add "the image counts as $got"
+}
+types() { od -An -v -tx1 -w16 -j446 -N64 "$MBR" | awk '{printf "%s ", $5}'; }
+why=""
+oldgpt 2048
+capture "$OLD" 'clearOldGPTText() { :; }'
+isType MBR
+deployed dos 2048
+note "an old image with that text, first partition at 2048: the deploy works" "$why"
+why=""
+mv "$WORK/image/d1.partitions" "$WORK/image/d1.original.partitions"
+isType MBR
+note "... also with only a legacy table" "$why"
+why=""
+sed -i '/^label:/d' "$WORK/image/d1.original.partitions"
+isType GPT
+note "... without a label line it counts as GPT, as before" "$why"
+# The image of an older FOS: the backup of sgdisk, and the table
+# entries "<type> <start, 2 bytes> <size, 2 bytes>"...: writes them to the MBR of $OLD
+entries() {
+    local entry
+    for entry in "$@"; do
+        set -- $entry
+        printf "\\x00\\xfe\\xff\\xff\\x$1\\xfe\\xff\\xff\\x$2\\x$3\\x00\\x00\\x$4\\x$5\\x00\\x00"
+    done | command dd of="$OLD" bs=1 seek=446 conv=notrunc
+}
+while IFS='|' read -r name how want; do
+    why=""
+    cp "$SOURCE" "$OLD"
+    sgdisk -o -n 1:2048:2500 -n 2:2600:3000 "$OLD" >/dev/null 2>&1
+    eval "$how" >/dev/null 2>&1
+    rm -f "$WORK/image"/*
+    (type=up; saveGPTBackup "$OLD" "$MBR"; saveImageTable "$OLD" "$WORK/image/d1.partitions") >/dev/null 2>&1
+    [[ $(types) == "$want " ]] || add "the types in d1.mbr are $(types)"
+    isType GPT
+    note "a GPT image, $name: it stays GPT" "$why"
+done <<'CASES'
+normal|:|ee 00 00 00
+hybrid|sgdisk -h 1 "$OLD"|ee 83 00 00
+two EE entries that overlap|entries "ee 01 00 ff 0f" "ee 01 00 ff 0f"|00 00 00 00
+hybrid, EE over the whole disk|entries "ee 01 00 ff 0f" "07 28 0a 91 01"|00 00 00 00
+CASES
 
 echo "----"
 echo "$PASS passed, $FAIL failed"
