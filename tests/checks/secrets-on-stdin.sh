@@ -5,8 +5,8 @@
 #
 #   tests/checks/secrets-on-stdin.sh
 #
-# The shipped callServer(), fogLogin(), fetchHostInfo(), reportDiskHealth() and
-# the two posts of fog.statusreporter run with the shipped fog.curl. "curl" is a
+# The shipped callServer(), fogLogin(), fetchHostInfo(), reportDiskHealth(),
+# reportToServer() and the two posts of fog.statusreporter run with the shipped fog.curl. "curl" is a
 # recorder: it keeps the arguments and stdin apart, then runs the real curl
 # against a server on 127.0.0.1 that keeps each body. Each body must be byte for
 # byte what the real curl sends when the data is an argument, as FOS gave it
@@ -210,6 +210,13 @@ for WEB in "$ROOT" "${ROOT}redir/"; do
     right
     [[ -z $OUT ]] || add "it says $OUT"
     note "reportDiskHealth ($how): the same body, no token in an argument" "$why"
+
+    why=""
+    want --data-urlencode "mac=$MAC" --data-urlencode "sysuuid=u" --data-urlencode "type=error" \
+        --data-urlencode $'text=a&b\nc' --data-urlencode "script=bash" --data-urlencode "fogtoken=$BOOT"
+    run 'reportToServer error "a&b\nc"'
+    right
+    note "reportToServer ($how): the same body, no token in an argument" "$why"
 
     why=""
     want --data-binary "{\"mac\":\"$MAC\",\"fogreporttoken\":\"$REPORT\",\"percent\":1,\"link_mbps\":1000}"

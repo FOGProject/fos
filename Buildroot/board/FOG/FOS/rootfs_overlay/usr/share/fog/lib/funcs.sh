@@ -6994,11 +6994,8 @@ reportToServer() {
     [[ -z $web ]] && return 0
     # An unregistered or pending host has a hostless task that the server finds
     # by its boot token, so the report names the task the same way.
-    if [[ -n $fogtoken ]]; then
-        tokenArg=(--data-urlencode "fogtoken=$fogtoken")
-        # The boot proof of a temporary firmware task stays out of the arguments
-        [[ -z ${fwmaintenance-} ]] || tokenArg=(--data-urlencode fogtoken@-)
-    fi
+    # curl reads the token from the pipe below, so that it is no argument.
+    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode fogtoken@-)
     local -a transport=()
     serverTransport
     # printf %b first so the "\n" the callers embed in their message becomes a

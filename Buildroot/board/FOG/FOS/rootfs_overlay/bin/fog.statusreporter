@@ -63,9 +63,7 @@
 # would paint the console over the top of the imaging output this exists to
 # report on. The completion scripts are where a failure actually matters.
 #
-# -Lks is kept as it was. -k trusts the server's certificate, which is what a
-# default FOG install presents, and changing that is a decision about every
-# call in FOS rather than about this one.
+# fog.curl decides which certificate to trust, as for every call in FOS.
 
 mac="$1"
 web="$2"
