@@ -7,7 +7,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 lib="$root/Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/lib"
 . "$lib/fwupd-funcs.sh"
 . "$lib/fwupd-nvram.sh"
-scratch=$(mktemp -d)
+scratch=$(mktemp -d) || exit 1
 finish() {
     local rc=$?
     if [[ $rc != 0 && -f $lvfs/install.log ]]; then

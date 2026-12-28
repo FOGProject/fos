@@ -17,11 +17,11 @@ if (( $# == 7 )); then
     signed=$(realpath -- "$6")
     anchor=$(realpath -- "$7")
 fi
-scratch=$(mktemp -d)
+scratch=$(mktemp -d) || exit 1
 save_logs() {
     local status=$? output log
     if [[ -n ${FOG_OVMF_LOG_DIR:-} ]]; then
-        output=$(mktemp -d "$FOG_OVMF_LOG_DIR/fwupd-ovmf.XXXXXXXX")
+        output=$(mktemp -d "$FOG_OVMF_LOG_DIR/fwupd-ovmf.XXXXXXXX") || exit 1
         if [[ -n $output ]]; then
             for log in "$scratch"/*/*.log "$scratch"/*/after.txt; do
                 [[ -f $log ]] || continue
