@@ -278,8 +278,8 @@ postStatus() {
         lastpost=$SECONDS
         return 0
     fi
-    # curl reads the tokens from the two pipes below, so that they are in no
-    # argument list
+    # curl reads the tokens from the two pipes below, so that they are no argument
+    # of it
     [[ -n $fogtoken ]] && tokenArg=(--data-urlencode fogtoken@-)
     local +x reporttoken
     reporttoken=$(reportToken)

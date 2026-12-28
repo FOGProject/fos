@@ -8,8 +8,8 @@
 # The server ends the upload token of the task on such a call. The capture then
 # cannot send its files any more, and it can end with old files in the image.
 #
-# So every caller of fetchHostInfo() is in the list below, with the reason why it
-# is safe. A new caller fails here: show that it cannot run between the request
+# So every caller of fetchHostInfo(), and of the functions that call it, is in the
+# list below, with the reason why it is safe. A new caller fails here: show that it cannot run between the request
 # of a capture and its end, or that it sends contentup=1, then add it.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,27 +32,50 @@ note() {
     fi
 }
 
+# <file> <function, or - for none> <what it calls>
+#
 # bin/fog                a USB boot, and that one never asks with contentup=1
-# contentRefetch         a deploy only
+# contentRefetch         a deploy only: fog.download and stageContentImage
 # continueIntoFirmware   after a completed deploy only
 # continueIntoTask       after a registration, into a deploy
-# readTaskInfo           sends contentup=1 for a capture
-LIST="bin/fog
-usr/share/fog/lib/funcs.sh contentRefetch
-usr/share/fog/lib/funcs.sh continueIntoFirmware
-usr/share/fog/lib/funcs.sh continueIntoTask
-usr/share/fog/lib/funcs.sh readTaskInfo"
+# readTaskInfo           sends contentup=1 for a capture: loadTaskInfo at the boot
+#                        and contentUpAskAgain before a second one
+LIST="bin/fog - fetchHostInfo
+bin/fog.auto.reg - continueIntoTask
+bin/fog.download - contentRefetch
+bin/fog.man.reg - continueIntoTask
+bin/fog.replacehost - continueIntoTask
+etc/init.d/S99fog - continueIntoFirmware
+usr/share/fog/lib/funcs.sh contentRefetch fetchHostInfo
+usr/share/fog/lib/funcs.sh contentUpAskAgain readTaskInfo
+usr/share/fog/lib/funcs.sh continueIntoFirmware fetchHostInfo
+usr/share/fog/lib/funcs.sh continueIntoTask fetchHostInfo
+usr/share/fog/lib/funcs.sh fetchHostInfo hostinfo.php
+usr/share/fog/lib/funcs.sh loadTaskInfo readTaskInfo
+usr/share/fog/lib/funcs.sh readTaskInfo fetchHostInfo
+usr/share/fog/lib/funcs.sh stageContentImage contentRefetch
+usr/share/fog/lib/funcs.sh stageContentImage contentRefetch"
 callers=$(
     cd "$OVERLAY" || exit 1
-    grep -rl fetchHostInfo . | while IFS= read -r f; do
-        awk -v f="${f#./}" '
+    names='fetchHostInfo|readTaskInfo|contentRefetch|continueIntoTask|continueIntoFirmware|hostinfo[.]php'
+    grep -rlE "$names" . | while IFS= read -r f; do
+        awk -v f="${f#./}" -v names="$names" '
             /^[ \t]*#/ { next }
-            /^[A-Za-z_][A-Za-z0-9_]*\(\)/ { fn = $1; sub(/\(.*/, "", fn) }
-            /(^|[^A-Za-z0-9_])fetchHostInfo([^A-Za-z0-9_(]|$)/ { print f (fn == "" ? "" : " " fn) }
+            { sub(/[ \t]#[ \t].*/, "") }
+            /^[A-Za-z_][A-Za-z0-9_]*\(\)/ { fn = $1; sub(/\(.*/, "", fn); next }
+            {
+                line = $0
+                while (match(line, "(^|[^A-Za-z0-9_])(" names ")([^A-Za-z0-9_]|$)")) {
+                    name = substr(line, RSTART, RLENGTH)
+                    gsub(/^[^A-Za-z]|[^A-Za-z]$/, "", name)
+                    print f, (fn == "" ? "-" : fn), name
+                    line = substr(line, RSTART + RLENGTH)
+                }
+            }
             /^[})]/ { fn = "" }' "$f"
     done | LC_ALL=C sort
 )
-note "every caller of fetchHostInfo is in the list" "$([[ $callers == "$LIST" ]] || diff <(echo "$LIST") <(echo "$callers"))"
+note "every way to hostinfo.php is in the list" "$([[ $callers == "$LIST" ]] || diff <(echo "$LIST") <(echo "$callers"))"
 
 MAC="02:00:00:00:0E:11"
 : > "$SANDBOX/cmdline"
@@ -71,7 +94,6 @@ out="" data=""
 while [[ $# -gt 0 ]]; do
     case $1 in
         -o) out="$2"; shift ;;
-        --data) data="$2"; shift ;;
         --data-binary) data="$(cat)"; shift ;;
     esac
     shift

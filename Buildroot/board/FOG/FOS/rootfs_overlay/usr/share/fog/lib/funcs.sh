@@ -5780,7 +5780,9 @@ _firmwarePost() {
     # argument at 128 KB, and a host with many devices (a dock, Thunderbolt)
     # can pass that. urlEncode hands its value to jq as an argument, so it
     # would fail. jq -sR reads stdin instead, and curl reads "--data @file"
-    # from the file.
+    # from the file. It holds a token, so only root may read it.
+    rm -f "$fwpost"
+    (umask 077; : > "$fwpost")
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'

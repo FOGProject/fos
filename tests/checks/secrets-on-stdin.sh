@@ -6,14 +6,15 @@
 #   tests/checks/secrets-on-stdin.sh
 #
 # The shipped callServer(), fogLogin(), fetchHostInfo(), reportDiskHealth(),
-# reportToServer() and the two posts of fog.statusreporter run with the shipped fog.curl. "curl" is a
-# recorder: it keeps the arguments and stdin apart, then runs the real curl
-# against a server on 127.0.0.1 that keeps each body. Each body must be byte for
-# byte what the real curl sends when the data is an argument, as FOS gave it
+# reportToServer() and the two posts of fog.statusreporter run with the shipped
+# fog.curl. "curl" is a recorder: it keeps the arguments and stdin apart, then
+# runs the real curl against a server on 127.0.0.1 that keeps each body. Each body
+# must be byte for byte what the real curl sends when the data is an argument, as
+# FOS gave it
 # before. No post may read the stdin of its caller, and the exit code must be
 # curl's, not printf's.
 #
-# Needs curl and python3 on the host. All tokens and logins are made up.
+# Needs curl, jq and python3 on the host. All tokens and logins are made up.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
@@ -269,10 +270,10 @@ done
 unset CURL_RC
 note "callServer: curl fails and reads nothing, and the exit code is curl's" "$why"
 
-# No other call may give curl a whole post as an argument. The one line is the
-# file of callServer().
+# No other call may give curl post data with a variable as an argument. The one line
+# is the file of callServer(). A form field may hold one, but not a token.
 why=""
-hits=$(grep -rnE -- '--data(-binary|-raw)? "\$' "$OVERLAY" | grep -v '^[^:]*:[0-9]*: *#')
+hits=$(grep -rnE -- "--data(-binary|-raw)? [\"'][^\"']*\\$|--data-urlencode \"?[a-z]*(token|key|pass|secret)[a-z]*=" "$OVERLAY" | grep -v '^[^:]*:[0-9]*: *#')
 [[ $(grep -c . <<< "$hits") -eq 1 && $hits == *'--data "$data" "$url"'* ]] || add "$hits"
 hits=$(grep -rnE 'callServer .*stdin' "$OVERLAY" | grep -v '^[^:]*:[0-9]*: *#')
 [[ -z $hits ]] || add "a caller still picks stdin: $hits"

@@ -700,7 +700,7 @@ tests/checks/server-post-reporting.sh
 tests/checks/secrets-on-stdin.sh
                               # no token, key or login is an argument of curl.
                               # callServer(), fogLogin(), fetchHostInfo(),
-                              # reportDiskHealth() and both posts of
+                              # reportDiskHealth(), reportToServer() and both posts of
                               # fog.statusreporter run against the REAL curl and
                               # a local server, also through a 307. Each body is
                               # byte for byte the one of the old arguments, no

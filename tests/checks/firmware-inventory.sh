@@ -267,6 +267,7 @@ why=""
 [[ $(fwposts) -eq 1 ]] || why="posts: $(fwposts)"
 [[ $line == "http://fog.example/fog/service/firmware.php @$post" ]] || why="${why:+$why; }curl got '$line'"
 [[ -f $post ]] || why="${why:+$why; }no post file"
+[[ $(stat -c %a "$post") == 600 ]] || why="${why:+$why; }others can read the post file, and it holds a token"
 [[ $(tr -cd '\n' < "$post" | wc -c) -eq 0 ]] || why="${why:+$why; }the post file holds a newline"
 body=$(cat "$post")
 [[ $body == mac=02%3A00%3A00%3A00%3A0E%3A11\&firmware=* ]] || why="${why:+$why; }body starts '${body:0:40}'"
