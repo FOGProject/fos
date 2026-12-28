@@ -8,6 +8,32 @@
 # Requires the sfdisk tool.
 # Assumes that sfdisk's "unit: sectors" means 512 byte sectors.
 #
+# Reads the partition table of a disk that has partitions into $sfdiskTable. One
+# read can fail on a disk that is busy, so there are three tries. A good read
+# exits 0 and has a partition. Without one the capture stops here.
+#
+# $1 is the name of the disk drive
+readSfdiskTable() {
+    local try=0
+    for try in 1 2 3; do
+        [[ $try -gt 1 ]] && sleep 1
+        sfdiskTable=$(flock $1 sfdisk -d $1 2>/dev/null) && [[ $sfdiskTable == *start=* ]] && return 0
+    done
+    sfdiskTable=""
+    echo "Failed"
+    debugPause
+    handleError "Could not read the partition table of $1. Check this disk, or capture with the Raw image type. (${FUNCNAME[1]})"
+}
+# Writes $sfdiskTable to a file and reads the file back: on a full share it is
+# empty or cut. Returns 1 when the file does not have all of the table.
+#
+# $1 is name of file to save to.
+writeSfdiskTable() {
+    printf '%s\n' "$sfdiskTable" 2>/dev/null > $1 && [[ $(cat $1 2>/dev/null) == "$sfdiskTable" ]]
+}
+# Saves the table that a resize or a move works on. Without all of it, the
+# capture stops here, before this step writes to the disk.
+#
 # $1 is the name of the disk drive
 # $2 is name of file to save to.
 saveSfdiskPartitions() {
@@ -15,8 +41,11 @@ saveSfdiskPartitions() {
     local file="$2"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to save to (${FUNCNAME[0]})\n   Args Passed: $*"
-    flock $disk sfdisk -d $disk 2>/dev/null > $file
-    [[ ! $? -eq 0 ]] && majorDebugEcho "sfdisk failed in (${FUNCNAME[0]})"
+    local sfdiskTable=""
+    readSfdiskTable "$disk"
+    writeSfdiskTable "$file" && return 0
+    [[ -n $imagePath && $file == "$imagePath"/* ]] && captureFileFailed "the partition table" "$disk" "$file"
+    handleError "Could not save the partition table of $disk to $file (${FUNCNAME[0]})\n   Args Passed: $*"
 }
 # $1 is the name of the disk drive
 # $2 is name of file to restore from
@@ -575,7 +604,8 @@ getPartitionTableType() {
 # on the actual disk.
 #
 # Assumes GPT or MBR.  Uses first 8 bytes of second block
-# which should hold "EFI PART".  (https://en.wikipedia.org/wiki/GUID_Partition_Table#Partition_table_header_.28LBA_1.29)
+# which should hold "EFI PART", and for an old GPT header on an MBR disk also the
+# MBR entries and the label of the stored table.  (https://en.wikipedia.org/wiki/GUID_Partition_Table#Partition_table_header_.28LBA_1.29)
 #
 # $1 : imagePath   (e.g. /images/foo)
 # $2 : disk number (e.g. 1)
@@ -592,7 +622,14 @@ getDesiredPartitionTableType() {
     dd skip=512 bs=1 if=$mbrfilename of=$tmpfile count=8 >/dev/null 2>&1
     touch $tmpfile
     local gptsig=$(cat $tmpfile | tr -d \\0)
-    [[ $gptsig == "EFI PART" ]] && table_type="GPT"
+    [[ $gptsig == "EFI PART" ]] || return
+    table_type="GPT"
+    # An older FOS put the text of an old GPT into the image of an MBR disk
+    # (clearOldGPTText). Then the MBR has no entry of type EE and the stored table
+    # says dos. No EE alone is not enough: sgdisk -b leaves the table empty when
+    # the EE entry of a GPT disk overlaps another one.
+    od -An -v -tx1 -w16 -j446 -N64 $mbrfilename | awk '$5 == "ee" {found = 1} END {exit !found}' && return
+    [[ $(storedTables "$imagePath" "$disk_number" | awk '$1 == "label:" {print $2}' | sort -u) == dos ]] && table_type="MBR"
 }
 # $1 : device name of drive
 hasHybridMBR() {
@@ -751,7 +788,8 @@ sameSfdiskPartitions() {
 }
 #
 # Saves the table of the source to a local file that the capture writes back
-# later. Stops when the file does not have all of the table.
+# later. Stops when the file does not have all of the table. Leaves the table in
+# $sfdiskTable, for a caller that saves it to the image too.
 #
 # $1 : disk
 # $2 : file
@@ -760,10 +798,8 @@ saveLocalTableCopy() {
     local file="$2"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $file ]] && handleError "No file to save to (${FUNCNAME[0]})\n   Args Passed: $*"
-    local table=""
-    saveSfdiskPartitions "$disk" "$file"
-    table=$(flock $disk sfdisk -d $disk 2>/dev/null)
-    [[ $? -eq 0 && -n $table && $table == "$(cat $file 2>/dev/null)" ]] || handleError "Could not save the partition table of $disk to $file, so the capture cannot put it back later. (${FUNCNAME[0]})\n   Args Passed: $*"
+    readSfdiskTable "$disk"
+    writeSfdiskTable "$file" || handleError "Could not save the partition table of $disk to $file, so the capture cannot put it back later. (${FUNCNAME[0]})\n   Args Passed: $*"
 }
 #
 # Succeeds when Windows on the source used Fast Startup (ADR-0029) and no step
@@ -1199,6 +1235,7 @@ saveOriginalPartitions() {
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No disk number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local table_type=""
+    local sfdiskTable=""
     getPartitionTableType "$disk"
     case $table_type in
         MBR|GPT|GPT-HYBRID)
@@ -1216,7 +1253,7 @@ saveOriginalPartitions() {
         MBR|GPT)
             local sfdiskoriginalpartitionfilename=""
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
-            saveImageTable "$disk" "$sfdiskoriginalpartitionfilename"
+            saveImageTable "$disk" "$sfdiskoriginalpartitionfilename" "$sfdiskTable"
             ;;
         GPT-HYBRID)
             # fos#283: record the hybrid MBR, then give the source a
@@ -1225,7 +1262,7 @@ saveOriginalPartitions() {
             local sfdiskoriginalpartitionfilename=""
             local hybridmbrfilename=""
             sfdiskOriginalPartitionFileName "$imagePath" "$disk_number"
-            saveImageTable "$disk" "$sfdiskoriginalpartitionfilename"
+            saveImageTable "$disk" "$sfdiskoriginalpartitionfilename" "$sfdiskTable"
             saveHybridMBR "$disk" "$imagePath" "$disk_number"
             hybridMBRFileName "$imagePath" "$disk_number"
             if [[ -f $hybridmbrfilename ]]; then

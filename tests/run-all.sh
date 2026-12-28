@@ -31,9 +31,32 @@
 # FOG_TEST_JOBS=1 runs the checks one at a time, for when a failure looks like
 # two checks interfering with each other.
 #
+# NO CHECK REACHES THIS COMPUTER
+#
+# handleError() and other FOS code run umount, mount, reboot and poweroff. A
+# check needs a double for each one that it reaches. So each check runs with a
+# folder first on PATH in which these four write the call to a file and return
+# 1. The double of a check comes before that folder. A call that got there is a
+# failure at the end, with the name of the check.
+#
 # Usage: sh tests/run-all.sh
-# Exit status 0 = every test passed, 1 = at least one failed,
-# 2 = awk is not gawk, or FOG_TEST_JOBS is not a positive integer.
+# Exit status 0 = every test passed, 1 = at least one failed or reached one of
+# the four commands, 2 = awk is not gawk, or FOG_TEST_JOBS is not a positive
+# integer.
+
+# Runs a command with the four commands guarded.
+# $1 is the results directory, $2 the name of the check, the rest is the command.
+guarded() {
+    guard="$1/$2.guard"
+    shift 2
+    mkdir "$guard" || return 1
+    for c in umount mount reboot poweroff; do
+        # $0 is the full path here, so a check cannot lose the folder
+        printf '#!/bin/sh\necho "%s $*" >>"${0%%/*}/calls"\nexit 1\n' "$c" >"$guard/$c"
+        chmod +x "$guard/$c"
+    done
+    PATH="$guard:$PATH" "$@"
+}
 
 # Internal: one check, run by a worker. Writes the check's exit status to
 # <results>/<name>.rc and its output to <results>/<name>.out, and prints
@@ -59,7 +82,7 @@ if [ "$1" = '--one' ]; then
     # replayed in full by the parent, which is when it is actually wanted.
     # </dev/null: a check that reads stdin gets end of file, not the input of
     # another worker.
-    bash "$t" >"$results/$name.out" 2>&1 </dev/null
+    guarded "$results" "$name" bash "$t" >"$results/$name.out" 2>&1 </dev/null
     echo "$?" >"$results/$name.rc"
     exit 0
 fi
@@ -150,10 +173,22 @@ done
 # `check` is the only one that asserts anything. `capture` overwrites the
 # fixture, which would make the suite unconditionally green, so it is never what
 # a runner calls. It takes a fraction of a second, so it runs after the pool,
-# on its own, and reports last.
+# on its own.
 if [ -x "$testdir/golden/run.sh" ]; then
-    out=$("$testdir/golden/run.sh" check 2>&1)
+    out=$(guarded "$results" golden "$testdir/golden/run.sh" check 2>&1)
     report 'golden/run.sh check' "$?" "$out"
+fi
+
+# One line for each call that no double caught
+calls=$(for f in "$results"/*.guard/calls; do
+    [ -f "$f" ] || continue
+    name=$(basename "$(dirname "$f")" .guard)
+    sed "s/^/$name: /" "$f" | sort | uniq -c | sed 's/^ *\([0-9]*\) \(.*\)/\2 (\1 times)/'
+done)
+if [ -n "$calls" ]; then
+    report 'host-commands' 1 "These checks called a command of this computer. The runner stopped the call.
+Put a double of the command on PATH in each check (tests/README.md):
+$calls"
 fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

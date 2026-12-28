@@ -34,14 +34,15 @@ was added on top of it and is documented in
 first destructive write (`clearPartitionTables`). It compares the target's
 logical sector size (`blockdev --getss`) against the size recorded in the stored
 sfdisk dump's `sector-size:` line (checked in the same
-minimum → original → legacy precedence the restore path uses). It acts **only
-when both sizes are known and differ**: it first tries to make the target match
+minimum → original → legacy precedence the restore path uses). When
+both sizes are known and differ, it first tries to make the target match
 by reformatting an NVMe namespace to the image's sector size (see
 [ADR-0002](0002-nvme-reformat-target-to-match-image.md)), and only refuses —
-calling the existing fatal `handleError` — when that isn't possible. If either
-side is unknown — `blockdev` can't read the target, or the dump records no
-source size — it returns without erroring, so it never introduces a new failure
-on a path that works today.
+calling the existing fatal `handleError` — when that isn't possible. If the
+dump records no source size, it returns without erroring, so it never introduces
+a new failure on a path that works today. If `blockdev` can't read the target, it
+refuses when the image has a stored partition: `restoreGRUB()` needs the size to
+stop the boot loader before that partition, and after the erase it is too late.
 
 ## Known gaps (deliberate)
 

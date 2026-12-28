@@ -128,9 +128,10 @@ exit 0
 EOF
 chmod +x "$SANDBOX/bin/fog.curl"
 printf '#!/bin/bash\nexit 0\n' > "$SANDBOX/bin/usleep"
+cp "$SANDBOX/bin/usleep" "$SANDBOX/bin/umount"
 # The wipe double says what its parent leaked to it.
 printf '#!/bin/bash\necho "CHILD_X=[${FOGSECRET_X-unset}]"\n' > "$SANDBOX/bin/fog.wipe"
-chmod +x "$SANDBOX/bin/usleep" "$SANDBOX/bin/fog.wipe"
+chmod +x "$SANDBOX/bin/usleep" "$SANDBOX/bin/umount" "$SANDBOX/bin/fog.wipe"
 : > "$SANDBOX/bin/fog.imgcomplete"
 
 export REPORT_TOKEN=$(printf 'ab%.0s' {1..32})

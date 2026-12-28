@@ -23,7 +23,8 @@
 #   3. After a stop, the disk has the same bytes as before, and no other step ran: no
 #      health check, no multicast join, no NVMe reformat. Also in a multicast and a
 #      debug task.
-#   4. What is not known, or an old image, is no reason to stop.
+#   4. What is not known, or an old image, is no reason to stop. Only a sector size
+#      that cannot be read is one.
 #   5. An NVMe disk that gets another sector size: the check uses the new one.
 #   6. An LVM partition on a GPT disk gets its smaller size when the disk is too small for
 #      d1.mbr, and only then (fos#342). Nothing else in the table changes.
@@ -82,7 +83,8 @@ double() {
     chmod +x "$S/bin/$1"
 }
 double blockdev <<'EOF'
-[[ -f $2 && -z $NO_SIZE ]] || exit 1
+[[ -f $2 ]] || exit 1
+[[ -n $NO_SIZE && $1 == --getsize64 || -n $NO_SECTOR && $1 == --getss ]] && exit 1
 case $1 in
     --getsize64) stat -c %s "$2" ;;
     --getsz) echo $(($(stat -c %s "$2") / 512)) ;;
@@ -719,6 +721,9 @@ for name in "dos last" "gpt windows"; do
     image "$name"
     NO_SIZE=1 deploy $((LOW * MIB))
     goes "$name, the size of the disk cannot be read"
+    # That one does stop the deploy: the end of the boot loader depends on it
+    NO_SECTOR=1 deploy $((400 * MIB))
+    check "$name, the sector size cannot be read: it stops before every write" "$RC $(grep -c "Could not read the sector size of $DISK, so FOS did not write to it. Check this disk. No disk was erased." <<< "$OUT") $CALLS$(tr -d '\0' < "$DISK")" "1 1 old data"
 done
 # Over HTTPS the files in the image folder are empty
 HTTPS="ctUrl=https://node/ ctPin=pin ctToken=token ctManifest=sum"

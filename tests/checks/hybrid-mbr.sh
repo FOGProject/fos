@@ -149,6 +149,8 @@ cat > "$STUBBIN/sfdisk" <<'STUB'
 echo "label: gpt"
 echo "/dev/sda1 : start=        2048, size=      204800"
 STUB
+# saveImageTable asks the kernel for the partitions of the disk
+printf '#!/bin/bash\necho "/dev/sda1 part"\n' > "$STUBBIN/lsblk"
 chmod +x "$STUBBIN"/*
 export PATH="$STUBBIN:$PATH"
 

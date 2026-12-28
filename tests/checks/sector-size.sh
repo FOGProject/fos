@@ -172,9 +172,14 @@ run_case "no dump -> source unknown -> allow" 512 noabort
 new_imgdir 5; write_dump "$IMGDIR/d1.minimum.partitions" ""
 run_case "dump without sector-size -> source unknown -> allow" 512 noabort
 
-# 6. blockdev can't read the target size: never introduce a new failure -> allow.
+# 6. blockdev can't read the target size: the boot loader needs it when the image
+# has a stored partition -> refuse. Without one -> allow.
 new_imgdir 6; write_dump "$IMGDIR/d1.minimum.partitions" 4096
-run_case "unreadable target sector size -> no-op" "" noabort
+run_case "unreadable target sector size -> refuse" "" abort /dev/sdb "Could not read the sector size of /dev/sdb"
+new_imgdir 6; write_dump "$IMGDIR/d1.partitions" ""
+run_case "unreadable target sector size, dump without one -> refuse" "" abort /dev/sdb "Could not read the sector size of /dev/sdb"
+new_imgdir 6
+run_case "unreadable target sector size, no dump -> no-op" "" noabort
 
 # 7. Precedence: minimum (4096) must win over original (512). Target 4096 -> allow.
 new_imgdir 7

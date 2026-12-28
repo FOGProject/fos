@@ -6332,8 +6332,9 @@ imageDiskNeed() {
 # Stops when an image of one disk does not fit on $hd, before anything is written
 # (fos#340). It runs the steps of the deploy without the disk: see imageFits.
 #
-# It never stops a deploy that can work. When a size is not known, or the image is of an
-# old format, the deploy goes on. A raw image needs no check: partclone compares the
+# It never stops a deploy that can work. When the size of the disk is not known, or the
+# image is of an old format, the deploy goes on. Without the sector size of the disk
+# validateImageSectorSize stops it. A raw image needs no check: partclone compares the
 # sizes before it writes.
 #
 # It warns when a disk has little free space for Windows, and the deploy goes on.
@@ -8116,6 +8117,15 @@ uploadFormatContent() {
     ) &
     formatPID=$!
 }
+# Prints a number of logical sectors, as sfdisk counts them, in blocks of 512
+# bytes, as dd counts them here. Returns 1 when the sector size is not known.
+#
+# $1 is the number of sectors
+# $2 is the size of a logical sector in bytes
+sectorsToBlocks() {
+    [[ $2 =~ ^[1-9][0-9]*$ ]] || return 1
+    echo $(($1 * $2 / 512))
+}
 # Thank you, fractal13 Code Base
 #
 # Save enough MBR and embedding area to capture all of GRUB
@@ -8137,6 +8147,9 @@ uploadFormatContent() {
 # $2 is the disk number
 # $3 is the image path to save the file to.
 # $4 is the determinator of sgdisk use or not
+#
+# Leaves the table in $sfdiskTable, for a caller that saves it too. It is empty
+# for a disk on which the kernel has no partitions.
 saveGRUB() {
     local disk="$1"
     local disk_number="$2"
@@ -8145,19 +8158,41 @@ saveGRUB() {
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # A failed read must not look like a disk without partitions: the image would
+    # not have the boot loader
+    local parts=""
+    local table=""
+    sfdiskTable=""
+    getPartitions "$disk"
+    if [[ -n $parts ]]; then
+        readSfdiskTable "$disk"
+        table="$sfdiskTable"
+    else
+        table=$(flock $disk sfdisk -d $disk 2>/dev/null)
+    fi
     # Determine the number of sectors to copy
     # Hack Note: print $4+0 causes the column to be interpretted as a number
     #            so the comma is tossed
-    local count=$(flock $disk sfdisk -d $disk 2>/dev/null | awk '/start=[ ]*[1-9]/{print $4+0}' | sort -n | head -n1)
+    local count=$(echo "$table" | awk '/start=[ ]*[1-9]/{print $4+0}' | sort -n | head -n1)
     local has_grub=$(dd if=$disk bs=512 count=1 2>&1 | grep -i 'grub')
     local hasgrubfilename=""
     if [[ -n $has_grub ]]; then
         hasGrubFileName "$imagePath" "$disk_number" "$sgdisk"
         touch $hasgrubfilename >/dev/null 2>&1 || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
     fi
+    if [[ -n $count ]]; then
+        # An sfdisk before 2.35 does not print the size
+        local sectorsize=$(echo "$table" | awk '/^sector-size:/{print $2}')
+        [[ -n $sectorsize ]] || sectorsize=$(blockdev --getss $disk 2>/dev/null)
+        count=$(sectorsToBlocks "$count" "$sectorsize")
+        if [[ -z $count ]]; then
+            echo "Failed"
+            debugPause
+            handleError "Could not read the sector size of $disk. Check this disk, or capture with the Raw image type. (${FUNCNAME[0]})"
+        fi
+    fi
     # Ensure that no more than 1MiB of data is copied (already have this size used elsewhere)
     [[ $count -gt 2048 ]] && count=2048
-    [[ $count -eq 8 || $count -eq 63 ]] && count=1
     local mbrfilename=""
     MBRFileName "$imagePath" "$disk_number" "mbrfilename" "$sgdisk"
     # Without a count the disk has no partitions, and there is nothing to save
@@ -8169,6 +8204,17 @@ saveGRUB() {
     [[ $dderror == *"$disk"* ]] || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
     echo
     echo " * Could not read all of the boot loader of $disk, so the image does not have all of it. Check this disk."
+}
+# Clears the text "EFI PART" of an old GPT in d<N>.mbr of an MBR disk. The disk
+# keeps it. A deploy of an older FOS takes an image with that text for a GPT one,
+# erases the disk and stops. fixparts removes an
+# old GPT, but it does not run when only this header is left and it is damaged.
+#
+# $1 is the disk
+# $2 is the file
+clearOldGPTText() {
+    [[ $(dd if=$2 bs=1 skip=512 count=8 2>/dev/null | tr -d '\0') == "EFI PART" ]] || return 0
+    dd if=/dev/zero of=$2 bs=1 seek=512 count=8 conv=notrunc,fsync >/dev/null 2>&1 || captureFileFailed "the boot loader" "$1" "$2"
 }
 # Stops a capture that could not write one of the small files of the image
 #
@@ -8223,8 +8269,23 @@ restoreGRUB() {
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local tmpMBR=""
     MBRFileName "$imagePath" "$disk_number" "tmpMBR" "$sgdisk"
-    local count=$(du -B 512 $tmpMBR | awk '{print $1}')
-    [[ $count -eq 8 || $count -eq 63 ]] && count=1
+    # The size of the file, not the blocks that it uses: a sparse or compressed
+    # file on the share uses fewer, and a file of 512 bytes uses 8.
+    local count=$(stat -c %s $tmpMBR 2>/dev/null)
+    count=$(((count + 511) / 512))
+    # Never into the first partition: a deploy of the MBR only does not write its
+    # data again. The GPT backup in d<N>.mbr has 35 blocks, and a partition can
+    # start at 34. sgdisk reads that backup from the file, not from the disk.
+    local first=$(imageFirstStart "$imagePath" "$disk_number")
+    if [[ -n $first ]]; then
+        first=$(sectorsToBlocks "$first" "$(blockdev --getss $disk 2>/dev/null)")
+        if [[ -z $first ]]; then
+            echo "Failed"
+            debugPause
+            handleError "Could not read the sector size of $disk, so FOS did not write the boot loader. Check this disk. (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+        [[ $count -gt $first ]] && count=$first
+    fi
     dd if=$tmpMBR of=$disk bs=512 count=$count >/dev/null 2>&1
     runPartprobe "$disk"
 }
@@ -8419,11 +8480,21 @@ lvmLVImageFileName() {
     lvmlvimagefilename="$imagePath/d${disk_number}p${part_number}.${lv_name}.img"
 }
 # Saves the partition table of the disk to a file of the image, and reads the
-# file back: on a full share it is empty or cut, and that is no image.
+# file back: on a full share it is empty or cut, and that is no image. A capture
+# of all disks can have a disk without partitions, and its table can be empty.
 #
 # $1 is the disk
 # $2 is the file
+# $3 is the table, when this step has read it already (readSfdiskTable)
 saveImageTable() {
+    local sfdiskTable="$3"
+    local parts=""
+    getPartitions "$1"
+    if [[ -n $sfdiskTable || -n $parts ]]; then
+        [[ -n $sfdiskTable ]] || readSfdiskTable "$1"
+        writeSfdiskTable "$2" || captureFileFailed "the partition table" "$1" "$2"
+        return 0
+    fi
     flock $1 sfdisk -d $1 2>/dev/null > $2
     [[ $(flock $1 sfdisk -d $1 2>/dev/null) == "$(cat $2 2>/dev/null)" ]] || captureFileFailed "the partition table" "$1" "$2"
 }
@@ -8488,6 +8559,7 @@ savePartitionTablesAndBootLoaders() {
     local hasgpt=0
     hasGPT "$disk"
     local have_extended_partition=0  # e.g. 0 or 1-n (extended partition count)
+    local sfdiskTable=""               # saveGRUB reads it, saveImageTable saves it
     local strdots=""
     [[ $hasgpt -eq 0 ]] && have_extended_partition=$(flock $disk sfdisk -l $disk 2>/dev/null | egrep "^${disk}.* (Extended|W95 Ext'd \(LBA\))$" | wc -l)
     runPartprobe "$disk"
@@ -8501,7 +8573,8 @@ savePartitionTablesAndBootLoaders() {
             esac
             dots "$strdots"
             saveGRUB "$disk" "$disk_number" "$imagePath"
-            saveImageTable "$disk" "$sfdiskfilename"
+            clearOldGPTText "$disk" "$imagePath/d${disk_number}.mbr"
+            saveImageTable "$disk" "$sfdiskfilename" "$sfdiskTable"
             echo "Done"
             debugPause
             [[ $have_extended_partition -ge 1 ]] && saveAllEBRs "$disk" "$disk_number" "$imagePath"
@@ -8522,7 +8595,7 @@ savePartitionTablesAndBootLoaders() {
             if [[ -f $hybridmbrfilename || $table_type == GPT-HYBRID ]]; then
                 writeMBRTable "$imagePath/d${disk_number}.mbr" "$(protectiveTableHex "$(getDiskSectorCount "$disk")")" || captureFileFailed "the protective MBR" "$disk" "$imagePath/d${disk_number}.mbr"
             fi
-            saveImageTable "$disk" "$sfdiskfilename"
+            saveImageTable "$disk" "$sfdiskfilename" "$sfdiskTable"
             echo "Done"
             ;;
     esac
@@ -8961,32 +9034,63 @@ sectorSizeMismatchHint() {
             ;;
     esac
 }
-# Prints the logical sector size the image's stored partition table records for a
-# disk, or nothing when it records none.
+# Sets $tableFiles to the names of the stored partition tables of a disk: the
+# minimum, the original and the legacy one
 #
 # $1 is the image path
 # $2 is the disk number
-imageSectorSize() {
+storedTableFiles() {
     local sfdiskminimumpartitionfilename=""
     local sfdiskoriginalpartitionfilename=""
     local sfdisklegacyoriginalpartitionfilename=""
     sfdiskMinimumPartitionFileName "$1" "$2"
     sfdiskPartitionFileName "$1" "$2"
     sfdiskLegacyOriginalPartitionFileName "$1" "$2"
+    tableFiles=("$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename")
+}
+# Prints the logical sector size the image's stored partition table records for a
+# disk, or nothing when it records none.
+#
+# $1 is the image path
+# $2 is the disk number
+imageSectorSize() {
+    local tableFiles=()
+    storedTableFiles "$1" "$2"
     local candidate=""
-    for candidate in "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename"; do
+    for candidate in "${tableFiles[@]}"; do
         [[ -r $candidate ]] || continue
         awk '/^sector-size:/{print $2; exit}' "$candidate"
         return
     done
+}
+# Prints the stored partition tables of a disk. A resizable image has two, and the
+# deploy uses both. The legacy file counts only without them, as in the deploy.
+#
+# $1 is the image path
+# $2 is the disk number
+storedTables() {
+    local tableFiles=()
+    storedTableFiles "$1" "$2"
+    local tables=$(cat "${tableFiles[0]}" "${tableFiles[1]}" 2>/dev/null)
+    [[ -n $tables ]] || tables=$(cat "${tableFiles[2]}" 2>/dev/null)
+    echo "$tables"
+}
+# Prints the first start of a partition in the stored tables of a disk, in logical
+# sectors, or nothing when they have none.
+#
+# $1 is the image path
+# $2 is the disk number
+imageFirstStart() {
+    storedTables "$1" "$2" | sed -n 's/^[^,]*start=[ ]*\([1-9][0-9]*\).*$/\1/p' | sort -n | head -n1
 }
 # Refuses a deploy when the target disk's logical sector size does not match the
 # sector size the image was captured with. Partition-table LBA units and
 # filesystem metadata bake in the source disk's logical sector size at capture
 # and are not rewritten on restore, so a mismatch yields an unmountable/
 # unbootable result. The source size is read from the stored sfdisk dump's
-# "sector-size:" line and the target size comes from `blockdev --getss`; we only
-# refuse when both are known and differ. sfdisk did not emit "sector-size:"
+# "sector-size:" line and the target size comes from `blockdev --getss`; we
+# refuse when both are known and differ, and when the target size is not known
+# but the image has a stored partition. sfdisk did not emit "sector-size:"
 # until util-linux 2.35 (~2020), so an older dump (including a genuine 4Kn one)
 # records no source size; there we allow the deploy rather than guess 512 and
 # wrongly refuse a matching 4Kn->4Kn deploy that works today. See
@@ -9010,8 +9114,12 @@ validateImageSectorSize() {
     [[ -z $disk_number ]] && handleError "No drive number passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -z $imagePath ]] && handleError "No image path passed (${FUNCNAME[0]})\n   Args Passed: $*"
     local targetsectorsize=$(blockdev --getss $disk 2>/dev/null)
-    # If the target size can't be read, don't introduce a new failure.
-    [[ -z $targetsectorsize ]] && return 0
+    if [[ ! $targetsectorsize =~ ^[1-9][0-9]*$ ]]; then
+        # restoreGRUB needs the size for the end of the boot loader, and after the
+        # erase it is too late to stop. Without a stored partition it does not.
+        [[ -z $(imageFirstStart "$imagePath" "$disk_number") ]] && return 0
+        handleError "Could not read the sector size of $disk, so FOS did not write to it. Check this disk.${check:+ No disk was erased.} (${FUNCNAME[0]})"
+    fi
     # The source size is only known if the dump recorded it. With no dump, or a
     # pre-util-linux-2.35 dump that has no "sector-size:" line, the source size
     # is unknown; allow the deploy rather than guess and risk a wrong refusal.
