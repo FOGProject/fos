@@ -9968,8 +9968,10 @@ applyLVMMinimumSizes() {
         dots "Recording LVM minimum size for ($part)"
         awk -v part="$part" -v newsize="$minsize" '$1 == part {sub(/size=[[:space:]]*[0-9]+/, "size=" newsize)} {print}' "$sfdiskminimumpartitionfilename" > /tmp/lvmmindump.tmp
         checkStatus $? "silent" "Could not rewrite minimum partition dump (${FUNCNAME[0]})\n   Args Passed: $*"
-        mv /tmp/lvmmindump.tmp "$sfdiskminimumpartitionfilename"
-        checkStatus $? "done" "Could not replace minimum partition dump (${FUNCNAME[0]})\n   Args Passed: $*"
+        # Not mv: it warns when it cannot keep the owner on the image folder
+        cat /tmp/lvmmindump.tmp 2>/dev/null > "$sfdiskminimumpartitionfilename" && cmp -s /tmp/lvmmindump.tmp "$sfdiskminimumpartitionfilename" || captureFileFailed "the smaller partition table" "$disk" "$sfdiskminimumpartitionfilename"
+        rm -f /tmp/lvmmindump.tmp
+        echo "Done"
         debugPause
     done
 }

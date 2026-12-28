@@ -231,6 +231,17 @@ echo "pvcreate $*" >> "$CALLS"
 }
 EOF
 
+# The image folder keeps no owner, as an NFS share with all_squash. mv into it moves
+# the file, but warns.
+cat > "$STUBBIN/mv" <<EOF
+#!/bin/bash
+[[ \${*: -1} == "$SANDBOX"/img.* ]] && {
+    echo "mv \$*" >> "\$CALLS"
+    echo "mv: failed to preserve ownership for '\${*: -1}': Operation not permitted" >&2
+}
+exec "$(command -v mv)" "\$@"
+EOF
+
 # Log-and-succeed doubles for everything else the paths shell out to.
 for tool in vgscan vgchange vgcfgrestore pvresize lvextend vgcreate \
             e2fsck wipefs mkswap udevadm umount usleep; do
@@ -548,8 +559,13 @@ sector-size: 512
 /dev/sdb1 : start=2048, size=1048576, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 /dev/sdb3 : start=1050624, size=41940992, type=E6D6D379-F507-44C2-A23C-238F2A3DF928
 DUMP
-run 'applyLVMMinimumSizes /dev/sdb 1 "$IMGDIR"'
+cp "$IMGDIR/d1.minimum.partitions" "$SANDBOX/dump.before"
+run 'applyLVMMinimumSizes /dev/sdb 1 "$IMGDIR" 2>&1'
 assert_out "minimum-dump rewrite completes" "RETURNED"
+assert_out "the line ends in Done" "..Done"
+assert_not_out "no warning about the owner of the file" "failed to preserve ownership"
+assert_no_call "no mv into the image folder" "mv "
+assert_no_file "the temporary dump is gone" "$SANDBOX/lvmmindump.tmp"
 assert_out "rewrite is announced" "Recording LVM minimum size for (/dev/sdb3)"
 grep -q "^/dev/sdb3 : start=1050624, size=6825984," "$IMGDIR/d1.minimum.partitions" \
     && ok "PV minimum size recorded in the dump" \
@@ -557,6 +573,14 @@ grep -q "^/dev/sdb3 : start=1050624, size=6825984," "$IMGDIR/d1.minimum.partitio
 grep -q "^/dev/sdb1 : start=2048, size=1048576," "$IMGDIR/d1.minimum.partitions" \
     && ok "other partitions left untouched" \
     || ko "sdb1 line changed: '$(grep sdb1 "$IMGDIR/d1.minimum.partitions")'"
+
+# 18b. A full share can cut the file without an error. The capture then stops.
+new_case 18b
+echo "PARTMIN 6825984" > "$SANDBOX/sdb3.lvmmin"
+cp "$SANDBOX/dump.before" "$IMGDIR/d1.minimum.partitions"
+run 'cat() { command cat "$@" | head -c 40; }; applyLVMMinimumSizes /dev/sdb 1 "$IMGDIR" 2>&1'
+assert_out "a cut minimum dump stops the capture" "ABORT: Could not save the smaller partition table of /dev/sdb to $IMGDIR/d1.minimum.partitions."
+assert_not_out "a cut minimum dump is not reported as done" "Done"
 
 # 19. Same rewrite on a 4096-byte-sector dump: PARTMIN is 512-byte sectors,
 # the dump's size= is in its own logical sectors (6825984/8 = 853248).
