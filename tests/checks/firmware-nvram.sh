@@ -123,6 +123,18 @@ installCapsule
 grantCode=204
 dmiProduct=11T3005SGE dmiModel='ThinkCentre M70q Gen 3' dmiBios=M43KT32A
 fwNvramBootNextTested
+dmiBios=M43KT33A
+fwNvramBootNextTested
+# One attribute off is another computer: BIOS, model, machine type, BIOS of another model.
+for near in '11T3005SGE|ThinkCentre M70q Gen 3|M43KT33' '11T3005SGE|ThinkCentre M70q Gen 3|M43KT33AA' \
+    '11T3005SGE|ThinkCentre M70q Gen 2|M43KT33A' '12T3005SGE|ThinkCentre M70q Gen 3|M43KT33A' \
+    '20QN0006GE|ThinkPad P53|M43KT33A'; do
+    IFS='|' read -r dmiProduct dmiModel dmiBios <<< "$near"
+    if fwNvramBootNextTested; then
+        echo "FAIL: $near is on the tested list"
+        exit 1
+    fi
+done
 dmiProduct=20QN0006GE dmiModel='ThinkPad P53' dmiBios='N2NET65W (2.00 )'
 fwNvramBootNextTested
 dmiProduct=11T3005SGE dmiModel='ThinkCentre M70q Gen 3' dmiBios=M43KT34A

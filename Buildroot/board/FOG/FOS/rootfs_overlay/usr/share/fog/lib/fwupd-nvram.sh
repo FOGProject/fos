@@ -34,7 +34,8 @@ fwNvramBootNextTested() {
     [[ $vendor == LENOVO ]] || return 1
     case "${product:0:4}|$model|$bios" in
         '20QN|ThinkPad P53|N2NET65W (2.00 )'|\
-        '11T3|ThinkCentre M70q Gen 3|M43KT32A') return 0 ;;
+        '11T3|ThinkCentre M70q Gen 3|M43KT32A'|\
+        '11T3|ThinkCentre M70q Gen 3|M43KT33A') return 0 ;;
         *) return 1 ;;
     esac
 }
