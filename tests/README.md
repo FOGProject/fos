@@ -15,7 +15,8 @@ The runner runs each `checks/*.sh` with `bash` as a separate job, up to
 `FOG_TEST_JOBS` at once (default: `nproc`). When all of them have finished, it
 prints one line for each check in name order: `ok    <name>`, or
 `FAIL  <name> (exit N)` followed by the check's output, indented. Then it runs
-`golden/run.sh check` on its own and prints that line last. The last lines are
+`golden/run.sh check` on its own and prints that line. A `host-commands` line
+follows only when a check reached a command of this computer. The last lines are
 `N passed, M failed` and, on a failure, `failed: <names>` on stderr. The exit
 status is 0 when every check passed, 1 when one failed or reached a command of
 this computer (see below), and 2 when `awk` is not gawk or `FOG_TEST_JOBS` is not
@@ -72,7 +73,8 @@ cases and exits non-zero if any fail.
 
 ```sh
 tests/checks/sector-size.sh   # validateImageSectorSize() refuses on a
-                              # logical-sector-size mismatch, allows on match,
+                              # logical-sector-size mismatch, allows on match, refuses when the
+                              # sector size of the target cannot be read,
                               # reformats an NVMe target to the image's sector
                               # size when it exposes a matching LBA format, and
                               # names the device class (eMMC/UFS/virtual/NVMe)
@@ -310,8 +312,8 @@ tests/checks/deploy-size-before-erase.sh
                               # of 512 and 4096 bytes, and images with random
                               # sizes. A partition behind the end of an MBR disk
                               # gets a warning, but the deploy stops when no
-                              # partition with a file is left. Old images and sizes
-                              # that are not known go on. An LVM partition on GPT
+                              # partition with a file is left. Old images and a disk
+                              # size that is not known go on. An LVM partition on GPT
                               # gets its smaller size on a smaller disk, and
                               # nothing else in the table changes (fos#342).
                               # SIZES=<n> tries more sizes, and

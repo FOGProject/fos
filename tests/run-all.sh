@@ -173,7 +173,7 @@ done
 # `check` is the only one that asserts anything. `capture` overwrites the
 # fixture, which would make the suite unconditionally green, so it is never what
 # a runner calls. It takes a fraction of a second, so it runs after the pool,
-# on its own, and reports last.
+# on its own.
 if [ -x "$testdir/golden/run.sh" ]; then
     out=$(guarded "$results" golden "$testdir/golden/run.sh" check 2>&1)
     report 'golden/run.sh check' "$?" "$out"
@@ -186,7 +186,8 @@ calls=$(for f in "$results"/*.guard/calls; do
     sed "s/^/$name: /" "$f" | sort | uniq -c | sed 's/^ *\([0-9]*\) \(.*\)/\2 (\1 times)/'
 done)
 if [ -n "$calls" ]; then
-    report 'host-commands' 1 "These checks ran a command on this computer. Add a double to each:
+    report 'host-commands' 1 "These checks called a command of this computer. The runner stopped the call.
+Put a double of the command on PATH in each check (tests/README.md):
 $calls"
 fi
 

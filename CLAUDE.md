@@ -185,7 +185,7 @@ tests/golden/run.sh capture   # (re)write the golden fixture — run BEFORE a re
 tests/golden/run.sh check     # regenerate output and diff against the committed fixture
 tests/golden/run.sh print     # dump current output to stdout, no comparison
 
-tests/checks/sector-size.sh   # validateImageSectorSize() refusal/reformat behavior
+tests/checks/sector-size.sh   # validateImageSectorSize() refusal (mismatch, size not readable) and reformat
 tests/checks/fill-engine.sh   # sfdisk fill engine: 4Kn rescaling, GPT clamp, abort-on-unusable-table
 tests/checks/resize-engine.sh # capture-time shrink: 4Kn units, last-lba passthrough, round-up (ADR-0016)
 tests/checks/move-partition.sh # capture-time gap close: exact device-name lookup, sda1 vs sda14 (fos#189)

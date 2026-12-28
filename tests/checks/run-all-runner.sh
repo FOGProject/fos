@@ -21,7 +21,7 @@
 # also when that check passes. A check with its own double is not named.
 #
 # Mechanism: a copy of the runner in a mktemp tree with its own tests/checks/
-# and no golden/, so the copy runs only these four checks and never this one.
+# and no golden/, so each run has only the checks that this file makes.
 #
 # Pass an older run-all.sh to watch this fail on the serial runner.
 
@@ -88,7 +88,8 @@ check "$OUT" 'ok    a-reaches.sh
       SKIP: both are guarded
 ok    b-double.sh
 FAIL  host-commands (exit 1)
-      These checks ran a command on this computer. Add a double to each:
+      These checks called a command of this computer. The runner stopped the call.
+      Put a double of the command on PATH in each check (tests/README.md):
       a-reaches.sh: mount /no/such/disk /no/such/folder (1 times)
       a-reaches.sh: umount /no/such/folder (2 times)
 

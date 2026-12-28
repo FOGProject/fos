@@ -17,8 +17,8 @@
 #      sectors of 512 and of 4096 bytes. The size comes from the table, or from
 #      blockdev when the table does not have it. Without a size the capture stops.
 #   2. A disk without partitions saves nothing and is no error.
-#   3. A deploy writes every byte of d<N>.mbr, and nothing after it, for a file
-#      of any size. An empty file writes nothing.
+#   3. A deploy writes every byte of d<N>.mbr up to the first partition (5), and
+#      nothing after it, for a file of any size. An empty file writes nothing.
 #   4. A deploy of an image from a 4K disk never writes past the first partition.
 #   5. A deploy never writes into the first partition of the stored table. An
 #      image without a stored table, or with one that has no partition, gets the

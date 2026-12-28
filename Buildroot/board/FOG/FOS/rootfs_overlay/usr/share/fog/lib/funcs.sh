@@ -6331,8 +6331,9 @@ imageDiskNeed() {
 # Stops when an image of one disk does not fit on $hd, before anything is written
 # (fos#340). It runs the steps of the deploy without the disk: see imageFits.
 #
-# It never stops a deploy that can work. When a size is not known, or the image is of an
-# old format, the deploy goes on. A raw image needs no check: partclone compares the
+# It never stops a deploy that can work. When the size of the disk is not known, or the
+# image is of an old format, the deploy goes on. Without the sector size of the disk
+# validateImageSectorSize stops it. A raw image needs no check: partclone compares the
 # sizes before it writes.
 #
 # It warns when a disk has little free space for Windows, and the deploy goes on.
@@ -8198,8 +8199,8 @@ saveGRUB() {
     echo " * Could not read all of the boot loader of $disk, so the image does not have all of it. Check this disk."
 }
 # Clears the text "EFI PART" of an old GPT in d<N>.mbr of an MBR disk. The disk
-# keeps it. A deploy takes an image with that text for a GPT one
-# (getDesiredPartitionTableType), erases the disk and stops. fixparts removes an
+# keeps it. A deploy of an older FOS takes an image with that text for a GPT one,
+# erases the disk and stops. fixparts removes an
 # old GPT, but it does not run when only this header is left and it is damaged.
 #
 # $1 is the disk

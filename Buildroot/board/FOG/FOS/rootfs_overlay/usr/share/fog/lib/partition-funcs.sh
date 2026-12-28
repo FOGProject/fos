@@ -604,7 +604,8 @@ getPartitionTableType() {
 # on the actual disk.
 #
 # Assumes GPT or MBR.  Uses first 8 bytes of second block
-# which should hold "EFI PART".  (https://en.wikipedia.org/wiki/GUID_Partition_Table#Partition_table_header_.28LBA_1.29)
+# which should hold "EFI PART", and for an old GPT header on an MBR disk also the
+# MBR entries and the label of the stored table.  (https://en.wikipedia.org/wiki/GUID_Partition_Table#Partition_table_header_.28LBA_1.29)
 #
 # $1 : imagePath   (e.g. /images/foo)
 # $2 : disk number (e.g. 1)
