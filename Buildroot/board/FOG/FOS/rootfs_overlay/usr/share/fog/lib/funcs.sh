@@ -3400,7 +3400,14 @@ contentCleanup() {
     rm -rf /tmp/fogcontent.vars /tmp/fogcontent.hdr /tmp/fogcontent.manifest /tmp/fogcontent.img
     rm -f /tmp/fogcontent.sum.*
     # The capture upload (fogproject#3028): its values file, its staging folder
-    # and the header file that holds its token.
+    # and the header file that holds its token. The server can still hold the
+    # token, and then it takes the capture only from the HTTPS staging folder.
+    # The marker makes a later fog.upload of this boot ask again
+    # (contentUpAskAgain()), because without the values it would use NFS. It is
+    # written first, so an interrupt between the two lines cannot lose it. It
+    # holds no secret. A boot without taskinfo=1 (an older server) never asked, so
+    # there is no token and no marker.
+    [[ $taskinfo == 1 ]] && contentUpWanted && : > /tmp/fogcontentup.ended
     rm -rf /tmp/fogcontentup.vars /tmp/fogcontentup.asked "$contentUpDir"
     contentUnsetVars
     contentUnsetUpVars
@@ -3431,7 +3438,7 @@ contentUnsetVars() {
 }
 # ---- Capture upload over HTTPS (fogproject#3028, ADR 0046 amended) -------------
 #
-# When the hostinfo reply to the one contentup=1 request names an upload URL, a
+# When the hostinfo reply to a contentup=1 request names an upload URL, a
 # pin and a token, a capture writes to the storage node over pinned HTTPS and
 # never mounts NFS. An empty offer can use NFS.
 #
@@ -3448,7 +3455,8 @@ contentUpDir="/tmp/fogup"
 export -n contentUpDir
 
 # True when this boot may ask for an upload token: a capture, not a USB boot, an
-# https:// web= and a fogpin=. Only the loadTaskInfo() request asks. Every
+# https:// web= and a fogpin=. loadTaskInfo() asks at boot, and
+# contentUpAskAgain() asks before a later capture of the same boot. Every
 # hostinfo.php call that carries contentup=1 replaces the task's token and ends
 # the one in use, so no other call sends it.
 contentUpWanted() {
@@ -7482,7 +7490,28 @@ reportTokenField() {
 loadTaskInfo() {
     [[ $taskinfo == 1 && $boottype != usb && -n $web ]] || return 0
     local up=""
-    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars /tmp/fogcontentup.vars /tmp/fogcontentup.asked
+    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars /tmp/fogcontentup.vars /tmp/fogcontentup.asked /tmp/fogcontentup.ended
+    contentUpWanted && up="up"
+    if readTaskInfo "$up"; then
+        echo " * Task settings read from the server"
+    else
+        echo " * Could not read the task settings from the server; using the boot settings"
+        # Nothing was posted, so this boot got no token. But an earlier boot of
+        # the task can have left one, and then an NFS capture would be lost. So
+        # fog.upload asks again (contentUpAskAgain()).
+        [[ -n $up && ! -e /tmp/fogcontentup.asked ]] && echo "boot" > /tmp/fogcontentup.ended
+    fi
+    return 0
+}
+# Asks hostinfo.php for the task settings and installs a good reply in
+# /tmp/hinfo.continue. Shared by loadTaskInfo() and contentUpAskAgain(), so a
+# later capture handles the reply as the boot does. Returns 1 without a good
+# reply, and leaves /tmp/hinfo.continue as it was.
+#
+# $1 is "up" to ask for the capture upload token too (optional)
+readTaskInfo() {
+    local up=""
+    local rc=1
     # taskinfo=1 tells hostinfo.php that this boot came through the boot menu.
     # It then answers with the storage node that boot recorded, and does not
     # ask the plugins again. A same-boot registration does not send it.
@@ -7490,25 +7519,44 @@ loadTaskInfo() {
     # server sends them empty without it. This reply goes through
     # writeHostInfoOverride(), which keeps them out of hinfo.continue.
     # contentup=1 asks for the capture upload token (fogproject#3028). This is
-    # the only call that sends it: each send mints a new token and ends the one
+    # the only line that sends it: each send mints a new token and ends the one
     # in use, and when the server minted one, it moves the capture only from
-    # the HTTPS staging folder. So this is the one call of the boot, with no
-    # repeat. A call that failed after the post leaves /tmp/fogcontentup.asked,
-    # and fog.upload then stops the task: the server may have minted a token,
-    # and an NFS capture would never be moved into place. The stop is not
-    # here, because handleError() at this level ends S99fog before its reboot.
-    contentUpWanted && up="&contentup=1"
+    # the HTTPS staging folder. So it is sent once at boot and once before each
+    # later capture of the boot, with no repeat. A call that failed after the
+    # post leaves /tmp/fogcontentup.asked, and fog.upload then stops the task:
+    # the server may have minted a token, and an NFS capture would never be
+    # moved into place. The stop is not here, because handleError() at the
+    # level of loadTaskInfo() ends S99fog before its reboot.
+    [[ $1 == up ]] && up="&contentup=1"
     if fetchHostInfo strict "&taskinfo=1&content=1$up" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
         writeHostInfoOverride
         rm -f /tmp/fogcontentup.asked
-        echo " * Task settings read from the server"
+        rc=0
     else
         # A reply that failed halfway never leaves an upload token behind.
-        rm -f /tmp/fogcontentup.vars /tmp/hinfo.txt
-        echo " * Could not read the task settings from the server; using the boot settings"
+        rm -f /tmp/fogcontentup.vars
     fi
     rm -f /tmp/hinfo.txt
-    return 0
+    return $rc
+}
+# Gets new upload settings for a capture that is started again in the same boot
+# (a debug task). contentCleanup() removed the old ones, and the server can
+# still hold their token: an NFS capture would be lost, or a partial HTTPS
+# capture would replace the good image. The new request makes the server mint a
+# new token, or clear the old one, so HTTPS with an offer and NFS without one
+# are both right after it. fog.upload runs it before readContentUpVars().
+#
+# A first capture has a marker only when the request at boot failed before its
+# post; the marker then holds "boot". When the second request fails there too,
+# the capture uses NFS as before: a key failure never stops a first capture.
+# A request that fails after the post stops it in readContentUpVars().
+#
+# The marker goes last: a failed or interrupted request leaves it, and the next
+# run asks again.
+contentUpAskAgain() {
+    [[ -e /tmp/fogcontentup.ended ]] || return 0
+    readTaskInfo up || [[ $(< /tmp/fogcontentup.ended) == boot ]] || handleError "FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again."
+    rm -f /tmp/fogcontentup.ended
 }
 # True when storage= starts with a dotted IPv4 address, <address>:/images/...
 storageIsIPv4() {
@@ -7729,7 +7777,7 @@ fetchHostInfo() {
             up="up"
             rm -f /tmp/fogcontentup.vars
             # Set before the post: from here on the server may mint a token.
-            # loadTaskInfo() removes it once the reply is read; fog.upload stops
+            # readTaskInfo() removes it once the reply is read; fog.upload stops
             # the task while it is left (readContentUpVars()).
             : > /tmp/fogcontentup.asked
         fi

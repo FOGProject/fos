@@ -589,9 +589,10 @@ tests/checks/content-put.sh
                               # SHA-256, the failures that name the file and the
                               # status, the bare first file name, the routing of
                               # the fogcontentup* lines, readContentUpVars(), and
-                              # contentup=1 sent only by the one taskinfo call;
-                              # a failed asking call or unusable values stop
-                              # the task
+                              # contentup=1 sent only by the taskinfo call at
+                              # boot and before a later capture of the same
+                              # boot; a failed asking call or unusable values
+                              # stop the task
 tests/checks/fos-scripts.sh
                               # The scripts FOS runs as root. With fosscripts=<group> both trees
                               # come from the FOG server through fog.curl

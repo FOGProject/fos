@@ -280,8 +280,8 @@ when the post carries the token. `hostinfo.php` mints it for the host's active
 task.
 
 - `fetchHostInfo()` sends `report=1` on every `hostinfo.php` request.
-  `loadTaskInfo()`, `continueIntoTask()`, `contentRefetch()` and the USB path
-  all call it. Each call replaces the token on the server.
+  `loadTaskInfo()`, `contentUpAskAgain()`, `continueIntoTask()`,
+  `contentRefetch()` and the USB path all call it. Each call replaces the token on the server.
 - The exception is the re-fetch after a firmware admission (fogproject#3148).
   `contentRefetch()` sends `firmwarecontent=1` and the current token, which
   the server keeps. It can post up to four times: a post with no complete reply
@@ -346,12 +346,25 @@ names. A newer FOS on an older server gets neither and uses the FOG server.
 
 Three more statements, `fogcontentupurl`, `fogcontentuppin` and `fogcontentuptoken`, go to
 `/tmp/fogcontentup.vars`. They never reach `hinfo.continue`, `hinfo.txt` or
-`fogcontent.vars`. Only the `loadTaskInfo()` call sends `contentup=1`, because each send
-mints a new token. It is the one call of the boot, with no repeat. The server may
+`fogcontent.vars`. Only `readTaskInfo()` sends `contentup=1`, because each send
+mints a new token. `loadTaskInfo()` sends it once at boot, with no repeat. The server may
 hold a token after that call, and then it moves the capture only from the HTTPS
 staging folder. So a failed asking call stops the task, and so do upload values
 that are present but not usable. FOS captures over NFS only when the server sent
 all three values empty, or sent none.
+
+A capture that is started again in the same boot (a debug task) asks again.
+`contentCleanup()` removes the values when a capture ends, but the server can
+still hold the token. So it leaves the marker `/tmp/fogcontentup.ended`, which
+holds no secret. `fog.upload` then runs `contentUpAskAgain()` before it chooses
+HTTPS or NFS. A good reply removes the marker. A failed one keeps it, and nothing
+is captured.
+
+The request at boot can fail before its post, for example when the server gives
+no host key. This boot then has no token, but an earlier boot of the task can
+have left one. So `loadTaskInfo()` leaves the marker with the word `boot`, and
+`fog.upload` asks once more. When that request also gets no key, the capture uses
+NFS, as before: a key failure never stops a first capture.
 
 ## References
 
