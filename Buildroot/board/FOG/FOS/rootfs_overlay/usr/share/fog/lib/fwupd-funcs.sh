@@ -197,26 +197,34 @@ fwMaintenancePolicy() {
 
 fwGrantWrite() {
     local cab="$1" sha="$2" version="$3" device="$4" code
-    [[ ${fwmaintenance-} != verify ]] || return 1
-    [[ ${fwmaintenance-} == update ]] || return 0
-    [[ ${fwRecoveryProtocol-} == 1 ]] || return 1
+    [[ -n ${fwmaintenance-} ]] || return 0
+    [[ $fwmaintenance == update && ${fwRecoveryProtocol-} == 1 ]] || return 1
     code=$(fwMaintenanceRequest "action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")&device=$(urlEncode "$device")" -o /dev/null) || return 1
     [[ $code == 204 ]]
 }
 
 # The server owns the target versions. A verification boot only scans and
 # submits the evidence. It does not mount the ESP or load firmware content.
+#
+# The server refuses the whole report when one device has no version, and fwupd
+# lists such devices (a CPU, a hub). So they are left out. A device that got a
+# write and then shows no version is missing from the report, and the server
+# refuses that too.
 fwMaintenanceReadback() {
-    local attempt
+    local attempt fw
     serverStatus=""
     if ! firmwareScan; then
         echo " * Firmware readback unavailable: $fwScanWhy"
         return 1
     fi
+    if ! fw=$(printf '%s' "$fwScan" | jq -ce 'del(.Devices[].Releases) | .Devices |= map(select((.Version // "") != ""))'); then
+        echo " * Firmware readback unavailable: the device list is not readable"
+        return 1
+    fi
     fwMaintenanceStatus=readback
     dots "Sending firmware readback"
     for attempt in 1 2 3; do
-        firmwareSend "$fwScan"
+        firmwareSend "$fw"
         [[ $serverStatus == 200 && $serverBody == '##' ]] && return 0
         [[ $serverStatus == 000 || $serverStatus == 5?? ]] || break
     done

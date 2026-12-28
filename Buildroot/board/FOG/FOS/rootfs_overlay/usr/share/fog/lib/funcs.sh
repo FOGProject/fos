@@ -4185,9 +4185,11 @@ firmwareOfferPost() {
 }
 
 # The temporary firmware attempt uses the native fogtoken on every request.
+# Printed as it is, not through urlEncode, which would show it in the arguments
+# of jq. Only the 64 hex digits of a boot token are sent.
 firmwareMaintenanceProof() {
-    if [[ -n ${fwmaintenance-} ]]; then
-        printf '&fogtoken=%s' "$(urlEncode "${fogtoken-}")"
+    if [[ -n ${fwmaintenance-} && ${fogtoken-} =~ ^[0-9a-f]{64}$ ]]; then
+        printf '&fogtoken=%s' "$fogtoken"
     fi
 }
 # Reads the detail fields of one disk from `smartctl -j -a` (fogproject#2354)
@@ -4636,12 +4638,18 @@ reportToServer() {
     [[ -z $web ]] && return 0
     # An unregistered or pending host has a hostless task that the server finds
     # by its boot token, so the report names the task the same way.
-    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+    if [[ -n $fogtoken ]]; then
+        tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+        # The boot proof of a temporary firmware task stays out of the arguments
+        [[ -z ${fwmaintenance-} ]] || tokenArg=(--data-urlencode fogtoken@-)
+    fi
+    local -a transport=()
+    serverTransport
     # printf %b first so the "\n" the callers embed in their message becomes a
     # real newline; the server flattens control characters back to spaces, and
     # would otherwise be handed the two literal characters.
     report=$(printf '%b' "$str" 2>/dev/null) || report="$str"
-    fog.curl -Ls --max-time 5 \
+    printf '%s' "${fogtoken-}" | fog.curl "${transport[@]}" --max-time 5 \
         --data-urlencode "mac=$mac" \
         --data-urlencode "sysuuid=$sysuuid" \
         --data-urlencode "type=$type" \
@@ -4650,6 +4658,17 @@ reportToServer() {
         "${tokenArg[@]}" \
         "${web}service/taskerror.php" &>/dev/null || :
     return 0
+}
+# Sets the caller's array transport: how curl may reach the FOG server. A
+# temporary firmware task sends its boot proof with every request, so it follows
+# no redirect. One that can write firmware, or that confirms a write, also needs
+# HTTPS with a certificate that verifies. Every other task is as before.
+serverTransport() {
+    case ${fwmaintenance-} in
+        '') transport=(-Ls) ;;
+        update|verify) transport=(--strict --proto '=https' -s) ;;
+        *) transport=(-s) ;;
+    esac
 }
 # Calls a FOG service endpoint and says what actually came back.
 #
@@ -4709,10 +4728,8 @@ callServer() {
     serverBody=""
     serverStatus="000"
     serverReason=""
-    local -a transport=(-Ls)
-    if [[ ${fwmaintenance-} == update || ${fwmaintenance-} == verify ]]; then
-        transport=(--strict --proto '=https' -s)
-    fi
+    local -a transport=()
+    serverTransport
     # The task's CURRENT shutdown flag, from the X-FOG-Shutdown response header
     # (fogproject#2286). "" when the server sent none (an old server) or sent
     # anything but 0 or 1. fog.imgcomplete hands it to S99fog.

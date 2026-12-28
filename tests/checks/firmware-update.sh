@@ -156,11 +156,14 @@ cat > "$STUBBIN/curl" <<'EOF'
 data="" url="" out="" prev=""
 for a in "$@"; do
     [[ $prev == --data ]] && data="$a"
+    [[ $prev == --data-binary && $a == @- ]] && data=$(cat)
+    [[ $prev == --data-urlencode && $a == fogtoken@- ]] && data="&fogtoken=$(cat)"
     [[ $prev == -o ]] && out="$a"
     prev="$a"
     url="$a"
 done
 echo "$url $data" >> "$SANDBOX/curl.log"
+echo "${*//$'\n'/ }" >> "$SANDBOX/curl.args"
 body="##" code=200 file=""
 case $url in
     *Pre_Stage1.php)
@@ -178,6 +181,16 @@ case $url in
             cp "${data#@}" "$SANDBOX/fwpost.$((n + 1))"
         fi
         [[ -n $FAKE_FW_CODE ]] && { body="Forbidden" code=$FAKE_FW_CODE; } ;;
+    https://fog.example/*service/firmware-cache.php)
+        # The main server answers a temporary firmware task. FAKE_GRANT is the
+        # status of a write grant.
+        case $data in
+            *action=policy*) body=$(jq -cn --arg d "$FAKE_DECISIONS" '{recovery: 1, fwapproval: "required", fwdecisions: $d}') ;;
+            *action=grant*) body="" code=${FAKE_GRANT:-204} ;;
+            *)
+                name=${data#*file=}
+                file="$SANDBOX/cache/${name%%&*}" ;;
+        esac ;;
     https://*service/firmware-cache.php*)
         # A storage node (the main server's URL is http://). Its arguments are
         # kept in node.args. It serves $SANDBOX/nodecache/<file>, or 404. The
@@ -374,7 +387,7 @@ clear_logs() {
     rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/fwupdtool.env "$SANDBOX"/timeout.calls \
           "$SANDBOX"/jcat.calls "$SANDBOX"/complete.marker "$SANDBOX"/jcat.last "$SANDBOX"/lsblk.calls \
           "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/reboot.calls "$SANDBOX"/fwpost.* \
-          "$SANDBOX"/node.args
+          "$SANDBOX"/node.args "$SANDBOX"/curl.args
 }
 reset() {
     clear_logs
@@ -392,7 +405,7 @@ reset() {
     setsha 1.2.4 "$SANDBOX/cache/$CAPSULE_CAB"
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
     FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL="" FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY=""
-    FAKE_NODE_RC="" FAKE_NODE_CODE="" KARG_FWCACHEURL="" KARG_FWCACHEPIN=""
+    FAKE_NODE_RC="" FAKE_NODE_CODE="" KARG_FWCACHEURL="" KARG_FWCACHEPIN="" FAKE_GRANT="" FAKE_DECISIONS=""
 }
 # The capsule device's Summary, as fwupd gives it for capsule on disk.
 setcod() {
@@ -412,8 +425,10 @@ next_boot() {
 # run_fwu: runs the task with the doubles on PATH and the FOS variables a task
 # has. OUT is its output. NOJCAT=1 leaves jcat-tool off PATH. DEBUG_RUN=yes
 # sets isdebug, so every debugPause reads a line from stdin.
+# $1 = update or verify runs a temporary firmware task, over HTTPS or the web
+# address $2.
 run_fwu() {
-    local maintenance="${1-}"
+    local maintenance="${1-}" maintenanceWeb="${2:-https://fog.example/fog/}"
     OUT="$(
         set +u
         if [[ -n $NOJCAT ]]; then
@@ -422,7 +437,7 @@ run_fwu() {
             export PATH="$FWBIN:$JCATBIN:$STUBBIN:$PATH"
         fi
         export SANDBOX FIX GENUINE_SHA FAKE_AFTER FAKE_SCAN_RC FAKE_RESCAN_RC FAKE_INSTALL_TIMEOUT FAKE_JCAT_NOGNUTLS FAKE_JCAT_NOKEYS
-        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL FAKE_FW_CODE FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_NODE_RC FAKE_NODE_CODE
+        export REAL_DD FAKE_CAPSULE_RC FAKE_MOUNT_FAIL FAKE_FW_CODE FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_NODE_RC FAKE_NODE_CODE FAKE_GRANT FAKE_DECISIONS
         unset FWUPD_UEFI_ESP_PATH
         # A kernel argument that names the approval mode: FOS must ignore it.
         [[ -n $KARG_FWAPPROVAL ]] && export fwapproval="$KARG_FWAPPROVAL"
@@ -430,8 +445,8 @@ run_fwu() {
         [[ -n $KARG_FWCACHEURL ]] && export fwcacheurl="$KARG_FWCACHEURL"
         [[ -n $KARG_FWCACHEPIN ]] && export fwcachepin="$KARG_FWCACHEPIN"
         export web="http://fog.example/fog/" mac="02:00:00:00:0E:11" isdebug="$DEBUG_RUN"
-        if [[ $maintenance == verify ]]; then
-            export web="https://fog.example/fog/" fwmaintenance=verify
+        if [[ -n $maintenance ]]; then
+            export web="$maintenanceWeb" fwmaintenance="$maintenance"
             export fogtoken="$(printf 'd%.0s' {1..64})"
         fi
         bash "$SANDBOX/fog.fwupdate" < /dev/null
@@ -1401,6 +1416,8 @@ why=""
 [[ $(installs) -eq 0 ]] || why="verification called fwupd install"
 [[ $(grep -c 'get-devices' "$SANDBOX/fwupdtool.calls") -eq 1 ]] || why="verification did not scan exactly once"
 grep -q 'fogtoken=.*&maintenance_status=readback' "$SANDBOX/fwpost.1" || why="verification omitted its proof or status"
+# The fixture has devices with no version. The server refuses a report with one.
+[[ $(fwpostjson 1 | jq -c '[(.Devices | length > 0), any(.Devices[]; (.Version // "") == "" or has("Releases"))]') == '[true,false]' ]] || why="the readback holds a device with no version, or releases"
 grep -qE 'Pre_Stage1|firmware-cache|Post_Wipe' "$SANDBOX/curl.log" && why="verification entered the update path"
 note 'a temporary verification boot only scans and submits its scoped readback' "$why"
 
@@ -1410,6 +1427,56 @@ if run_fwu verify; then why="a rejected report was treated as complete"; else wh
 [[ $(installs) -eq 0 ]] || why="verification called fwupd install after a denial"
 grep -q 'Post_Wipe' "$SANDBOX/curl.log" && why="the task checked out without readback"
 note 'a rejected verification report leaves the server attempt open' "$why"
+
+# A whole temporary update, with one approved NVMe release.
+maintenance_update() {
+    reset
+    FAKE_DECISIONS=$(printf '[{"guid":"5a21c608-0000-5000-8000-0728360b5361","version":"AGGA4104","state":"approved"}]' | base64 -w0)
+}
+# The proof is only in a request body, and each request with one is strict.
+proof_is_safe() {
+    grep -q 'dddddddd' "$SANDBOX/curl.args" && echo "the proof is in the arguments of curl"
+    # The probe of fog.curl asks for the web address alone, with no proof.
+    grep 'service/' "$SANDBOX/curl.args" | grep -v -- '--proto =https' | grep -q . && echo "a request can leave HTTPS"
+    grep 'service/' "$SANDBOX/curl.args" | grep -qE -- '(^| )(-[a-zA-Z]*L[a-zA-Z]*|--location|-k)( |$)' && echo "a request follows redirects or skips the certificate"
+}
+maintenance_update
+run_fwu update; rc=$?
+why=""
+[[ $(installed_ids) == "$NVME_ID" ]] || why="installs are '$(installed_ids | tr '\n' ' ')', want the approved NVMe"
+[[ $(grep -c 'action=grant' "$SANDBOX/curl.log") -eq 1 ]] || why="${why:+$why; }not one grant request"
+grep -q 'maintenance_status=readback' "$SANDBOX"/fwpost.* || why="${why:+$why; }no readback after the write"
+completed && why="${why:+$why; }the task checked out after a write"
+[[ $rc -eq 0 ]] || why="${why:+$why; }exit $rc"
+note 'a temporary update asks for a grant, installs, sends the readback and does not check out' "$(join_why "$why" "$(proof_is_safe)")"
+
+maintenance_update
+FAKE_GRANT=404 FAKE_FW_CODE=409
+run_fwu update
+why=""
+[[ $(installs) -eq 0 ]] || why="fwupd ran without a grant"
+completed || why="${why:+$why; }the task did not check out after the server said that nothing was granted"
+note 'a temporary update with no grant writes nothing and checks out' "$(join_why "$why" "$(proof_is_safe)")"
+
+for code in 409 422; do
+    maintenance_update
+    FAKE_FW_CODE=$code
+    run_fwu update; rc=$?
+    why=""
+    [[ $(installs) -eq 1 ]] || why="$(installs) installs, want 1"
+    completed && why="${why:+$why; }the task checked out"
+    [[ $rc -ne 0 ]] || why="${why:+$why; }exit 0"
+    note "a temporary update whose readback gets $code after a write does not check out" "$why"
+done
+
+# The guard: no HTTPS. The error report must not carry the proof out either.
+maintenance_update
+run_fwu update http://fog.example/fog/
+why=""
+[[ $(installs) -eq 0 ]] || why="fwupd ran over HTTP"
+[[ $OUT == *"need the server's secure connection"* ]] || why="${why:+$why; }no reason on the screen"
+grep -qE 'Pre_Stage1|firmware-cache|firmware\.php' "$SANDBOX/curl.log" && why="${why:+$why; }the task went on"
+note 'a temporary update over HTTP stops, and the proof does not leave' "$(join_why "$why" "$(proof_is_safe)")"
 
 echo
 echo "$PASS passed, $FAIL failed"
