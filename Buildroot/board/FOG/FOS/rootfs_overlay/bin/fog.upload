@@ -162,7 +162,8 @@ beginUpload() {
             # All:
             #  save the list of fixed size partitions
             fixed_size_partitions=$(echo $fixed_size_partitions | tr ':' '\n' | grep -v "^$" | sort -n | uniq | tr '\n' ':' | sed 's/:$//g')
-            echo "$fixed_size_partitions" > "$imagePath/d1.fixed_size_partitions"
+            # 2>/dev/null first, here and below: it then also hides the error of a file that does not open
+            echo "$fixed_size_partitions" 2>/dev/null > "$imagePath/d1.fixed_size_partitions" && [[ $(cat "$imagePath/d1.fixed_size_partitions" 2>/dev/null) == "$fixed_size_partitions" ]] || captureFileFailed "the list of fixed size partitions" "$hd" "$imagePath/d1.fixed_size_partitions"
             # Windows 2000/XP, Vista, 7, 8, 8.1, Linux:
             #  Save unmodified partition table for download use
             #  Start filesytem type record
@@ -170,8 +171,8 @@ beginUpload() {
             saveOriginalPartitions "$hd" "$imagePath" 1
             swapuuidfilename=""
             swapUUIDFileName "$imagePath" 1
-            echo -n "" > "$imagePath/d1.original.fstypes"
-            echo -n "" > $swapuuidfilename
+            echo -n "" 2>/dev/null > "$imagePath/d1.original.fstypes" || captureFileFailed "the file system types" "$hd" "$imagePath/d1.original.fstypes"
+            echo -n "" 2>/dev/null > "$swapuuidfilename" || captureFileFailed "the swap UUIDs" "$hd" "$swapuuidfilename"
             # A warning inside saveOriginalPartitions may already have closed the line
             [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
             debugPause
@@ -310,8 +311,8 @@ beginUpload() {
                 debugPause
                 echo " * Saving disk size, partition table and boot loader information"
                 debugPause
-                echo -n "${disk_number}:" > ${imagePath}/d${disk_number}.size
-                blockdev --getsize64 $disk >> ${imagePath}/d${disk_number}.size
+                disksize="${disk_number}:$(blockdev --getsize64 "$disk")"
+                echo "$disksize" 2>/dev/null > "$imagePath/d${disk_number}.size" && [[ $(cat "$imagePath/d${disk_number}.size" 2>/dev/null) == "$disksize" ]] || captureFileFailed "the size" "$disk" "$imagePath/d${disk_number}.size"
                 savePartitionTablesAndBootLoaders "$disk" "$disk_number" "$imagePath" "$osid" "$imgPartitionType"
                 runPartprobe "$disk"
                 getPartitions "$disk"

@@ -1,6 +1,6 @@
 # Shared by the checks of what a capture does with the disks and the file systems of
-# the source (hibernated-linux.sh, linux-journal.sh and all-disks-image.sh). Sourced,
-# never run.
+# the source (hibernated-linux.sh, linux-journal.sh, all-disks-image.sh and
+# capture-small-files.sh). Sourced, never run.
 #
 # It runs the real beginUpload() of bin/fog.upload with the real libraries. A
 # partition is an image file, $SANDBOX/dev/sda1, that real tools made, so it needs

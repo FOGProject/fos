@@ -219,6 +219,13 @@ tests/checks/linux-journal.sh
                               # systems in files. mount is a double, so a VM
                               # must prove the replay of XFS and btrfs. Needs
                               # xfsprogs and btrfs-progs
+tests/checks/capture-small-files.sh
+                              # the small files that beginUpload() writes itself
+                              # (the fixed size list, the file system types and
+                              # the swap UUIDs for n, the disk size for mpa): one
+                              # that cannot be written stops the capture before a
+                              # partition is shrunk or read, with the FOS message
+                              # and no error line of bash (fos#348)
 tests/checks/luks-prompt.sh   # the passphrase prompt (askLuksPass) on a pseudo
                               # terminal: each key, both limits, the end of the
                               # input, Ctrl-C and an error in the prompt. Checks
@@ -1168,7 +1175,7 @@ Sourced by the scripts in `checks/`, never run on their own.
 - `capture-source.sh` — runs the real `beginUpload()` of `bin/fog.upload` on
   image files that stand for the partitions and the LVM volumes of a Linux
   computer, with no root and no disk. `hibernated-linux.sh`,
-  `linux-journal.sh` and `all-disks-image.sh` use it.
+  `linux-journal.sh`, `all-disks-image.sh` and `capture-small-files.sh` use it.
 - `curl-writeout.sh` — `curl_writeout <code> <x-fog-shutdown> <argv...>` prints
   the tail of a curl reply from the `-w` string the caller really passed.
   `FAKE_NEXT` sets the `X-FOG-Next` value. The
