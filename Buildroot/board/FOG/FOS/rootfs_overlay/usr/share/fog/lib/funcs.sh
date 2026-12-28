@@ -5778,9 +5778,9 @@ _firmwarePost() {
     fi
     # The body goes through a file, never an argument. Linux caps one
     # argument at 128 KB, and a host with many devices (a dock, Thunderbolt)
-    # can pass that. urlEncode hands its value to jq as an argument, and
-    # callServer hands the body to curl as one, so both would fail. jq -sR
-    # reads stdin instead, and curl reads "--data @file" from the file.
+    # can pass that. urlEncode hands its value to jq as an argument, so it
+    # would fail. jq -sR reads stdin instead, and curl reads "--data @file"
+    # from the file.
     {
         printf 'mac=%s&firmware=' "$(urlEncode "$mac")"
         printf '%s' "$1" | base64 -w0 | jq -sRj '@uri'
@@ -6018,8 +6018,9 @@ reportDiskHealth() {
     body+="&reallocated=${have_detail:+$dh_reallocated}&pending=${have_detail:+$dh_pending}&poweronhours=${have_detail:+$dh_poweronhours}"
     body+="&selftest=$(urlEncode "$selftest")$(reportTokenField)"
     while ((tries < maxtries)); do
-        # Not callServer: it sets no time limit on the request.
-        raw=$(fog.curl -Ls --max-time "$maxtime" -w $'\n%{http_code}' --data "$body" "${web}service/diskhealth.php" 2>/dev/null)
+        # Not callServer: it sets no time limit on the request. The body holds the
+        # tokens, so it goes in on stdin too.
+        raw=$(printf '%s' "$body" | fog.curl -Ls --max-time "$maxtime" -w $'\n%{http_code}' --data-binary @- "${web}service/diskhealth.php" 2>/dev/null)
         status="${raw##*$'\n'}"
         reply="${raw%$'\n'*}"
         while [[ $reply == *$'\n' ]]; do reply="${reply%$'\n'}"; done
@@ -7068,10 +7069,13 @@ serverTransport() {
 # body and the description, and `x=$(callServer ...)` runs in a subshell where
 # every variable it set is discarded. Call it directly and read the three.
 #
+# The data goes to curl on stdin, because any program can read the arguments of
+# another one in /proc, and the data can hold a token or a password. Data that
+# starts with "@" names a file, which curl reads.
+#
 # $1 is the URL
-# $2 is the already-encoded post data, or empty for a GET
+# $2 is the already-encoded post data, "@<file>", or empty for a GET
 # $3 optionally bounds the curl transfer in seconds
-# $4 "stdin" keeps sensitive POST data out of curl argv
 callServer() {
     local url="$1"
     # +x and export -n: see contentRefetch(). The data and the reply can hold a
@@ -7099,10 +7103,10 @@ callServer() {
     # The write-out appends four lines after the body: three header values, then
     # the status. %header{} prints nothing when the header is absent, so the line
     # is still there, empty, and the status stays the last field.
-    if [[ -n $data && ${4-} == stdin ]]; then
-        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
-    elif [[ -n $data ]]; then
+    if [[ $data == @* ]]; then
         raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+    elif [[ -n $data ]]; then
+        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     else
         raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
@@ -7736,8 +7740,7 @@ installDebugSshKeys() {
 # replaces it. So /tmp/fogreport.vars stays until a complete one arrives, and a
 # request with no complete reply is made again, four times in all: a reply that
 # was cut off counts as none. Every complete reply is final, also an HTTP error:
-# 409 is the server's refusal. That body goes in on stdin, so the token is in no
-# argument list.
+# 409 is the server's refusal.
 #
 # $1 is "strict" or empty
 # $2 is extra post data for hostinfo.php, starting with "&" (optional)
@@ -7797,12 +7800,9 @@ fetchHostInfo() {
             # keeps that. This one can hold the token.
             local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
             local flags=-Ls
-            local -a body=(--data "$post")
-            if [[ $admission -eq 1 ]]; then
-                flags=-fLs
-                body=(--data-binary @-)
-            fi
-            fog.curl "$flags" -o /tmp/hinfo.txt "${body[@]}" "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
+            [[ $admission -eq 1 ]] && flags=-fLs
+            # On stdin, so the tokens are in no argument list
+            fog.curl "$flags" -o /tmp/hinfo.txt --data-binary @- "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
             rc=$?
             if [[ $admission -eq 1 ]]; then
                 hostInfoReplied $rc || exit $rc
@@ -9287,8 +9287,7 @@ finishCaptureFacts() (
         | select(length <= 65536) | @uri' < "$captureFacts" > "$captureFacts.post" || rm -f "$captureFacts.post"
 ) 2>/dev/null
 # Prints the facts and the report token for the last post, or nothing: the server takes
-# the facts only with the token. The token goes to callServer with stdin, so that it is
-# in no argument.
+# the facts only with the token.
 captureFactsField() {
     local +x token=""
     [[ -s $captureFacts.post ]] || return 0

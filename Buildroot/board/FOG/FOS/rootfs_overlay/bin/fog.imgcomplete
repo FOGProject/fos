@@ -31,7 +31,7 @@ while [[ $res != "##" ]]; do
     # empty reply was reported as an empty error and there was nothing to
     # diagnose from here -- see fogproject GH-1380.
     if [[ -n $sendfacts ]]; then
-        callServer "${web}service/$php_post" "$poststring$(captureFactsField)" "" stdin
+        callServer "${web}service/$php_post" "$poststring$(captureFactsField)"
         # The facts must not fail a capture. A proxy can refuse the larger body, with
         # an HTTP 4xx or in another way, so the last tries are also without them.
         [[ $serverStatus == 4* || $count -ge 4 ]] && sendfacts=""

@@ -220,7 +220,7 @@ printf '%s\n' "$@" > "$SANDBOX/post/args.$n"
 env > "$SANDBOX/post/env.$n"
 [[ $* != *"--data-binary @-"* ]] || cat > "$SANDBOX/post/body.$n"
 answer=$(cut -d' ' -f$n <<< "$ANSWERS")
-[[ -e $SANDBOX/post/body.$n && -n $REFUSE ]] && answer="$REFUSE"
+[[ -n $REFUSE ]] && grep -q capturefacts "$SANDBOX/post/body.$n" && answer="$REFUSE"
 case ${answer:-200} in
     200) printf '##' ;;
     error) printf 'the server says no'; answer=200 ;;
@@ -255,7 +255,7 @@ post() {
     grep -rqF "$TOKEN" "$SANDBOX"/post/{args,env}.* && add "the token is in an argument or the environment"
     [[ $OUT != *"$TOKEN"* ]] || add "the token is on the screen"
 }
-same_as_before() { [[ $(cat "$SANDBOX/post/args.$1") == "$PLAINARGS" && ! -e $SANDBOX/post/body.$1 ]] || add "call $1 is not the post of before: $(tr '\n' ' ' < "$SANDBOX/post/args.$1")"; }
+same_as_before() { [[ $(cat "$SANDBOX/post/args.$1") == "$PLAINARGS" && $(cat "$SANDBOX/post/body.$1") == "$BODY" ]] || add "call $1 is not the post of before: $(cat "$SANDBOX/post/"{args,body}".$1" | tr '\n' ' ')"; }
 with_facts() { [[ $(cat "$SANDBOX/post/body.$1" 2>/dev/null) == "$BODY&capturefacts=eyJ2Ijox%3D&fogreporttoken=$TOKEN" ]] || add "call $1: $(cat "$SANDBOX/post/body.$1" 2>&1)"; }
 BODY="sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=02:00:00:00:0e:11&type=up&osid=9&fogtoken=5f3b"
 PLAINARGS="-Ls
@@ -265,8 +265,8 @@ PLAINARGS="-Ls
 %header{x-fog-next}
 %header{x-fog-shutdown}
 %{http_code}
---data
-$BODY
+--data-binary
+@-
 http://fog.example/fog/service/Post_Stage2.php"
 F=eyJ2Ijox%3D
 ANSWERS="" REFUSE=""
@@ -283,7 +283,7 @@ post up $F "$TOKEN"
 [[ $N -eq 1 ]] || add "$N calls"; with_facts 1
 note "facts and a token: both on stdin" "$why"
 post down $F "$TOKEN"
-[[ $N -eq 1 && ! -e $SANDBOX/post/body.1 ]] || add "a deploy sends facts"
+[[ $N -eq 1 && $(cat "$SANDBOX/post/body.1") == "${BODY/up&osid=9/down}" ]] || add "a deploy sends facts: $(cat "$SANDBOX/post/body.1")"
 grep -q capturefacts "$SANDBOX/post/args.1" && add "a deploy sends facts"
 note "a deploy sends no facts" "$why"
 for code in 400 403 413; do

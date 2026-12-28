@@ -73,7 +73,7 @@ data=""
 while [[ $# -gt 0 ]]; do
     case $1 in
         -o) out="$2"; shift ;;
-        --data) data="$2"; shift ;;
+        --data-binary) [[ $2 == @- ]] && data=$(cat); shift ;;
     esac
     shift
 done

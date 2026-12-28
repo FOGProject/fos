@@ -102,8 +102,11 @@ cat > "$SANDBOX/bin/fog.curl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$SANDBOX/argv.log"
 if [[ $1 != --node-pin ]]; then
-    # A call to the FOG server (hostinfo.php): log it, answer with the reply.
-    echo "$*" >> "$SANDBOX/server.argv"
+    # A call to the FOG server (hostinfo.php): log it with the body on stdin,
+    # answer with the reply.
+    data=""
+    [[ " $* " == *" --data-binary @- "* ]] && data=$(cat)
+    echo "$* $data" >> "$SANDBOX/server.argv"
     out=""
     while [[ $# -gt 0 ]]; do
         [[ $1 == -o ]] && out="$2"

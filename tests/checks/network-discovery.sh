@@ -76,6 +76,7 @@ cat > "$STUBBIN/curl" <<'EOF'
 data="" url="" prev=""
 for a in "$@"; do
     [[ $prev == --data ]] && data="$a"
+    [[ $prev == --data-binary && $a == @- ]] && data=$(cat)
     prev="$a"
     url="$a"
 done
