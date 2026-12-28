@@ -85,6 +85,22 @@ else
     contentDeploy=0
     [[ $contentDeploy == 0 ]]
 fi || handleError "The variable contentDeploy did not keep the value fog.download assigned. Remove contentDeploy from the kernel arguments ($0)\n   Args Passed: $*"
+dots "Send method"
+case $mc in
+    yes)
+        echo "UDPCAST"
+        ;;
+    bt)
+        echo "Torrent-CAST"
+        ;;
+    *)
+        if [[ $contentDeploy == 1 ]]; then
+            echo "HTTPS"
+        else
+            echo "NFS"
+        fi
+        ;;
+esac
 # The post-download scripts come from the FOG server, before any disk is
 # written, on every deploy: unicast or multicast, NFS or HTTPS.
 # /tmp/fogscripts is outside /tmp/fogcontent.*, so contentCleanup keeps it.
