@@ -95,7 +95,7 @@ checkin() {
         if [[ $res != "##@GO" ]]; then
             echo "Failed"
             debugPause
-            echo -n " * ${serverReason:-$res} (In line for "
+            echo -n " * ${serverReason:-$res} (waiting "
             sec2string "$waittime"
             echo ")"
             let waittime+=5

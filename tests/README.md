@@ -706,6 +706,9 @@ tests/checks/secrets-on-stdin.sh
                               # byte for byte the one of the old arguments, no
                               # post reads the stdin of its caller, and the exit
                               # code is curl's. Needs curl, jq and python3
+tests/checks/waiting-time-text.sh
+                              # sec2string() prints a time with units: "1 min 5 s",
+                              # and "0 s" for zero
 tests/checks/upload-token-kept.sh
                               # after hostinfo.php was asked with contentup=1,
                               # no call in the same boot asks without it before
