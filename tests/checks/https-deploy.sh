@@ -41,7 +41,7 @@ REPO_LIB="$OVERLAY/usr/share/fog/lib"
 command -v jq >/dev/null || { echo "ERROR: jq is required" >&2; exit 2; }
 
 export SANDBOX
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export NODE="$SANDBOX/node"
 mkdir -p "$SANDBOX/bin" "$NODE/files"

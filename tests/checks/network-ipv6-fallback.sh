@@ -23,7 +23,7 @@ SCRIPT="${S40NETWORK:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/etc/ini
 
 [[ -f $SCRIPT ]] || { echo "ERROR: cannot find S40network at $SCRIPT" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/bin"
 

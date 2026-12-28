@@ -36,7 +36,7 @@ FUNCS_SRC="${FOS_TEST_FUNCS:-$REPO_LIB/funcs.sh}"
 FOG_SRC="${FOS_TEST_FOG:-$OVERLAY/bin/fog}"
 
 export SANDBOX
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "${SANDBOX:?}"' EXIT
 mkdir -p "$SANDBOX/bin" "$SANDBOX/pi"
 T="$SANDBOX/tmp"

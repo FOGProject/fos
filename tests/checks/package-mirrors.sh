@@ -34,7 +34,7 @@ PKGROOT="$REPO/Buildroot/package"
 
 [[ -f $BUILD_SH ]] || { echo "ERROR: cannot find build.sh at $BUILD_SH" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 failures=0

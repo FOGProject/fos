@@ -32,7 +32,7 @@ FIX="$HERE/fixtures/sfdisk-quoted-commas/chromeos-gpt.sfdisk"
 [[ -f $REPO_LIB/procsfdisk.awk ]] || { echo "ERROR: cannot find procsfdisk.awk under $REPO_LIB" >&2; exit 2; }
 [[ -f $FIX ]] || { echo "ERROR: cannot find $FIX" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 AWKFILE="${FOS_TEST_AWK:-$REPO_LIB/procsfdisk.awk}"

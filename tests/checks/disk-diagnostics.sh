@@ -29,7 +29,7 @@ DIAG="${DISKDIAG_SCRIPT:-$OVERLAY/bin/fog.diskdiag}"
 
 [[ -f $FUNCS && -f $DIAG ]] || { echo "ERROR: cannot find funcs.sh or fog.diskdiag" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"

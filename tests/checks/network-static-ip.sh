@@ -22,7 +22,7 @@ SCRIPT="${S40NETWORK:-$OVERLAY/etc/init.d/S40network}"
 LIB="$OVERLAY/usr/share/fog/lib/ipv6-funcs.sh"
 [[ -f $SCRIPT && -f $LIB ]] || { echo "ERROR: cannot find S40network or ipv6-funcs.sh" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/bin" "$SANDBOX/etc/network" "$SANDBOX/net/eth0" "$SANDBOX/net/eth1"
 echo 1 > "$SANDBOX/net/eth0/carrier"

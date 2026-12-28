@@ -21,7 +21,7 @@ for t in g++ xxd; do
     command -v "$t" >/dev/null || { echo "ERROR: $t is needed" >&2; exit 2; }
 done
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 g++ -w -fpermissive -o "$SANDBOX/fogmbrfix" "$SOURCE" || { echo "ERROR: fogmbrfix does not build" >&2; exit 2; }
 PATH="$SANDBOX:$PATH"

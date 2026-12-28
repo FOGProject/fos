@@ -44,7 +44,7 @@ DOWNLOAD_SRC="${FOS_TEST_DOWNLOAD:-$OVERLAY/bin/fog.download}"
 CURL_SRC="${FOS_TEST_CURL:-$OVERLAY/bin/fog.curl}"
 
 export SANDBOX
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export STORE="$SANDBOX/store"
 mkdir -p "$SANDBOX/bin" "$STORE"

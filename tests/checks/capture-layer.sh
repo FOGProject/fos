@@ -57,7 +57,7 @@ for t in sfdisk sgdisk gdisk; do
     export "REAL_${t^^}=$r"
 done
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export SANDBOX
 export M="$SANDBOX/mapper"

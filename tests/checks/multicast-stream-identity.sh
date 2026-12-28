@@ -86,7 +86,7 @@ ck "the capability call is checked before its answer is read" "$([[ $? -eq 0 ]] 
 # --- the naming rule, executed ----------------------------------------
 
 # The real function, lifted from the shipped file rather than restated.
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d)" || exit 1
 trap 'rm -rf "$tmp"' EXIT
 awk '/^checkStreamIdentity\(\) \{/,/^\}/' "$FUNCS" > "$tmp/fn.sh"
 grep -q 'FOGMC1' "$tmp/fn.sh"
