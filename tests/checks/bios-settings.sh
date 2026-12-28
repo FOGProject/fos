@@ -14,7 +14,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="${BIOS_SCRIPT:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/bin/fog.biossettings}"
 [[ -f $SCRIPT ]] || { echo "ERROR: cannot find $SCRIPT" >&2; exit 2; }
 
-BOX="$(mktemp -d)"
+BOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$BOX"' EXIT
 sed -e "s#^ATTRDIR=.*#ATTRDIR=\"$BOX/fwattr\"#" \
     -e "s#^DMIDIR=.*#DMIDIR=\"$BOX/dmi\"#" \

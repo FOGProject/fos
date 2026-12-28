@@ -24,7 +24,8 @@ REPORTER="$REPO_BIN/fog.statusreporter"
 
 [[ -f $REPORTER ]] || { echo "ERROR: cannot find fog.statusreporter under $REPO_BIN" >&2; exit 2; }
 
-export SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
+export SANDBOX
 trap 'rm -rf "$SANDBOX"' EXIT
 
 JSONFILE="$SANDBOX/partclone.json"

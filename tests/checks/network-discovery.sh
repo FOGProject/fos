@@ -30,7 +30,7 @@ ND="${NETDISCOVERY_SCRIPT:-$OVERLAY/bin/fog.netdiscovery}"
 [[ -f $REPO_LIB/funcs.sh && -f $ND ]] || { echo "ERROR: cannot find funcs.sh or fog.netdiscovery" >&2; exit 2; }
 
 REALSLEEP="$(command -v sleep)"
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"

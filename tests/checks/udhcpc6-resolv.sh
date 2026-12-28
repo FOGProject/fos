@@ -29,7 +29,7 @@ SCRIPT="${DEFAULT6:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share
 
 [[ -f $SCRIPT ]] || { echo "ERROR: cannot find default6.script at $SCRIPT" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 mkdir -p "$SANDBOX/bin" "$SANDBOX/run"
 

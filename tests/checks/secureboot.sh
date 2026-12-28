@@ -34,7 +34,7 @@ SBFILES="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/usr/share/fog/secure
 
 [[ -f $REPO_LIB/secureboot-funcs.sh ]] || { echo "ERROR: cannot find secureboot-funcs.sh under $REPO_LIB" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 export SANDBOX
 

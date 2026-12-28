@@ -17,7 +17,7 @@ OVERLAY="${OVERLAY:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
 LIB="$OVERLAY/usr/share/fog/lib"
 [[ -f $LIB/funcs.sh ]] || { echo "ERROR: cannot find funcs.sh under $LIB" >&2; exit 2; }
 
-S="$(mktemp -d)"
+S="$(mktemp -d)" || exit 1
 trap 'rm -rf "$S"' EXIT
 export S
 mkdir -p "$S/bin" "$S/tmp" "$S/image" "$S/dev/vg0"

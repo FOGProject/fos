@@ -47,7 +47,7 @@ FWLIB="${FWUPD_FUNCS:-$REPO_LIB/fwupd-funcs.sh}"
 command -v jq > /dev/null || { echo "ERROR: jq is required" >&2; exit 2; }
 REAL_DD=$(command -v dd)
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 FIX="$SANDBOX/fx"

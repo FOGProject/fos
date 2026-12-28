@@ -37,7 +37,7 @@ ck() {
 }
 eq() { [[ $1 == "$2" ]] && echo 1 || echo 0; }
 
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d)" || exit 1
 trap 'rm -rf "$tmp"' EXIT
 
 # size <cmdline> <MemTotal kB, or "none">

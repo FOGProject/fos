@@ -27,7 +27,8 @@ FOG_MOUNT="${FOG_MOUNT:-$OVERLAY/bin/fog.mount}"
 [[ -f $REPO_LIB/funcs.sh && -f $REPO_LIB/ipv6-funcs.sh && -f $FOG_MOUNT ]] \
     || { echo "ERROR: cannot find the FOS files under $OVERLAY" >&2; exit 2; }
 
-export SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
+export SANDBOX
 trap 'rm -rf "$SANDBOX"' EXIT
 STUBBIN="$SANDBOX/bin"
 mkdir -p "$STUBBIN"

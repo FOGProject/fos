@@ -24,6 +24,9 @@ The checks run in parallel, so a new check must follow these rules:
 
 - Use `mktemp` (or `mktemp -d`) for every temporary file and directory. Never
   write to a fixed path, in the repo or under `/tmp`.
+- Stop when `mktemp -d` fails: `SANDBOX="$(mktemp -d)" || exit 1`. With an empty
+  variable, `"$SANDBOX/tmp"` is the real `/tmp`. `sandbox-is-checked.sh` refuses
+  a line without the check.
 - Bind any server to port 0, and read back the port it got.
 - Do not depend on another check: on its output, its files, or its order.
 - Do not read stdin. The runner gives each check `/dev/null`.
@@ -1143,6 +1146,7 @@ tests/checks/check-overlay-list.sh   # the release workflows restore the Buildro
                               # An added file keeps the tree. A removed file, or
                               # a tree with no manifest, removes it for a full
                               # build. A bad arch name is refused before any rm
+tests/checks/sandbox-is-checked.sh   # a check that got no temporary folder stops
 tests/checks/us-spelling.sh   # FOS's own source carries US spellings. A
                               # whole-tree scan rather than a diff, because a
                               # diff-scoped check needs a base ref a shallow

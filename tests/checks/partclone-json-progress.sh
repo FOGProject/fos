@@ -33,7 +33,7 @@ FIXTURES="$HERE/fixtures/partclone-json"
 
 [[ -f $REPORTER && -f $PKGDIR/partclone.mk ]] || { echo "ERROR: run from a FOS checkout" >&2; exit 2; }
 
-SANDBOX="$(mktemp -d)"
+SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 PASS=0
