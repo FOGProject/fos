@@ -7495,6 +7495,10 @@ loadTaskInfo() {
         echo " * Task settings read from the server"
     else
         echo " * Could not read the task settings from the server; using the boot settings"
+        # Nothing was posted, so this boot got no token. But an earlier boot of
+        # the task can have left one, and then an NFS capture would be lost. So
+        # fog.upload asks again (contentUpAskAgain()).
+        [[ -n $up && ! -e /tmp/fogcontentup.asked ]] && echo "boot" > /tmp/fogcontentup.ended
     fi
     return 0
 }
@@ -7539,14 +7543,18 @@ readTaskInfo() {
 # still hold their token: an NFS capture would be lost, or a partial HTTPS
 # capture would replace the good image. The new request makes the server mint a
 # new token, or clear the old one, so HTTPS with an offer and NFS without one
-# are both right after it. fog.upload runs it before readContentUpVars(). A
-# first capture has no marker and sends no request here.
+# are both right after it. fog.upload runs it before readContentUpVars().
+#
+# A first capture has a marker only when the request at boot failed before its
+# post; the marker then holds "boot". When the second request fails there too,
+# the capture uses NFS as before: a key failure never stops a first capture.
+# A request that fails after the post stops it in readContentUpVars().
 #
 # The marker goes last: a failed or interrupted request leaves it, and the next
 # run asks again.
 contentUpAskAgain() {
     [[ -e /tmp/fogcontentup.ended ]] || return 0
-    readTaskInfo up || handleError "FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again."
+    readTaskInfo up || [[ $(< /tmp/fogcontentup.ended) == boot ]] || handleError "FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again."
     rm -f /tmp/fogcontentup.ended
 }
 # True when storage= starts with a dotted IPv4 address, <address>:/images/...

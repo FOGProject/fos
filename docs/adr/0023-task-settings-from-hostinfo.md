@@ -360,6 +360,12 @@ holds no secret. `fog.upload` then runs `contentUpAskAgain()` before it chooses
 HTTPS or NFS. A good reply removes the marker. A failed one keeps it, and nothing
 is captured.
 
+The request at boot can fail before its post, for example when the server gives
+no host key. This boot then has no token, but an earlier boot of the task can
+have left one. So `loadTaskInfo()` leaves the marker with the word `boot`, and
+`fog.upload` asks once more. When that request also gets no key, the capture uses
+NFS, as before: a key failure never stops a first capture.
+
 ## References
 
 - ADR-0011 (boot-time config channel), ADR-0020 (`fogpin=`), ADR-0003 (fail loud).

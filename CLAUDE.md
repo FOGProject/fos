@@ -602,7 +602,9 @@ and add a new ADR for any similarly hard-to-reverse decision:
   of the same boot (`contentUpAskAgain()`), with no repeat.
   `contentCleanup()` leaves `/tmp/fogcontentup.ended` for a capture, and
   `fog.upload` asks again while it is there. Without that request a second
-  capture would use NFS while the server holds the token. A failed asking call, or
+  capture would use NFS while the server holds the token. A boot whose asking
+  failed before its post leaves the marker too, because an earlier boot can
+  have left a token; only a second key failure then means NFS. A failed asking call, or
   upload values that are present but not usable, stop the task: the server
   may hold a token, and then it moves the capture only from the HTTPS staging
   folder. Guarded by

@@ -720,6 +720,39 @@ FAIL_KEY=1 loadcase "$UPCMD"
 has "$OUT" "after_readContentUpVars" 'a key failure before the post captures over NFS as before'
 hasnt "$OUT" "HANDLEERROR" 'a key failure before the post is no error'
 check "$([[ -e $SANDBOX/tmp/fogcontentup.vars ]] && echo yes || echo no)" no 'after a failed asking there is no upload file'
+# An earlier boot of the task can have left a token on the server. So fog.upload
+# asks once more after such a failure, and only a second key failure means NFS.
+askcase() { # askcase <what the second call does: ok, key or post>
+    SECOND=$1 case_run "$UPCMD" <<'EOF'
+fetchHostInfo() {
+    echo "$*" >> "$SANDBOX/calls.log"
+    [[ $(wc -l < "$SANDBOX/calls.log") -eq 1 || $SECOND == key ]] && return 1
+    : > "$SANDBOX/tmp/fogcontentup.asked"
+    [[ $SECOND == post ]] && return 1
+    cp "$SANDBOX/$REPLY_FILE" "$SANDBOX/tmp/hinfo.txt"
+    moveReportToken up
+}
+loadTaskInfo
+contentUpAskAgain
+readContentUpVars
+echo "after_readContentUpVars url=${cuUrl:+set}"
+contentUpAskAgain
+EOF
+    check "$(grep -c 'contentup=1' "$SANDBOX/calls.log")" 2 "key failure at boot, second asking $1: asked once more, with no repeat"
+}
+askcase ok
+has "$OUT" "after_readContentUpVars url=set" 'key failure at boot, then an offer: the capture uses HTTPS'
+hasnt "$OUT" "HANDLEERROR" 'key failure at boot, then an offer: no error'
+askcase key
+has "$OUT" "after_readContentUpVars url=" 'a key failure at both askings captures over NFS'
+hasnt "$OUT" "url=set" 'a key failure at both askings has no upload address'
+hasnt "$OUT" "HANDLEERROR" 'a key failure never stops a first capture'
+askcase post
+has "$OUT" "HANDLEERROR: Could not read the capture upload settings" 'a second asking that fails after the post stops the task'
+hasnt "$OUT" "after_readContentUpVars" 'a second asking that fails after the post never uses NFS'
+# A failed call without contentup=1 leaves no marker, so no later call asks.
+FAIL_ALL=1 loadcase "${UPCMD/type=up/type=down}"
+check "$([[ -e $SANDBOX/tmp/fogcontentup.ended ]] && echo yes || echo no)" no 'a failed deploy call leaves no marker to ask again'
 # A failed call that did not ask keeps today's behavior: the boot settings stand.
 FAIL_ALL=1 loadcase "${UPCMD/type=up/type=down}"
 has "$OUT" "Could not read the task settings" 'a failed deploy call says so and the kernel settings stand'
@@ -952,10 +985,11 @@ upload "$SEND"
 check "$(asked .)" 0 'after an interrupted run: no new request'
 check "$EV" checkin 'after an interrupted run: still HTTPS'
 
-# loadTaskInfo() removes a marker, as it removes the other files.
+# loadTaskInfo() removes an old marker, as it removes the other files. The call
+# fails after its post here: a key failure would leave a new one (section 11).
 case_run "$UPCMD" <<'EOF'
 : > "$SANDBOX/tmp/fogcontentup.ended"
-fetchHostInfo() { return 1; }
+fetchHostInfo() { : > "$SANDBOX/tmp/fogcontentup.asked"; return 1; }
 loadTaskInfo
 EOF
 check "$(marker)" no 'loadTaskInfo removes the marker'
