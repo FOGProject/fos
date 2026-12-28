@@ -5026,26 +5026,19 @@ determineOS() {
     esac
     [[ -z $osname ]] && osname="$label (osid $osid)"
 }
-# Converts the string (seconds) passed to human understanding
+# Prints a number of seconds with units, for example "1 h 5 min" or "0 s".
 #
 # $1 the seconds to convert
 sec2string() {
     local T="$1"
     [[ -z $T ]] && handleError "No string passed (${FUNCNAME[0]})\n   Args Passed: $*"
-    local d=$((T/60/60/24))
-    local H=$((T/60/60%24))
-    local i=$((T/60%60))
-    local s=$((T%60))
-    local dayspace=''
-    local hourspace=''
-    local minspace=''
-    [[ $H > 0 ]] && dayspace=' '
-    [[ $i > 0 ]] && hourspace=':'
-    [[ $s > 0 ]] && minspace=':'
-    (($d > 0)) && printf '%d day%s' "$d" "$dayspace"
-    (($H > 0)) && printf '%d%s' "$H" "$hourspace"
-    (($i > 0)) && printf '%d%s' "$i" "$minspace"
-    (($s > 0)) && printf '%d' "$s"
+    local d=$((T/60/60/24)) H=$((T/60/60%24)) i=$((T/60%60)) s=$((T%60))
+    local text=""
+    [[ $d -gt 0 ]] && text+=" $d d"
+    [[ $H -gt 0 ]] && text+=" $H h"
+    [[ $i -gt 0 ]] && text+=" $i min"
+    [[ $s -gt 0 || -z $text ]] && text+=" $s s"
+    printf '%s' "${text# }"
 }
 # One wait on a ##@WAIT hold (fogproject#2457): the server keeps a firmware-first
 # task outside its firmware window or over its limit of running updates. Prints
