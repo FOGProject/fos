@@ -19,6 +19,7 @@
 #      random sizes. A partition behind the end of an MBR disk gets a warning.
 #   2. The error has the size of the disk and the size that the image needs. A disk of
 #      that size works, and a disk of 1 MiB less does not.
+#      A resizable Windows image on a disk with little more than that gets a warning.
 #   3. After a stop, the disk has the same bytes as before, and no other step ran: no
 #      health check, no multicast join, no NVMe reformat. Also in a multicast and a
 #      debug task.
@@ -65,9 +66,10 @@ check() {
 cp "$OVERLAY/usr/share/fog/lib/procsfdisk.awk" "$S/lib/"
 for lib in "$OVERLAY"/usr/share/fog/lib/*.sh; do
     # /tmp/ first: $S can be under /tmp
-    sed -e "s#\([ \"=>]\)/tmp/#\1$S/tmp/#g" -e "s#/usr/share/fog/lib/#$S/lib/#g" -e "s#/proc/cmdline#$S/cmdline#g" "$lib" > "$S/lib/${lib##*/}"
+    sed -e "s#\([ \"=>]\)/tmp/#\1$S/tmp/#g" -e "s#/usr/share/fog/lib/#$S/lib/#g" -e "s#/proc/cmdline#$S/cmdline#g" -e "s#/proc/meminfo#$S/meminfo#g" "$lib" > "$S/lib/${lib##*/}"
 done
 echo "type=down" > "$S/cmdline"
+echo "MemTotal: 2048 kB" > "$S/meminfo"
 awk '/^preparePartitions\(\) \{$/ { on = 1 } /^putDataBack\(\) \{$/ { on = 0 } on' "$OVERLAY/bin/fog.download" > "$S/prepare.sh"
 awk '/^imageDisks=""$/ { on = 1 } on' "$OVERLAY/bin/fog.download" > "$S/end.sh"
 grep -q '^findHDDInfo$' "$S/end.sh" || { echo "ERROR: cannot read the end of fog.download" >&2; exit 2; }
@@ -615,6 +617,41 @@ echo "=== 2. The error"
 image "gpt windows"
 deploy $((130 * MIB + 512 * 1024))
 check "the text" "$(grep ERROR <<< "$OUT")" "ERROR: The disk $DISK is too small for the image. It has 130 MiB, and the image needs at least 162 MiB. The operating system needs free space on top of that to start. Use a larger disk. No disk was erased. (checkImageFits)"
+
+echo "=== 2b. Little free space for Windows: a warning, and the deploy goes on"
+# The image needs 162 MiB. Half of 40 MiB of memory is 20 MiB
+echo "MemTotal: 40960 kB" > "$S/meminfo"
+room="The disk $DISK is only just large enough for the image Lab. Windows needs about 20 MiB of free space for its page file and its hibernation file, and may not start. Use a larger disk if it does not."
+for mib in 162 181; do
+    deploy $((mib * MIB))
+    check "a disk of $mib MiB" "$RC $(grep 'Warning\|REPORT' <<< "$OUT")" "0  * Warning: $room
+REPORT warning $room"
+done
+# quiet <name> <MiB> [settings]
+quiet() {
+    deploy $(($2 * MIB)) "$3"
+    check "$1: no warning" "$RC $(grep -c 'Warning\|REPORT' <<< "$OUT")" "0 0"
+}
+quiet "a disk of 182 MiB" 182
+echo "MemTotal: 4194304 kB" > "$S/meminfo"
+deploy $((200 * MIB))
+check "a disk that is smaller than the free space that Windows needs" "$RC $(grep -c '^REPORT warning.*about 2048 MiB' <<< "$OUT")" "0 1"
+: > "$S/meminfo"
+quiet "the memory is not known" 162
+echo "MemTotal: 40960 kB" > "$S/meminfo"
+deploy $((162 * MIB)) "imgPartitionType=mbr"
+check "only the partition table: no warning" "$(grep -c 'Warning\|REPORT' <<< "$OUT")" 0
+# Windows at its full size: the disk has only the room of the image, but as before the capture
+cp "$S/image/d1.partitions" "$S/image/d1.minimum.partitions"
+content 2 348160
+echo "MemTotal: 81920 kB" > "$S/meminfo"
+quiet "an image that was not made smaller, on a disk of the old size" 400
+echo "MemTotal: 40960 kB" > "$S/meminfo"
+image "gpt linux"
+quiet "Linux" 172 "$SETUP"
+image "gpt mps"
+quiet "an image that is not resizable" 250 "$SETUP"
+echo "MemTotal: 2048 kB" > "$S/meminfo"
 
 echo "=== 3. Nothing is written before the stop"
 for name in "gpt windows" "dos last" "gpt mps" "dos mps"; do

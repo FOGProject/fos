@@ -6309,6 +6309,8 @@ imageDiskNeed() {
 # old format, the deploy goes on. A raw image needs no check: partclone compares the
 # sizes before it writes.
 #
+# It warns when a disk has little free space for Windows, and the deploy goes on.
+#
 # Sets smallerGPT, the file that restorePartitionTablesAndBootLoaders restores in place of
 # d1.mbr when the disk needs smaller LVM partitions (fos#342), or empties it.
 checkImageFits() {
@@ -6321,7 +6323,7 @@ checkImageFits() {
     local table_type=""
     local size=() table="" need=0 needs="" last=128
     local smaller="" smallerNeed=0
-    local bytes=0 sector="" low=0 high=0 middle=0 lost="" text="" files=""
+    local bytes=0 sector="" low=0 high=0 middle=0 lost="" text="" files="" room=""
     sfdiskPartitionFileName "$imagePath" 1
     sfdiskMinimumPartitionFileName "$imagePath" 1
     [[ -r $sfdiskoriginalpartitionfilename ]] || return 0
@@ -6373,8 +6375,18 @@ checkImageFits() {
             writeSmallerGPT || handleError "Could not make a partition table with smaller LVM partitions for the disk $hd. No disk was erased. (${FUNCNAME[0]})"
         fi
         lost=$(lostParts "$bytes")
-        [[ -z $lost ]] && return 0
         text="The disk $hd is too small for all partitions of the image $img.$lost"
+        if [[ -z $lost ]]; then
+            # Windows makes hiberfil.sys (40% of the memory) and its page file again at its
+            # first start. It did not start on a disk with only the room of the image
+            [[ $imgType == [Nn] && $imgPartitionType == all && $osClass == @(vista|win7|winmodern|winother) ]] || return 0
+            # Windows ran with the captured sizes, also when its partition was not made smaller
+            [[ $bytes -ge $(imageDiskNeed 1) ]] && return 0
+            room=$(awk '/^MemTotal:/ { printf "%.0f", $2 * 512; exit }' /proc/meminfo)
+            [[ $room =~ ^[1-9][0-9]*$ ]] || return 0
+            [[ $bytes -gt $room ]] && imageFits $((bytes - room)) && return 0
+            text="The disk $hd is only just large enough for the image $img. Windows needs about $((room / 1048576)) MiB of free space for its page file and its hibernation file, and may not start. Use a larger disk if it does not."
+        fi
         echo " * Warning: $text"
         reportToServer warning "$text"
         return 0
