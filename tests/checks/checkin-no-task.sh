@@ -101,7 +101,7 @@ repeat 1 "$NONE" > "$SANDBOX/plan"
 run
 err=""
 [[ $RC -eq 9 && $CALLS -eq 12 ]] || err="rc=$RC calls=$CALLS"
-[[ $OUT == *"STOPPED: The server has no active task for this computer, so FOS stops. It answered: $GONE" ]] \
+[[ $OUT == *"STOPPED: The server refused the check-in for one minute, so FOS stops. It answered: $GONE" ]] \
     || err="$err output: $(tail -n 1 <<< "$OUT")"
 note "1. 12 replies with no task in a row stop FOS with the server's text" "$err"
 

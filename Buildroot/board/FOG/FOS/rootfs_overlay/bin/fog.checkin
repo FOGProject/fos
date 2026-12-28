@@ -66,7 +66,7 @@ checkin() {
         fi
         if [[ $count -ge 12 ]]; then
             echo "Failed"
-            handleError "The server has no active task for this computer, so FOS stops. It answered: $serverBody"
+            handleError "The server refused the check-in for one minute, so FOS stops. It answered: $serverBody"
         fi
         if [[ $res == "##@WAIT "* ]]; then
             # A hold: the server keeps a firmware-first deploy outside its
