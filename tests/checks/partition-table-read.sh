@@ -16,17 +16,17 @@
 #   1. The table is read up to three times, one second apart. Good is exit status
 #      0 and at least one partition.
 #   2. No good read, or a file that does not have all of the table, stops the
-#      capture before anything is written to the disk. A read that failed names
-#      the disk and says nothing about the image folder. A cut file of the image
-#      is named, with the hint about free space.
+#      capture before this step writes to the disk. A read that failed names the
+#      disk and the Raw image type, and says nothing about the image folder. A
+#      cut file of the image is named, with the hint about free space.
 #   3. A disk on which the kernel has no partitions goes on as before, without a
 #      wait: a capture of all disks can have one.
 #   4. An error that finds the disk unreadable ends in one run of handleError.
 #   5. One read serves the boot loader and the table of the image, and one read
 #      serves the local copy and the original table of the image.
 #
-# Mechanism: PATH doubles of sfdisk, lsblk, flock and sleep. The disk is a file
-# for dd, and the sfdisk double logs each write to it.
+# Mechanism: PATH doubles of sfdisk, lsblk, flock, sleep and umount. The disk is a
+# file for dd, and the sfdisk double logs each write to it.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="${OVERLAY:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
@@ -39,7 +39,8 @@ export WORK
 mkdir -p "$WORK/bin" "$WORK/lib"
 cp "$REPO_LIB"/* "$WORK/lib/" 2>/dev/null
 for f in funcs.sh partition-funcs.sh; do
-    sed -e "s#\([ \"=>]\)/tmp/#\1$WORK/tmp/#g" -e "s#/usr/share/fog/lib#$WORK/lib#g" "$REPO_LIB/$f" > "$WORK/lib/$f"
+    sed -e "s#\([ \"=>]\)/tmp/#\1$WORK/tmp/#g" -e "s#/usr/share/fog/lib#$WORK/lib#g" \
+        -e "s#/bcdstore#$WORK/bcdstore#g" -e "s#\([ \"]\)/ntfs\([ /]\|\$\)#\1$WORK/ntfs\2#g" "$REPO_LIB/$f" > "$WORK/lib/$f"
 done
 
 DISK="$WORK/dev/sda"
@@ -77,7 +78,7 @@ if [[ $1 == -d ]]; then
         esac
     fi
     # A dump straight into a file on a full share is cut
-    [[ -n $CUT && $(readlink /proc/$$/fd/1) == *"$CUT" ]] && { head -n -1 "$WORK/table"; exit 0; }
+    [[ -n $FAKE_SHARE_FULL && $(readlink /proc/$$/fd/1) == *"$FAKE_SHARE_FULL" ]] && { head -n -1 "$WORK/table"; exit 0; }
     cat "$WORK/table"
     exit 0
 fi
@@ -86,9 +87,9 @@ echo "WRITE $(grep -c start=)" >> "$WORK/calls"
 STUB
 printf '#!/bin/bash\nfor p in $KERNEL; do echo "$DISK$p part"; done\n' > "$WORK/bin/lsblk"
 printf '#!/bin/bash\necho "SLEEP $1" >> "$WORK/calls"\n' > "$WORK/bin/sleep"
-for t in usleep udevadm blockdev; do printf '#!/bin/bash\nexit 0\n' > "$WORK/bin/$t"; done
+for t in usleep udevadm blockdev umount; do printf '#!/bin/bash\nexit 0\n' > "$WORK/bin/$t"; done
 chmod +x "$WORK/bin"/*
-export PATH="$WORK/bin:$PATH" BAD BAD_READS CUT KERNEL
+export PATH="$WORK/bin:$PATH" BAD BAD_READS FAKE_SHARE_FULL KERNEL
 
 PASS=0
 FAIL=0
@@ -102,7 +103,7 @@ note() {
 add() { why="${why:+$why; }$1"; }
 # setup [bad reads] [how]
 setup() {
-    BAD_READS=${1:-0} BAD=${2:-fail} CUT="" KERNEL="1 2" why=""
+    BAD_READS=${1:-0} BAD=${2:-fail} FAKE_SHARE_FULL="" KERNEL="1 2" why=""
     rm -rf "$WORK/image" "$WORK/tmp"
     mkdir -p "$WORK/image" "$WORK/tmp" "$WORK/dev"
     [[ -f $DISK ]] || head -c 2097152 /dev/urandom | base64 -w0 | tr -c 'A-F' 'A-F' > "$DISK"
@@ -115,15 +116,7 @@ run() {
         . "$WORK/lib/funcs.sh"
         reportToServer() { echo REPORT >> "$WORK/calls"; }
         getDiskFromPartition() { disk="$DISK"; }
-        # What a full share does to a file that the shell writes
-        printf() {
-            local pid=$BASHPID
-            if [[ -n $CUT && $(readlink /proc/$pid/fd/1) == *"$CUT" ]]; then
-                builtin printf "$@" | head -n -1
-            else
-                builtin printf "$@"
-            fi
-        }
+        . "$HERE/../lib/full-share.sh"
         type=up
         imagePath="$WORK/image"
         eval "$1" 2>&1
@@ -147,7 +140,7 @@ stopped() {
 }
 # unread: stopped, after one round of three reads, with the message about the disk
 unread() {
-    stopped "Could not read the partition table of $DISK."
+    stopped "Could not read the partition table of $DISK. Check this disk, or capture with the Raw image type."
     [[ $OUT == *"free space"* ]] && add "the message speaks of free space"
     [[ $(count READ) -eq 3 && $(count SLEEP) -eq 2 ]] || add "$(count READ) reads, $(count SLEEP) waits"
 }
@@ -180,7 +173,7 @@ for file in "$LOCAL" "$SHARE"; do
         note "$name: three bad reads ($how) stop the capture" "$why"
     done
 
-    setup; CUT="$name"
+    setup; FAKE_SHARE_FULL="$name"
     run "saveSfdiskPartitions $DISK $file"
     stopped "$text"
     note "$name: a file that is cut stops the capture" "$why"
@@ -204,7 +197,7 @@ run "saveLocalTableCopy $DISK $LOCAL"
 saved "$LOCAL" "$WORK/table"
 [[ $(count READ) -eq 1 ]] || add "$(count READ) reads"
 note "saveLocalTableCopy reads the disk one time" "$why"
-setup; CUT=tmp/copy
+setup; FAKE_SHARE_FULL=tmp/copy
 run "saveLocalTableCopy $DISK $LOCAL"
 stopped "Could not save the partition table of $DISK to $LOCAL, so the capture cannot put it back later."
 note "saveLocalTableCopy: a file that is cut stops the capture" "$why"
@@ -226,7 +219,7 @@ for how in fail header partial; do
     unread
     note "saveImageTable: only bad reads ($how) of a disk with partitions stop the capture" "$why"
 done
-setup; CUT=image/d1.partitions
+setup; FAKE_SHARE_FULL=image/d1.partitions
 run "saveImageTable $DISK $IMAGE"
 stopped "$MESSAGE"
 note "saveImageTable: a file that is cut stops the capture" "$why"

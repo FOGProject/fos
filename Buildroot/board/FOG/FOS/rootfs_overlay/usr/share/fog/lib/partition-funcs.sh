@@ -22,7 +22,7 @@ readSfdiskTable() {
     sfdiskTable=""
     echo "Failed"
     debugPause
-    handleError "Could not read the partition table of $1. Check this disk. (${FUNCNAME[1]})"
+    handleError "Could not read the partition table of $1. Check this disk, or capture with the Raw image type. (${FUNCNAME[1]})"
 }
 # Writes $sfdiskTable to a file and reads the file back: on a full share it is
 # empty or cut. Returns 1 when the file does not have all of the table.
@@ -32,7 +32,7 @@ writeSfdiskTable() {
     printf '%s\n' "$sfdiskTable" 2>/dev/null > $1 && [[ $(cat $1 2>/dev/null) == "$sfdiskTable" ]]
 }
 # Saves the table that a resize or a move works on. Without all of it, the
-# capture stops here, before anything is written to the disk.
+# capture stops here, before this step writes to the disk.
 #
 # $1 is the name of the disk drive
 # $2 is name of file to save to.

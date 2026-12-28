@@ -267,16 +267,7 @@ TAB
         uploadFormat() { : > "$2.000"; formatPID=""; }
         contentUpOn() { return 1; }
         captureSpaceLine() { :; }
-        # writeSfdiskTable writes a table with printf. On a full share, or a full
-        # /tmp, this file is cut
-        printf() {
-            local pid=$BASHPID
-            if [[ -n $FAKE_SHARE_FULL && $(readlink /proc/$pid/fd/1) == */$FAKE_SHARE_FULL ]]; then
-                builtin printf "$@" | head ${FAKE_SHARE_CUT:--n -1}
-            else
-                builtin printf "$@"
-            fi
-        }
+        . "$HERE/../lib/full-share.sh"
         type=up
         hd=/dev/sda
         disks=/dev/sda

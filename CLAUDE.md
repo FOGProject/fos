@@ -190,8 +190,8 @@ tests/checks/fill-engine.sh   # sfdisk fill engine: 4Kn rescaling, GPT clamp, ab
 tests/checks/resize-engine.sh # capture-time shrink: 4Kn units, last-lba passthrough, round-up (ADR-0016)
 tests/checks/move-partition.sh # capture-time gap close: exact device-name lookup, sda1 vs sda14 (fos#189)
 tests/checks/restore-moved-table.sh # an error while a capture has the partitions shrunk or moved: handleError puts the original table back once, from a local copy (GPT and MBR), and grows the shrunken file systems back after the report; an image file that cannot be written stops the capture (sgdisk -b exits 0 then)
-tests/checks/partition-table-read.sh # the source's partition table is read up to three times during a capture; no good read or a cut file stops it before a write to the disk; a disk without partitions goes on
-tests/checks/boot-loader-copy.sh # d<N>.mbr has everything before the first partition (1 MiB at most) for 512 and 4096 byte sectors, and a deploy writes every byte of it, also of a sparse file
+tests/checks/partition-table-read.sh # the source's partition table is read up to three times during a capture; no good read or a cut file stops it before this step writes to the disk; a disk without partitions goes on
+tests/checks/boot-loader-copy.sh # d<N>.mbr has everything before the first partition (1 MiB at most) for 512 and 4096 byte sectors, and a deploy writes it up to the first partition, also a sparse file; without a sector size both stop; an old GPT header on an MBR disk does not make the image a GPT one; needs sgdisk (gdisk), sfdisk (fdisk), else it fails
 tests/checks/source-file-systems-back.sh # the same with real NTFS and ext4 file systems on image files: after any error of a resizable capture they fill their partitions again, or one line says what to do; the boot loader file of the image keeps the sectors after the GPT; needs ntfs-3g, e2fsprogs, gdisk, fdisk, util-linux, bc and gawk (Debian names), else it fails
 tests/checks/overlap-and-tiny-partitions.sh # two-way overlap test, 1-sector partitions in filldisk, refused move kept in place (fos#286)
 tests/checks/mbr-extended.sh  # MBR extended/logical layouts: emission order, EBR gaps, container sizing
@@ -272,7 +272,7 @@ tests/checks/network-discovery.sh        # fog.netdiscovery: LLDP listen on ever
 tests/checks/lldpd-no-boot.sh            # lldpd never starts at boot: the post-build script removes S60lldpd; -b <rootfs>: absent from a built rootfs (fogproject#2477)
 
 tests/checks/package-mirrors.sh     # build.sh's package mirror fallback and hash enforcement
-tests/checks/run-all-runner.sh      # tests/run-all.sh runs checks in parallel and reports them in name order (fos#267)
+tests/checks/run-all-runner.sh      # tests/run-all.sh runs checks in parallel and reports them in name order (fos#267), and fails when a check reaches the umount, mount, reboot or poweroff of this computer
 
 sh tests/run-all.sh                 # every check, FOG_TEST_JOBS (default nproc) at a time, then golden check; see tests/README.md
 ```

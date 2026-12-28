@@ -8110,14 +8110,13 @@ uploadFormatContent() {
     formatPID=$!
 }
 # Prints a number of logical sectors, as sfdisk counts them, in blocks of 512
-# bytes, as dd counts them here
+# bytes, as dd counts them here. Returns 1 when the sector size is not known.
 #
-# $1 is the disk
-# $2 is the number of sectors
+# $1 is the number of sectors
+# $2 is the size of a logical sector in bytes
 sectorsToBlocks() {
-    local sectorsize=$(blockdev --getss $1 2>/dev/null)
-    [[ $sectorsize =~ ^[1-9][0-9]*$ ]] || sectorsize=512
-    echo $(($2 * sectorsize / 512))
+    [[ $2 =~ ^[1-9][0-9]*$ ]] || return 1
+    echo $(($1 * $2 / 512))
 }
 # Thank you, fractal13 Code Base
 #
@@ -8173,7 +8172,17 @@ saveGRUB() {
         hasGrubFileName "$imagePath" "$disk_number" "$sgdisk"
         touch $hasgrubfilename >/dev/null 2>&1 || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
     fi
-    [[ -n $count ]] && count=$(sectorsToBlocks "$disk" "$count")
+    if [[ -n $count ]]; then
+        # An sfdisk before 2.35 does not print the size
+        local sectorsize=$(echo "$table" | awk '/^sector-size:/{print $2}')
+        [[ -n $sectorsize ]] || sectorsize=$(blockdev --getss $disk 2>/dev/null)
+        count=$(sectorsToBlocks "$count" "$sectorsize")
+        if [[ -z $count ]]; then
+            echo "Failed"
+            debugPause
+            handleError "Could not read the sector size of $disk. Check this disk, or capture with the Raw image type. (${FUNCNAME[0]})"
+        fi
+    fi
     # Ensure that no more than 1MiB of data is copied (already have this size used elsewhere)
     [[ $count -gt 2048 ]] && count=2048
     local mbrfilename=""
@@ -8187,6 +8196,17 @@ saveGRUB() {
     [[ $dderror == *"$disk"* ]] || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
     echo
     echo " * Could not read all of the boot loader of $disk, so the image does not have all of it. Check this disk."
+}
+# Clears the text "EFI PART" of an old GPT in d<N>.mbr of an MBR disk. The disk
+# keeps it. A deploy takes an image with that text for a GPT one
+# (getDesiredPartitionTableType), erases the disk and stops. fixparts removes an
+# old GPT, but it does not run when only this header is left and it is damaged.
+#
+# $1 is the disk
+# $2 is the file
+clearOldGPTText() {
+    [[ $(dd if=$2 bs=1 skip=512 count=8 2>/dev/null | tr -d '\0') == "EFI PART" ]] || return 0
+    dd if=/dev/zero of=$2 bs=1 seek=512 count=8 conv=notrunc,fsync >/dev/null 2>&1 || captureFileFailed "the boot loader" "$1" "$2"
 }
 # Stops a capture that could not write one of the small files of the image
 #
@@ -8242,16 +8262,22 @@ restoreGRUB() {
     local tmpMBR=""
     MBRFileName "$imagePath" "$disk_number" "tmpMBR" "$sgdisk"
     # The size of the file, not the blocks that it uses: a sparse or compressed
-    # file on the share uses fewer, and a file of 512 bytes uses 8. So no size
-    # needs a correction: the capture put into the file what belongs on the disk.
+    # file on the share uses fewer, and a file of 512 bytes uses 8.
     local count=$(stat -c %s $tmpMBR 2>/dev/null)
     count=$(((count + 511) / 512))
     # Never into the first partition: a deploy of the MBR only does not write its
     # data again. The GPT backup in d<N>.mbr has 35 blocks, and a partition can
     # start at 34. sgdisk reads that backup from the file, not from the disk.
     local first=$(imageFirstStart "$imagePath" "$disk_number")
-    [[ -n $first ]] && first=$(sectorsToBlocks "$disk" "$first")
-    [[ -n $first && $count -gt $first ]] && count=$first
+    if [[ -n $first ]]; then
+        first=$(sectorsToBlocks "$first" "$(blockdev --getss $disk 2>/dev/null)")
+        if [[ -z $first ]]; then
+            echo "Failed"
+            debugPause
+            handleError "Could not read the sector size of $disk, so FOS did not write the boot loader. Check this disk. (${FUNCNAME[0]})\n   Args Passed: $*"
+        fi
+        [[ $count -gt $first ]] && count=$first
+    fi
     dd if=$tmpMBR of=$disk bs=512 count=$count >/dev/null 2>&1
     runPartprobe "$disk"
 }
@@ -8539,6 +8565,7 @@ savePartitionTablesAndBootLoaders() {
             esac
             dots "$strdots"
             saveGRUB "$disk" "$disk_number" "$imagePath"
+            clearOldGPTText "$disk" "$imagePath/d${disk_number}.mbr"
             saveImageTable "$disk" "$sfdiskfilename" "$sfdiskTable"
             echo "Done"
             debugPause
@@ -8999,20 +9026,30 @@ sectorSizeMismatchHint() {
             ;;
     esac
 }
-# Prints the logical sector size the image's stored partition table records for a
-# disk, or nothing when it records none.
+# Sets $tableFiles to the names of the stored partition tables of a disk: the
+# minimum, the original and the legacy one
 #
 # $1 is the image path
 # $2 is the disk number
-imageSectorSize() {
+storedTableFiles() {
     local sfdiskminimumpartitionfilename=""
     local sfdiskoriginalpartitionfilename=""
     local sfdisklegacyoriginalpartitionfilename=""
     sfdiskMinimumPartitionFileName "$1" "$2"
     sfdiskPartitionFileName "$1" "$2"
     sfdiskLegacyOriginalPartitionFileName "$1" "$2"
+    tableFiles=("$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename")
+}
+# Prints the logical sector size the image's stored partition table records for a
+# disk, or nothing when it records none.
+#
+# $1 is the image path
+# $2 is the disk number
+imageSectorSize() {
+    local tableFiles=()
+    storedTableFiles "$1" "$2"
     local candidate=""
-    for candidate in "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" "$sfdisklegacyoriginalpartitionfilename"; do
+    for candidate in "${tableFiles[@]}"; do
         [[ -r $candidate ]] || continue
         awk '/^sector-size:/{print $2; exit}' "$candidate"
         return
@@ -9025,14 +9062,10 @@ imageSectorSize() {
 # $1 is the image path
 # $2 is the disk number
 imageFirstStart() {
-    local sfdiskminimumpartitionfilename=""
-    local sfdiskoriginalpartitionfilename=""
-    local sfdisklegacyoriginalpartitionfilename=""
-    sfdiskMinimumPartitionFileName "$1" "$2"
-    sfdiskPartitionFileName "$1" "$2"
-    sfdiskLegacyOriginalPartitionFileName "$1" "$2"
-    local starts=$(cat "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" 2>/dev/null)
-    [[ -n $starts ]] || starts=$(cat "$sfdisklegacyoriginalpartitionfilename" 2>/dev/null)
+    local tableFiles=()
+    storedTableFiles "$1" "$2"
+    local starts=$(cat "${tableFiles[0]}" "${tableFiles[1]}" 2>/dev/null)
+    [[ -n $starts ]] || starts=$(cat "${tableFiles[2]}" 2>/dev/null)
     echo "$starts" | sed -n 's/^[^,]*start=[ ]*\([1-9][0-9]*\).*$/\1/p' | sort -n | head -n1
 }
 # Refuses a deploy when the target disk's logical sector size does not match the

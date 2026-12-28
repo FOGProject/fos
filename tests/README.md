@@ -17,8 +17,9 @@ prints one line for each check in name order: `ok    <name>`, or
 `FAIL  <name> (exit N)` followed by the check's output, indented. Then it runs
 `golden/run.sh check` on its own and prints that line last. The last lines are
 `N passed, M failed` and, on a failure, `failed: <names>` on stderr. The exit
-status is 0 when every check passed, 1 when one failed, and 2 when `awk` is not
-gawk or `FOG_TEST_JOBS` is not a positive integer.
+status is 0 when every check passed, 1 when one failed or reached a command of
+this computer (see below), and 2 when `awk` is not gawk or `FOG_TEST_JOBS` is not
+a positive integer.
 
 The checks run in parallel, so a new check must follow these rules:
 
@@ -30,6 +31,11 @@ The checks run in parallel, so a new check must follow these rules:
 - Bind any server to port 0, and read back the port it got.
 - Do not depend on another check: on its output, its files, or its order.
 - Do not read stdin. The runner gives each check `/dev/null`.
+- Put a double on `PATH` for each `umount`, `mount`, `reboot` and `poweroff` that
+  the code under test reaches. `handleError` alone runs `umount /ntfs`. In the
+  runner these four write the call to a file and return 1, and at the end the
+  line `FAIL  host-commands` names each check that reached one. Outside the runner
+  nothing catches them.
 
 When a check fails only in the full run, run the suite with
 `FOG_TEST_JOBS=1`. A check that passes then is interfering with another check.
@@ -133,17 +139,19 @@ tests/checks/partition-table-read.sh
                               # (saveSfdiskPartitions, saveLocalTableCopy, their
                               # callers, saveGRUB and saveImageTable): up to
                               # three tries, and no good read or a cut file stops
-                              # the capture before a write to the disk, each with
-                              # its own message. A disk on which the kernel has no
+                              # the capture before this step writes to the disk,
+                              # each with its own message. A disk on which the kernel has no
                               # partitions goes on as before
 tests/checks/boot-loader-copy.sh
                               # d<N>.mbr (saveGRUB, restoreGRUB): a capture saves
                               # everything before the first partition, 1 MiB at
                               # most, with sectors of 512 and of 4096 bytes. A
-                              # deploy writes every byte of the file, also a
-                              # sparse one, and never into the first partition
-                              # (the GPT backup can be one block too long). Needs
-                              # gdisk and fdisk, else it fails
+                              # deploy writes the file up to the first partition,
+                              # also a sparse one, and never into that partition
+                              # (the GPT backup can be one block too long).
+                              # Without a sector size both stop. The header of an
+                              # old GPT on an MBR disk does not make the image a
+                              # GPT one. Needs gdisk and fdisk, else it fails
 tests/checks/source-file-systems-back.sh
                               # the same with the real ntfsresize, resize2fs,
                               # sfdisk and sgdisk on image files: after an error
@@ -521,7 +529,9 @@ tests/checks/run-all-runner.sh
                               # FOG_TEST_JOBS=4, the lines come in name order
                               # though the sleepers finish last, and a failing
                               # check prints its exit status, its output
-                              # indented, and makes the runner exit 1 (fos#267)
+                              # indented, and makes the runner exit 1 (fos#267).
+                              # A check that reaches the umount or the mount of
+                              # this computer fails the run and is named
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
@@ -1223,6 +1233,9 @@ Sourced by the scripts in `checks/`, never run on their own.
   `$SANDBOX/devs`, and `disk` and `part` add a device. `firmware-update.sh` and
   `firmware-dbx.sh` use it. `FAKE_MOUNT_FAIL=<name>` makes that device's mount
   fail. A read-write mount is copied back at `umount`.
+- `full-share.sh` — a `printf` that cuts a partition table on its way to the file
+  that `FAKE_SHARE_FULL` names, as a full share does. `partition-table-read.sh`
+  and `restore-moved-table.sh` use it.
 - `fwupdtool-double.sh` — `write_fwupdtool_double <bin dir>` writes the
   `fwupdtool` double over the fixture in `$FIX/getdevices.json`. An install
   changes what the next scan shows. A capsule install stages on the ESP. With
