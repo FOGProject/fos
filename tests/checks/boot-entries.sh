@@ -216,7 +216,9 @@ echo "REPORT" >> "$S/calls"
 for a in "$@"; do
     case $a in
         text=*) printf '%s\n' "${a#text=}" >> "$S/report" ;;
-        type=*|fogtoken=*) echo "$a" >> "$S/report.fields" ;;
+        type=*) echo "$a" >> "$S/report.fields" ;;
+        # The token comes on stdin, never as an argument.
+        fogtoken@-) echo "fogtoken=$(cat)" >> "$S/report.fields" ;;
     esac
 done
 EOF
