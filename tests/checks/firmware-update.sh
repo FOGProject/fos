@@ -1108,7 +1108,7 @@ run_fwu
 why=""
 [[ $(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log") -eq 13 ]] || why="$(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log") check-ins, want 13"
 [[ $(grep -c ' \* 2 firmware updates are running; the limit is 2 (waiting' <<< "$OUT") -eq 12 ]] || why="${why:+$why; }the hold line printed $(grep -c 'the limit is 2 (waiting' <<< "$OUT") times, want 12"
-[[ $OUT == *"(waiting 30)"* && $OUT != *"##@WAIT"* ]] || why="${why:+$why; }the wait time or the prefix is wrong"
+[[ $OUT == *"(waiting 30 s)"* && $OUT != *"##@WAIT"* ]] || why="${why:+$why; }the wait time or the prefix is wrong"
 [[ $(installs) -gt 0 ]] || why="${why:+$why; }the task never reached the update step"
 completed || why="${why:+$why; }the task did not complete"
 note "a ##@WAIT reply is waited out without a limit and the task then updates" "$why"

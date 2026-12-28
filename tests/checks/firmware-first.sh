@@ -547,7 +547,7 @@ FAKE_CHECKIN_BODY="##@WAIT 2 firmware updates are running; the limit is 2"
 run fog.download
 why=""
 [[ $(count checkin-hold) -eq 2 && $(count checkin) -eq 1 ]] || why="holds/go: $(count checkin-hold)/$(count checkin)"
-[[ $OUT == *"2 firmware updates are running; the limit is 2 (waiting )"* && $OUT == *"limit is 2 (waiting 30)"* ]] || why=$(join_why "$why" "the wait text is wrong")
+[[ $OUT == *"2 firmware updates are running; the limit is 2 (waiting 0 s)"* && $OUT == *"limit is 2 (waiting 30 s)"* ]] || why=$(join_why "$why" "the wait text is wrong")
 [[ $OUT != *"##@WAIT"* ]] || why=$(join_why "$why" "the prefix is printed")
 [[ $(grep -c 'usleep 30000000' "$SANDBOX/usleep.calls") -eq 2 ]] || why=$(join_why "$why" "no 30 s sleep per hold")
 o=$(order)
