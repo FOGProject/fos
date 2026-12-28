@@ -8109,6 +8109,16 @@ uploadFormatContent() {
     ) &
     formatPID=$!
 }
+# Prints a number of logical sectors, as sfdisk counts them, in blocks of 512
+# bytes, as dd counts them here
+#
+# $1 is the disk
+# $2 is the number of sectors
+sectorsToBlocks() {
+    local sectorsize=$(blockdev --getss $1 2>/dev/null)
+    [[ $sectorsize =~ ^[1-9][0-9]*$ ]] || sectorsize=512
+    echo $(($2 * sectorsize / 512))
+}
 # Thank you, fractal13 Code Base
 #
 # Save enough MBR and embedding area to capture all of GRUB
@@ -8163,14 +8173,7 @@ saveGRUB() {
         hasGrubFileName "$imagePath" "$disk_number" "$sgdisk"
         touch $hasgrubfilename >/dev/null 2>&1 || captureFileFailed "the GRUB marker" "$disk" "$hasgrubfilename"
     fi
-    # sfdisk counts in logical sectors, dd below in blocks of 512 bytes
-    local sectorsize=$(blockdev --getss $disk 2>/dev/null)
-    [[ $sectorsize =~ ^[1-9][0-9]*$ ]] || sectorsize=512
-    if [[ $sectorsize -eq 512 && ( $count -eq 8 || $count -eq 63 ) ]]; then
-        count=1
-    elif [[ -n $count ]]; then
-        count=$((count * sectorsize / 512))
-    fi
+    [[ -n $count ]] && count=$(sectorsToBlocks "$disk" "$count")
     # Ensure that no more than 1MiB of data is copied (already have this size used elsewhere)
     [[ $count -gt 2048 ]] && count=2048
     local mbrfilename=""
@@ -8243,6 +8246,12 @@ restoreGRUB() {
     # needs a correction: the capture put into the file what belongs on the disk.
     local count=$(stat -c %s $tmpMBR 2>/dev/null)
     count=$(((count + 511) / 512))
+    # Never into the first partition: a deploy of the MBR only does not write its
+    # data again. The GPT backup in d<N>.mbr has 35 blocks, and a partition can
+    # start at 34. sgdisk reads that backup from the file, not from the disk.
+    local first=$(imageFirstStart "$imagePath" "$disk_number")
+    [[ -n $first ]] && first=$(sectorsToBlocks "$disk" "$first")
+    [[ -n $first && $count -gt $first ]] && count=$first
     dd if=$tmpMBR of=$disk bs=512 count=$count >/dev/null 2>&1
     runPartprobe "$disk"
 }
@@ -9008,6 +9017,23 @@ imageSectorSize() {
         awk '/^sector-size:/{print $2; exit}' "$candidate"
         return
     done
+}
+# Prints the first start of a partition in the stored tables of a disk, in logical
+# sectors, or nothing when they have none. A resizable image has two tables, and
+# the deploy uses both. The legacy file counts only without them, as in the deploy.
+#
+# $1 is the image path
+# $2 is the disk number
+imageFirstStart() {
+    local sfdiskminimumpartitionfilename=""
+    local sfdiskoriginalpartitionfilename=""
+    local sfdisklegacyoriginalpartitionfilename=""
+    sfdiskMinimumPartitionFileName "$1" "$2"
+    sfdiskPartitionFileName "$1" "$2"
+    sfdiskLegacyOriginalPartitionFileName "$1" "$2"
+    local starts=$(cat "$sfdiskminimumpartitionfilename" "$sfdiskoriginalpartitionfilename" 2>/dev/null)
+    [[ -n $starts ]] || starts=$(cat "$sfdisklegacyoriginalpartitionfilename" 2>/dev/null)
+    echo "$starts" | sed -n 's/^[^,]*start=[ ]*\([1-9][0-9]*\).*$/\1/p' | sort -n | head -n1
 }
 # Refuses a deploy when the target disk's logical sector size does not match the
 # sector size the image was captured with. Partition-table LBA units and

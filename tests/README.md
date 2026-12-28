@@ -138,7 +138,9 @@ tests/checks/boot-loader-copy.sh
                               # everything before the first partition, 1 MiB at
                               # most, with sectors of 512 and of 4096 bytes. A
                               # deploy writes every byte of the file, also a
-                              # sparse one, and never past the first partition
+                              # sparse one, and never into the first partition
+                              # (the GPT backup can be one block too long). Needs
+                              # gdisk and fdisk, else it fails
 tests/checks/source-file-systems-back.sh
                               # the same with the real ntfsresize, resize2fs,
                               # sfdisk and sgdisk on image files: after an error

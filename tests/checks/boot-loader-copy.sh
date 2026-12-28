@@ -14,12 +14,17 @@
 # What this harness locks:
 #
 #   1. A capture saves everything before the first partition, 1 MiB at most, for
-#      sectors of 512 and of 4096 bytes. A start at 8 or 63 on a disk with
-#      sectors of 512 bytes still saves one sector.
+#      sectors of 512 and of 4096 bytes.
 #   2. A disk without partitions saves nothing and is no error.
 #   3. A deploy writes every byte of d<N>.mbr, and nothing after it, for a file
 #      of any size. An empty file writes nothing.
 #   4. A deploy of an image from a 4K disk never writes past the first partition.
+#   5. A deploy never writes into the first partition of the stored table. An
+#      image without a stored table, or with one that has no partition, gets the
+#      whole file.
+#   6. The same with the real sgdisk and sfdisk, for a GPT with a partition at
+#      34: the GPT backup in d<N>.mbr has 35 blocks. "MBR only", and "all" with
+#      no file for that partition, leave its data alone and restore the table.
 #
 # Mechanism: the disks are files. PATH doubles of sfdisk, lsblk, blockdev and
 # flock give the geometry. dd is the real one, with conv=notrunc: a disk does not get
@@ -44,9 +49,17 @@ cat > "$WORK/bin/flock" <<'STUB'
 shift
 exec "$@"
 STUB
+PATH="$PATH:/usr/sbin:/sbin"
+for t in sfdisk sgdisk gdisk; do
+    command -v "$t" >/dev/null || { echo "FAIL: $t is not installed (on Debian the check needs fdisk and gdisk)"; exit 1; }
+done
+REAL_SFDISK="$(command -v sfdisk)"
+export REAL_SFDISK
 # START is the first sector of the first partition. Empty: no partition table.
+# real: the disk has a table that the real sfdisk reads.
 cat > "$WORK/bin/sfdisk" <<'STUB'
 #!/bin/bash
+[[ $START == real ]] && exec "$REAL_SFDISK" "$@"
 [[ $1 == -d && -n $START ]] || exit 1
 cat <<DUMP
 label: gpt
@@ -131,11 +144,11 @@ done <<'CASES'
 4096 512 1048576
 512 2048 1048576
 512 34 17408
-512 63 512
-512 8 512
+512 63 32256
+512 8 4096
 512 4096 1048576
 none 2048 1048576
-none 63 512
+none 63 32256
 unknown 2048 1048576
 CASES
 
@@ -177,6 +190,72 @@ for start in 1 6 8 256; do
     why=""
     written $((start * 4096))
     note "4K disk: a deploy writes up to the first partition at $start, and not past it" "$why"
+done
+
+# 5. The first partition of the stored table is the end
+# table <file> <start>...: a stored table with partitions at these sectors
+table() {
+    local file="$WORK/image/$1" start
+    shift
+    echo "label: gpt" > "$file"
+    for start in "$@"; do
+        echo "/dev/sda1 : start=$(printf '%12s' "$start"), size=        2048, name=\"start=1\"" >> "$file"
+    done
+}
+while IFS='|' read -r name sector tables want; do
+    SECTOR=$sector
+    rm -f "$WORK/image"/*
+    head -c 17920 "$SOURCE" > "$MBR"
+    eval "$tables"
+    restore
+    why=""
+    written "$want"
+    note "deploy of 17920 bytes, $name: $want" "$why"
+done <<'CASES'
+first partition at 34|512|table d1.partitions 4096 34|17408
+only in the minimum table|512|table d1.partitions 40; table d1.minimum.partitions 34|17408
+only a legacy table|512|table d1.original.partitions 34|17408
+first partition at 2 on a 4K disk|4096|table d1.partitions 2|8192
+first partition at 34 on a 4K disk|4096|table d1.partitions 34|17920
+first partition at 2048|512|table d1.partitions 2048|17920
+an empty entry at 0|512|table d1.partitions 0 2048|17920
+no stored table|512|:|17920
+a stored table without a partition|512|table d1.partitions|17920
+CASES
+
+# 6. The real tools: a GPT with partitions at 34 and 2048
+SECTOR=512 START=real
+rm -f "$WORK/image"/*
+GPTDISK="$WORK/gptdisk"
+cp "$SOURCE" "$GPTDISK"
+sgdisk -o -a 1 -n 1:34:2000 -n 2:2048:3000 "$GPTDISK" >/dev/null 2>&1
+starts() { "$REAL_SFDISK" -d "$1" 2>/dev/null | sed -n 's/^.*start= *\([0-9]*\), size= *\([0-9]*\).*uuid=\([^,]*\).*$/\1+\2 \3/p'; }
+type=up
+OUT="$(saveGRUB "$GPTDISK" 1 "$WORK/image" true 2>&1; saveGPTBackup "$GPTDISK" "$MBR" 2>&1; saveImageTable "$GPTDISK" "$WORK/image/d1.partitions" 2>&1)"
+why=""
+[[ -z $OUT && $(size "$MBR") -eq 17920 && $(starts "$GPTDISK" | grep -c .) -eq 2 ]] || add "d1.mbr has $(size "$MBR") bytes: $OUT"
+note "a GPT with a partition at 34: d1.mbr has 35 blocks" "$why"
+: > "$WORK/image/d1p2.img"
+for IMGPART in mbr all; do
+    cp "$WORK/blank" "$TARGET"
+    OUT="$(
+        type=down osid=50 imgType=mps imgFormat=5
+        determineOS 50 >/dev/null
+        getDiskFromPartition() { disk="$TARGET"; }
+        writeImage() { :; }
+        resetFlag() { :; }
+        restorePartitionTablesAndBootLoaders "$TARGET" 1 "$WORK/image" 50 $IMGPART
+        imagePath="$WORK/image" imgPartitionType=$IMGPART
+        [[ $IMGPART == mbr ]] || restorePartition "${TARGET}1" 1 "$WORK/image" no
+        echo FINISHED
+    )" 2>&1
+    why=""
+    [[ $OUT == *FINISHED ]] || add "stopped: $OUT"
+    [[ $IMGPART == mbr || $OUT == *"Partition File Missing"* ]] || add "the partition was not skipped"
+    [[ -n $(starts "$TARGET") && $(starts "$TARGET") == "$(starts "$GPTDISK")" ]] || add "the table is: $(starts "$TARGET" | tr '\n' ';')"
+    sgdisk -v "$TARGET" 2>/dev/null | grep -q 'No problems found' || add "sgdisk finds a problem in the table"
+    cmp -s <(tail -c +$((34 * 512 + 1)) "$TARGET" | head -c 1000000) <(tail -c +$((34 * 512 + 1)) "$WORK/blank" | head -c 1000000) || add "the data of the first partition changed"
+    note "the real tools, $IMGPART: the table is back, and the partition at 34 keeps its data" "$why"
 done
 
 echo "----"
