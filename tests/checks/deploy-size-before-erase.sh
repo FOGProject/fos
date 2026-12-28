@@ -639,6 +639,14 @@ check "a disk that is smaller than the free space that Windows needs" "$RC $(gre
 : > "$S/meminfo"
 quiet "the memory is not known" 162
 echo "MemTotal: 40960 kB" > "$S/meminfo"
+deploy $((162 * MIB)) "imgPartitionType=mbr"
+check "only the partition table: no warning" "$(grep -c 'Warning\|REPORT' <<< "$OUT")" 0
+# Windows at its full size: the disk has only the room of the image, but as before the capture
+cp "$S/image/d1.partitions" "$S/image/d1.minimum.partitions"
+content 2 348160
+echo "MemTotal: 81920 kB" > "$S/meminfo"
+quiet "an image that was not made smaller, on a disk of the old size" 400
+echo "MemTotal: 40960 kB" > "$S/meminfo"
 image "gpt linux"
 quiet "Linux" 172 "$SETUP"
 image "gpt mps"

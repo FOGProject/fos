@@ -6379,7 +6379,9 @@ checkImageFits() {
         if [[ -z $lost ]]; then
             # Windows makes hiberfil.sys (40% of the memory) and its page file again at its
             # first start. It did not start on a disk with only the room of the image
-            [[ $imgType == [Nn] && $osClass == @(vista|win7|winmodern|winother) ]] || return 0
+            [[ $imgType == [Nn] && $imgPartitionType == all && $osClass == @(vista|win7|winmodern|winother) ]] || return 0
+            # Windows ran with the captured sizes, also when its partition was not made smaller
+            [[ $bytes -ge $(imageDiskNeed 1) ]] && return 0
             room=$(awk '/^MemTotal:/ { printf "%.0f", $2 * 512; exit }' /proc/meminfo)
             [[ $room =~ ^[1-9][0-9]*$ ]] || return 0
             [[ $bytes -gt $room ]] && imageFits $((bytes - room)) && return 0
