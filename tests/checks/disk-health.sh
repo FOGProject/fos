@@ -41,8 +41,11 @@ cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" > "$SANDBOX/curl.argv"
 # Every call, one line each: the disk health POSTs and the error report both
-# go through here, and curl.argv keeps only the last one.
-echo "$*" >> "$SANDBOX/curl.all"
+# go through here, and curl.argv keeps only the last one. A body on stdin
+# follows the arguments.
+data=""
+[[ " $* " == *" --data-binary @- "* ]] && data=$(cat)
+echo "$* $data" >> "$SANDBOX/curl.all"
 exit 0
 EOF
 chmod +x "$STUBBIN/curl"

@@ -697,6 +697,21 @@ tests/checks/server-post-reporting.sh
                               # call site anywhere in the overlay may wrap it,
                               # and raw curl may read a reply only in the
                               # exceptions named in the check
+tests/checks/secrets-on-stdin.sh
+                              # no token, key or login is an argument of curl.
+                              # callServer(), fogLogin(), fetchHostInfo(),
+                              # reportDiskHealth(), reportToServer() and both posts of
+                              # fog.statusreporter run against the REAL curl and
+                              # a local server, also through a 307. Each body is
+                              # byte for byte the one of the old arguments, no
+                              # post reads the stdin of its caller, and the exit
+                              # code is curl's. Needs curl, jq and python3
+tests/checks/upload-token-kept.sh
+                              # after hostinfo.php was asked with contentup=1,
+                              # no call in the same boot asks without it before
+                              # the capture ends: the server ends the upload
+                              # token then (fogproject#4130). A caller of
+                              # fetchHostInfo() that is not in the list fails
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response

@@ -75,10 +75,11 @@ while [[ $# -gt 0 ]]; do
     case $1 in
         -o) out="$2"; shift ;;
         --data) data="$2"; shift ;;
+        --data-binary) [[ $2 == @- ]] && data=$(cat); shift ;;
     esac
     shift
 done
-# fossecrets.php (data on stdin, fogproject#2607) is not a hostinfo.php request.
+# fossecrets.php (--data @-, fogproject#2607) is not a hostinfo.php request.
 [[ $data == @- ]] && exit 0
 printf '%s\n' "$data" >> "$SANDBOX/hostinfo.calls"
 [[ -n $out ]] && printf '%s\n' "$FAKE_HINFO" > "$out"
@@ -485,7 +486,7 @@ leak() {
     done
     note "10. $1: no credential in the environment" "$why"
 }
-leak "callServer data" curl "##" 'callServer "${web}x" "a=1$(reportTokenField)" "" stdin'
+leak "callServer data" curl "##" 'callServer "${web}x" "a=1$(reportTokenField)"'
 leak "callServer reply" base64 "$KEY" 'callServer "${web}x" "a=1"; [[ $serverBody == "'"$KEY"'" ]] && base64 < /dev/null'
 leak "fetchHostInfo" curl "$KEY" 'fetchHostInfo strict'
 leak "fwStageCheckIn" curl "##@GO nofirmware" '. "$SANDBOX/env-fwupd.sh"; fwVerifyPhase=prepare; fwStageCheckIn'

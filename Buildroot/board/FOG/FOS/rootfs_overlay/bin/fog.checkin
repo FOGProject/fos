@@ -52,11 +52,7 @@ checkin() {
     # queue position. Only a task that is gone stops the loop: the server says
     # so 12 times in a row (about one minute), and then no try can work.
     while [[ $res != "##@GO" ]]; do
-        if [[ $poststring == *'&fogreporttoken='* ]]; then
-            callServer "${web}service/$php_post" "$poststring" "" stdin
-        else
-            callServer "${web}service/$php_post" "$poststring"
-        fi
+        callServer "${web}service/$php_post" "$poststring"
         res="$serverBody"
         # Every other reply starts the count again, an empty one too.
         if [[ $serverTask == none && -n $res ]]; then

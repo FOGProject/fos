@@ -237,8 +237,8 @@ done
 
 # --- 9. GET when no data is given, POST when there is ---------------------
 # One helper serves both because it is the same exchange; the only difference
-# that matters is whether --data is on the argv. A GET site that quietly grew a
-# --data would post an empty body to an endpoint expecting a query string.
+# that matters is whether a data option is on the argv. A GET site that quietly
+# grew one would post an empty body to an endpoint expecting a query string.
 (
     set +u
     export PATH="$STUBBIN:$PATH" SANDBOX="$SANDBOX" FAKE_CODE=200 FAKE_BODY="x"
@@ -246,7 +246,7 @@ done
     callServer "http://fog.example/get.php"
 ) >/dev/null 2>&1
 err=""
-grep -Fxq -- "--data" "$SANDBOX/curl.argv" && err="--data was on the argv"
+grep -q -- "^--data" "$SANDBOX/curl.argv" && err="a data option was on the argv"
 note "9. a call with no data is a GET" "$err"
 
 (
@@ -256,8 +256,8 @@ note "9. a call with no data is a GET" "$err"
     callServer "http://fog.example/post.php" "a=b"
 ) >/dev/null 2>&1
 err=""
-grep -Fxq -- "--data" "$SANDBOX/curl.argv" || err="no --data"
-grep -Fxq -- "a=b" "$SANDBOX/curl.argv" || err="$err; data not passed"
+grep -Fxq -- "--data-binary" "$SANDBOX/curl.argv" || err="no --data-binary"
+[[ $(cat "$SANDBOX/curl.body") == "a=b" ]] || err="$err; data not passed"
 note "9. a call with data is a POST carrying it" "$err"
 
 # --- 10. three distinct return codes --------------------------------------
@@ -307,7 +307,7 @@ note "11. raw curl reads a reply only in the documented exceptions" "$err"
 
 # The registration request keeps the nonce and the other POST fields in stdin.
 body='result=db&nonce=synthetic-secret'
-out=$(FAKE_BODY='##ok' drive "$body" 5 stdin)
+out=$(FAKE_BODY='##ok' drive "$body" 5)
 err=""
 [[ $(field RC "$out") == 0 && $(field BODY "$out") == '##ok' ]] || err="bad response"
 [[ $(cat "$SANDBOX/curl.body") == "$body" ]] || err="$err POST body not received on stdin"

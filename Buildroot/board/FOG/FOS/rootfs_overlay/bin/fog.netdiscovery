@@ -168,7 +168,10 @@ if [[ $ndheard -eq 0 && ${#ndifs[@]} -gt 0 && -n $ndpid ]]; then
 fi
 
 dots "Sending network discovery"
-# The body goes through a file, never an argument (see firmwareScanPost).
+# The body goes through a file, never an argument (see _firmwarePost). It holds a
+# token, so only root may read it.
+rm -f "$ndpost"
+(umask 077; : > "$ndpost")
 {
     printf 'mac=%s&netdiscovery=' "$(urlEncode "$mac")"
     printf '%s' "$ndresult" | base64 -w0 | jq -sRj '@uri'

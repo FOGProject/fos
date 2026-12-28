@@ -51,7 +51,7 @@ fwCheckIn() {
     while [[ $res != "##@GO" ]]; do
         local proof=""
         [[ ${fwmaintenance-} != update ]] || proof=$(firmwareMaintenanceProof)
-        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$proof" "" "${proof:+stdin}"
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$proof"
         res="$serverBody"
         if [[ $res == "##@WAIT "* ]]; then
             fwHold "$res" waittime
@@ -79,14 +79,12 @@ fwStageCheckIn() {
     local count=0
     # +x: see contentRefetch().
     local +x verification=""
-    local transport=""
     [[ $fwVerifyPhase == prepare ]] && verification="&firmware_verification=prepare$(reportTokenField)"
-    [[ $verification == *'&fogreporttoken='* ]] && transport=stdin
     dots "Asking to update firmware first"
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $count -lt 10 ]]; do
-        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification" "" "$transport"
+        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification"
         case $serverBody in
             "##@GO")
                 echo "Done"

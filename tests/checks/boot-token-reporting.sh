@@ -50,11 +50,13 @@ sed "s#^statefile=.*#statefile=\"$SANDBOX/fog.tls\"#" "$REPO_BIN/fog.curl" > "$S
 chmod +x "$STUBBIN/fog.curl"
 echo verified > "$SANDBOX/fog.tls"
 
-# curl double: one argument per line, a terminator after each call.
+# curl double: one argument per line, the token that it reads on stdin, and a
+# terminator after each call.
 cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 {
     printf '%s\n' "$@"
+    [[ " $* " == *" fogtoken@- "* ]] && printf 'stdin=%s\n' "$(cat)"
     printf -- '--end--\n'
 } >> "$SANDBOX/curl.argv"
 exit 0
@@ -182,8 +184,8 @@ runReporter() {
 }
 runReporter "$TOKEN"
 err=""
-grep -Fxq -- "fogtoken=$TOKEN" "$SANDBOX/curl.argv" 2>/dev/null || err="no fogtoken argument on the progress post"
-grep -Fxq -- "--data-urlencode" "$SANDBOX/curl.argv" 2>/dev/null || err="$err; no url-encoded field at all"
+grep -Fxq -- "stdin=$TOKEN" "$SANDBOX/curl.argv" 2>/dev/null || err="no token on stdin of the progress post"
+grep -Fx -A1 -- "--data-urlencode" "$SANDBOX/curl.argv" 2>/dev/null | grep -Fxq "fogtoken@-" || err="$err; the token is not a url-encoded field"
 note "5a. progress carries the token as an encoded field" "$err"
 
 runReporter
@@ -277,7 +279,8 @@ runReport() {
 }
 runReport "$TOKEN"
 err=""
-grep -Fxq -- "fogtoken=$TOKEN" "$SANDBOX/curl.argv" 2>/dev/null || err="no fogtoken argument on the error report"
+grep -Fxq -- "stdin=$TOKEN" "$SANDBOX/curl.argv" 2>/dev/null || err="no token on stdin of the error report"
+grep -Fxq "fogtoken@-" "$SANDBOX/curl.argv" 2>/dev/null || err="$err; the token is not a url-encoded field"
 grep -Fxq -- "mac=$MAC" "$SANDBOX/curl.argv" 2>/dev/null || err="$err; mac lost"
 grep -Fxq -- "text=boom" "$SANDBOX/curl.argv" 2>/dev/null || err="$err; text lost"
 note "9a. the error report carries the token" "$err"

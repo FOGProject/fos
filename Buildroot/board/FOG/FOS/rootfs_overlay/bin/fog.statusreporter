@@ -63,9 +63,7 @@
 # would paint the console over the top of the imaging output this exists to
 # report on. The completion scripts are where a failure actually matters.
 #
-# -Lks is kept as it was. -k trusts the server's certificate, which is what a
-# default FOG install presents, and changing that is a decision about every
-# call in FOS rather than about this one.
+# fog.curl decides which certificate to trust, as for every call in FOS.
 
 mac="$1"
 web="$2"
@@ -250,9 +248,10 @@ apiBody() {
 # the rest of the task posts to progress.php.
 postApi() {
     local out body code url
-    out=$(fog.curl -Ls --max-time 5 -w '\n%{http_code} %{url_effective}' \
+    # The body holds the token, so it goes in on stdin and not as an argument
+    out=$(printf '%s' "$1" | fog.curl -Ls --max-time 5 -w '\n%{http_code} %{url_effective}' \
         -H 'Content-Type: application/json' \
-        --data-binary "$1" \
+        --data-binary @- \
         "${web}fos/v1/task/progress" 2>/dev/null)
     body=${out%$'\n'*}
     IFS=' ' read -r code url <<< "${out##*$'\n'}"
@@ -279,10 +278,12 @@ postStatus() {
         lastpost=$SECONDS
         return 0
     fi
-    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode "fogtoken=$fogtoken")
+    # curl reads the tokens from the two pipes below, so that they are no argument
+    # of it
+    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode fogtoken@-)
     local +x reporttoken
     reporttoken=$(reportToken)
-    [[ -n $reporttoken ]] && tokenArg+=(--data-urlencode "fogreporttoken=$reporttoken")
+    [[ -n $reporttoken ]] && tokenArg+=(--data-urlencode fogreporttoken@/dev/fd/3)
     # Append the link speed as an eighth field. The server reads fields 1-6
     # and, when present, field 8; an older server ignores the extra field.
     # lastsent below keeps the unmodified line, so the change and keepalive
@@ -293,7 +294,8 @@ postStatus() {
         --data-urlencode "mac=$mac" \
         --data-urlencode "status=$(printf '%s' "$out" | base64 | tr -d '\n')" \
         "${tokenArg[@]}" \
-        "${web}service/progress.php" >/dev/null 2>&1 || :
+        "${web}service/progress.php" >/dev/null 2>&1 \
+        < <(printf '%s' "$fogtoken") 3< <(printf '%s' "$reporttoken") || :
     lastsent="$line"
     lastpost=$SECONDS
 }
