@@ -16,25 +16,18 @@ for arg in $(cat /proc/cmdline | tr -d \\0); do
             ;;
     esac
 done
-clearScreen
-displayBanner
+# fog.download can source this script twice
+if [[ -z $bannerShown ]]; then
+    clearScreen
+    displayBanner
+    bannerShown=1
+fi
 osname=""
 mbrfile=""
 macWinSafe=$(echo $mac|sed 's/://g')
 sockets=$(grep "physical id" /proc/cpuinfo|sort -u|wc -l)
 arch=$(uname -m)
 [[ $chkdsk -eq 1 ]] && RUN_CHKDSK="-x"
-case $mc in
-    yes)
-        method="UDPCAST"
-        ;;
-    bt)
-        method="Torrent-CAST"
-        ;;
-    *)
-        method="NFS"
-        ;;
-esac
 debugPause
 verifyNetworkConnection
 dots "Checking Operating System"
@@ -43,8 +36,6 @@ echo "$osname"
 dots "Checking CPU Cores"
 cores=$(nproc)
 echo "$cores"
-dots "Send method"
-echo "$method"
 blGo=0
 nfsServerName=""
 checkin() {

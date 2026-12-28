@@ -7840,6 +7840,8 @@ handleError() {
     local part=""
     # First of all, so nothing below can show or send a passphrase
     forgetLuksPass
+    # S99fog reads it for its last line
+    touch /tmp/fog.error 2>/dev/null || :
     resetTerminal
     # A dots() line is still open: close it so the banner starts on its own line.
     [[ ${dotsOpen:-0} -eq 1 ]] && echo "Failed"
@@ -8934,6 +8936,31 @@ validateImageSectorSize() {
         handleError "Sector size mismatch (${FUNCNAME[0]})\n   Image was captured on a disk with ${imagesectorsize}-byte logical sectors, but $disk uses ${targetsectorsize}-byte logical sectors.\n   Partition-table and filesystem geometry cannot be translated between logical sector sizes, so this image cannot be deployed to this disk.${hint}\n   Deploy this image only to a disk with ${imagesectorsize}-byte logical sectors, or capture a new image on a disk with ${targetsectorsize}-byte logical sectors.${check:+ No disk was erased.}"
     fi
 }
+# Ends the line of a table that sfdisk did not write. sfdisk refuses a table that
+# ends past the end of the disk, which is normal on a disk that is smaller than the
+# one of the image.
+#
+# $1 is the disk
+# $2 is the file with the table
+tableNotInserted() {
+    local bytes=$(blockdev --getsize64 "$1" 2>/dev/null)
+    local need=$(awk -F'[=, ]+' '
+        /^sector-size:/ { sector = $2 }
+        /start=/ {
+            for (i = 1; i < NF; i++) {
+                if ($i == "start") start = $(i + 1)
+                if ($i == "size" && start + $(i + 1) > end) end = start + $(i + 1)
+            }
+        }
+        END { printf "%.0f\n", end * (sector ? sector : 512) }
+    ' "$2" 2>/dev/null)
+    if [[ $bytes =~ ^[1-9][0-9]*$ && ${need:-0} -gt $bytes ]]; then
+        echo "Skipped"
+        echo " * The table of the image ends past the end of this disk."
+    else
+        echo "Failed"
+    fi
+}
 # Restores the partition tables and boot loaders
 #
 # $1 is the disk
@@ -9016,7 +9043,7 @@ restorePartitionTablesAndBootLoaders() {
                     echo "Done"
                     ;;
                 *)
-                    echo "Failed"
+                    tableNotInserted "$disk" "$sfdiskoriginalpartitionfilename"
                     ;;
             esac
         elif [[ -e $sfdisklegacyoriginalpartitionfilename ]]; then
@@ -9027,7 +9054,7 @@ restorePartitionTablesAndBootLoaders() {
                     echo "Done"
                     ;;
                 *)
-                    echo "Failed"
+                    tableNotInserted "$disk" "$sfdisklegacyoriginalpartitionfilename"
                     ;;
             esac
         else

@@ -14,6 +14,12 @@ else
     . /bin/fog.checkmountdrivesize
     imagePath="/images/$macWinSafe"
 fi
+dots "Send method"
+if contentUpOn; then
+    echo "HTTPS"
+else
+    echo "NFS"
+fi
 . /bin/fog.checkimgvar
 parts=""
 part=""
