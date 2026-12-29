@@ -231,11 +231,30 @@ for label in gpt dos; do
     check "$label: ... the second one keeps them as they are" $?
     rm -f "$WORK/both"
 done
-# Two signatures at one place: blkid alone prints nothing for them
+# Two signatures at one place: blkid alone prints nothing for them. The file systems
+# are real ones, because blkid checks more than the magic.
+if command -v mkfs.btrfs >/dev/null 2>&1 && command -v mkntfs >/dev/null 2>&1; then
+    fresh gpt
+    truncate -s 200M "$WORK/two"
+    mkfs.btrfs -q "$WORK/two" >/dev/null 2>&1
+    mkntfs -q -Q -F -s 512 -p 0 -H 16 -S 63 "$WORK/two" >/dev/null 2>&1
+    dd if="$WORK/two" of="$DISK" bs=1M count=64 seek=$NEWP3 oflag=seek_bytes conv=notrunc 2>/dev/null
+    [[ -z $(blkid -p -s TYPE -o value -O $NEWP3 "$DISK" 2>/dev/null) ]]
+    check "two file systems at one place: blkid alone prints nothing" $?
+    bash -c ". '$WORK/partition-funcs.sh'; dataAt '$DISK' $NEWP3"
+    check "... and dataAt finds them" $?
+    rm -f "$WORK/two"
+else
+    echo "SKIP  two file systems at one place: needs mkfs.btrfs and mkntfs"
+fi
+# A type that blkid does not know, or an option that it refuses, would read as "no data"
+types=$(sed -n '/^dataAt() {/,/^}/ s/.*for type in \(.*\); do/\1/p' "$LIB/partition-funcs.sh")
+for t in $types; do blkid -k | grep -qx "$t" || { echo "      unknown type: $t"; types=""; }; done
+[[ -n $types ]]
+check "blkid knows each type that dataAt asks for" $?
 fresh gpt; put $NEWP3
-printf '_BHRfS_M' | dd of="$DISK" bs=1 seek=$((NEWP3 + 65536 + 64)) conv=notrunc 2>/dev/null
-bash -c ". '$WORK/partition-funcs.sh'; dataAt '$DISK' $NEWP3"
-check "a new file system over the rest of an old one counts as data" $?
+blkid -p -n ext4 -s TYPE -o value -O $NEWP3 "$DISK" 2>&1 | grep -qx ext4
+check "blkid takes the options of dataAt" $?
 bash -c ". '$WORK/partition-funcs.sh'; ! dataAt '$DISK' $OLDP3"
 check "an empty place does not" $?
 bash -c ". '$WORK/partition-funcs.sh'; dataAt /nonexistent 0"

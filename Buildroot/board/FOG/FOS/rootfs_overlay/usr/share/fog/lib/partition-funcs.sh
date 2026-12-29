@@ -1024,8 +1024,10 @@ gptEntriesAtUsualPlace() {
 dataAt() {
     local type=""
     dd if=$1 of=/dev/null bs=512 skip=$(($2 / 512)) count=256 >/dev/null 2>&1 || return 0
-    for type in "" ntfs exfat vfat ext2 ext3 ext4 xfs btrfs f2fs swap crypto_LUKS LVM2_member BitLocker apfs hfsplus; do
-        [[ -z $(blkid -p ${type:+-n $type} -u filesystem,raid,crypto,other -s TYPE -o value -O $2 "$1" 2>/dev/null) ]] || return 0
+    [[ -z $(blkid -p -u filesystem,raid,crypto,other -s TYPE -o value -O $2 "$1" 2>/dev/null) ]] || return 0
+    # blkid does not take -n and -u together
+    for type in ntfs exfat vfat ext2 ext3 ext4 xfs btrfs f2fs swap crypto_LUKS LVM2_member BitLocker apfs hfsplus; do
+        [[ -z $(blkid -p -n $type -s TYPE -o value -O $2 "$1" 2>/dev/null) ]] || return 0
     done
     return 1
 }

@@ -165,8 +165,8 @@ tests/checks/capture-cut-off.sh
                               # table or a partition that somebody changed
                               # after the cut, and a disk with no room for the
                               # record. The disks are image files. Needs
-                              # sfdisk, flock and mke2fs, and sgdisk for one
-                              # case
+                              # sfdisk, flock and mke2fs. Single cases need
+                              # sgdisk, or mkfs.btrfs and mkntfs
 tests/checks/partition-table-read.sh
                               # the reads of the source's partition table
                               # (saveSfdiskPartitions, saveLocalTableCopy, their
