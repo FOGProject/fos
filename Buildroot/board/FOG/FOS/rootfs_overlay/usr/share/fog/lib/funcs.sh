@@ -5155,6 +5155,12 @@ reportRaidState() {
         state=$(cat "$md/array_state" 2>/dev/null) || state=unknown
         case $state in
             active|active-idle|write-pending) state=dirty ;;
+            # Not written to since its start. mdadm leaves a clean Intel volume in
+            # read-auto. A number in resync_start is a synchronization that waits.
+            readonly|read-auto)
+                state=clean
+                [[ $(cat "$md/resync_start" 2>/dev/null) == [0-9]* ]] && state=dirty
+                ;;
             '') state=unknown ;;
         esac
         action=$(cat "$md/sync_action" 2>/dev/null) || action=
