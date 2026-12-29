@@ -1,0 +1,31 @@
+From: FOG Project
+Subject: [PATCH] uefi-capsule: check the FOS transaction without a write
+
+FOS asks the server for a single write grant. A refusal after the grant
+uses it up, so FOS has to know the answer first. With
+FWUPD_FOS_CHECK_ONLY=1 the one-shot mode builds the plan, which holds every
+check, and stops before the first write. The report metadata tells FOS that
+this build knows the variable: another build would stage the capsule.
+
+--- a/plugins/uefi-capsule/fu-uefi-bootmgr.c
++++ b/plugins/uefi-capsule/fu-uefi-bootmgr.c
+@@ -798,6 +798,9 @@ fu_uefi_bootmgr_fos_stage(FuUefiDevice *device, GBytes *capsule, GError **error)
+ 	plan = fu_uefi_bootmgr_fos_plan_new(device, efivars, capsule, error);
+ 	if (plan == NULL)
+ 		return FALSE;
++	/* the plan has every check, and nothing is written yet */
++	if (g_strcmp0(g_getenv("FWUPD_FOS_CHECK_ONLY"), "1") == 0)
++		return TRUE;
+ 	if (fu_uefi_bootmgr_fos_write(plan, device, efivars, error))
+ 		return TRUE;
+ 	fu_uefi_bootmgr_fos_rollback(plan, efivars, error);
+--- a/plugins/uefi-capsule/fu-uefi-capsule-plugin.c
++++ b/plugins/uefi-capsule/fu-uefi-capsule-plugin.c
+@@ -1071,6 +1071,7 @@ fu_uefi_capsule_plugin_coldplug(FuPlugin *plugin, FuProgress *progress, GError *
+ 	g_info("UX capsule support : %s", str);
+ 	fu_plugin_add_report_metadata(plugin, "UEFIUXCapsule", str);
+ 	fu_plugin_add_report_metadata(plugin, "FosNvramTransactionScope", "1");
++	fu_plugin_add_report_metadata(plugin, "FosNvramCheckOnly", "1");
+ 	fu_progress_step_done(progress);
+
+ 	return TRUE;

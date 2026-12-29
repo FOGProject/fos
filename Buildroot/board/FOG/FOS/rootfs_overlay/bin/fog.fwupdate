@@ -16,7 +16,8 @@
 # task still scans, posts and completes.
 #
 # BIOS/UEFI capsules (uefi_capsule devices) go after every other device. FOS
-# has no fwupd-efi, so fwupd can only stage a capsule on disk: it writes the
+# uses Capsule-on-Disk for ordinary tasks. Native NVRAM requires a temporary
+# maintenance grant and a trusted server-signed helper. Capsule-on-Disk writes the
 # capsule to \EFI\UpdateCapsule on the EFI system partition (ESP), and the
 # firmware applies it at the next boot. fwupd 2.0.4 uses that method only when
 # OsIndicationsSupported has the file-capsule-delivery bit
@@ -40,6 +41,12 @@
 # is never staged twice and the second pass never reboots.
 . /usr/share/fog/lib/funcs.sh
 . /usr/share/fog/lib/fwupd-funcs.sh
+# The task stays open. S99fog does not get the exit status, so the file tells
+# it not to call the task complete.
+fwLeaveOpen() {
+    touch /tmp/fog.unfinished 2>/dev/null
+    exit 1
+}
 clearScreen
 displayBanner
 
@@ -47,12 +54,39 @@ if [[ -n ${fwmaintenance-} && ( $web != https://* || ! ${fogtoken-} =~ ^[0-9a-f]
     handleError "Temporary firmware updates need the server's secure connection and a boot proof."
     exit 1
 fi
+if [[ ${fwmaintenance-} == update || -n ${fwnvramtask-} || -n ${fwnvramhash-} ]]; then
+    . /usr/share/fog/lib/secureboot-funcs.sh
+    . /usr/share/fog/lib/fwupd-nvram.sh
+fi
 if [[ ${fwmaintenance-} == verify ]]; then
-    fwMaintenanceReadback
-    exit $?
+    if [[ -n ${fwnvramtask-} || -n ${fwnvramhash-} ]] &&
+        ! fwNvramVerify "${fwnvramtask-}" "${fwnvramhash-}"; then
+        # The computer starts again after this. The task log keeps the line.
+        fwNvramSay "EFI cleanup could not be verified. The maintenance task stays open. Remove other disks and USB sticks, and start this computer from the network again. To start the installed system instead, cancel the task in FOG."
+        fwLeaveOpen
+    fi
+    fwMaintenanceReadback && exit 0
+    fwLeaveOpen
 fi
 fwCheckIn "$@"
 fwRunUpdates
+# The task log has to say when a temporary update wrote nothing, and why. This
+# goes first, while the task is active. reportToServer expands backslashes, so
+# they are doubled.
+fwUnwritten=""
+fwReport=${fwReport%$'\n'}
+if [[ ${fwmaintenance-} == update && -n $fwReport ]]; then
+    if [[ -z ${fwWriteGranted-} ]]; then
+        fwReport="This computer was not updated. No firmware was written:"$'\n'"$fwReport"
+    else
+        fwReport="Not every firmware update of this computer was done:"$'\n'"$fwReport"
+    fi
+    reportToServer warning "${fwReport//\\/\\\\}"
+fi
+if [[ -n ${fwNvramUnresolved-} || ( -n ${fwEspBusy-} && -n ${fwNvramAssets-} ) ]]; then
+    echo " * EFI recovery is required. The maintenance task stays open."
+    fwLeaveOpen
+fi
 echo
 # Nobody waits here when the update follows a deploy in the same boot.
 if [[ $fwafter != 1 && ( ${confirmreboot:-} != 1 || -z $fwRebootNow ) ]]; then
@@ -76,8 +110,16 @@ if [[ -n $fwRebootNow ]]; then
 fi
 if [[ ${fwmaintenance-} == update ]]; then
     fwMaintenanceReadback && exit 0
-    # Only an explicit no-grant reply allows a regular checkout.
-    [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] || exit 1
+    # An update was refused, so the task must not end as complete. With nothing
+    # to update the report is empty, and complete is right.
+    [[ -z $fwReport ]] || fwUnwritten=refused
+    # An explicit no-grant reply allows a checkout. So does a refusal whose
+    # readback had no scan to send, when this run asked for no grant.
+    if ! [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] &&
+        ! [[ -z ${serverStatus-} && -z ${fwGrantAsked-} && -n $fwUnwritten ]]; then
+        [[ -z ${fwGrantAsked-} ]] || fwNvramSay "The maintenance task stays open. Start this computer from the network again, so FOG can check the firmware."
+        fwLeaveOpen
+    fi
 fi
 . /bin/fog.nonimgcomplete
 # The deploy before this update left its own answer in /tmp/shutdown.fog. The

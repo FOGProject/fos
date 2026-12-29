@@ -1,0 +1,30 @@
+From: FOG Project
+Subject: [PATCH] fwupdtool: avoid adding the explicit install device twice
+
+The composite-device query already returns the selected active device.
+Appending the same object queues its release twice. In FOS one-shot
+mode, the second release correctly refuses the BootNext written by the
+first. Retain the composite members, and transfer the separately owned
+device reference only when the query did not include that device.
+
+--- a/src/fu-tool.c
++++ b/src/fu-tool.c
+@@ -1345,7 +1345,7 @@ fu_util_install(FuUtilPrivate *priv, gchar **values, GError **error)
+ 			return FALSE;
+ 		fwupd_device_array_ensure_parents(devices_possible);
+ 	} else if (g_strv_length(values) == 2) {
+-		FuDevice *device = fu_util_get_device(priv, values[1], error);
++		g_autoptr(FuDevice) device = fu_util_get_device(priv, values[1], error);
+ 		if (device == NULL)
+ 			return FALSE;
+ 		if (!priv->no_safety_check) {
+@@ -1356,7 +1356,8 @@ fu_util_install(FuUtilPrivate *priv, gchar **values, GError **error)
+ 		if (devices_possible == NULL)
+ 			return FALSE;
+ 
+-		g_ptr_array_add(devices_possible, device);
++		if (!g_ptr_array_find(devices_possible, device, NULL))
++			g_ptr_array_add(devices_possible, g_steal_pointer(&device));
+ 	} else {
+ 		g_set_error_literal(error,
+ 				    FWUPD_ERROR,
