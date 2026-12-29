@@ -473,7 +473,9 @@ tests/checks/firmware-update.sh
                               # temporary update and its check boot with the
                               # real fwupd-nvram.sh, over EFI variables in
                               # files and a helper with a real signature
-                              # (needs openssl). Each refusal comes before the
+                              # (needs openssl, and sbsign from Debian's
+                              # sbsigntool; the check fails without them).
+                              # Each refusal comes before the
                               # write grant and changes nothing
 tests/checks/firmware-nvram.sh
                               # the functions of fwupd-nvram.sh on their own

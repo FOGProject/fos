@@ -84,7 +84,7 @@
 # real fwupd-nvram.sh and secureboot-funcs.sh. $SANDBOX/efi stands for
 # /sys/firmware/efi and holds the EFI variables as plain files, and $SANDBOX/dmi
 # for /sys/class/dmi/id. The helper that the server sends is a small PE image
-# with a real signature, so openssl does the real work.
+# that sbsign really signs, so openssl does the real work.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$HERE/../.."
@@ -100,7 +100,9 @@ NVLIB="${FWUPD_NVRAM:-$REPO_LIB/fwupd-nvram.sh}"
 . "$HERE/../lib/fwupdtool-double.sh"
 
 [[ -f $REPO_LIB/funcs.sh && -f $FWU && -f $FWLIB && -f $NVLIB ]] || { echo "ERROR: cannot find funcs.sh, fwupd-funcs.sh, fwupd-nvram.sh or fog.fwupdate" >&2; exit 2; }
-command -v openssl > /dev/null || { echo "ERROR: this check needs openssl" >&2; exit 2; }
+for tool in openssl sbsign; do
+    command -v "$tool" > /dev/null || { echo "ERROR: this check needs $tool (Debian: openssl, sbsigntool)" >&2; exit 2; }
+done
 REAL_DD=$(command -v dd)
 
 SANDBOX="$(mktemp -d)" || exit 1
@@ -1522,32 +1524,35 @@ for key in fog other; do
 done
 le() { local n=$1 v=$2; while ((n--)); do printf "\\x$(printf %02x $((v & 255)))"; v=$((v >> 8)); done; }
 zeros() { head -c "$1" /dev/zero; }
-# mkhelper <out> [key]: a PE32+ image of 368 bytes with one section, signed as
-# sbsign signs it: the signed content ends with the Authenticode SHA-256, the
-# hash of all bytes but the checksum (152-155) and the certificate entry
-# (232-239). Without a key it is unsigned.
+# A server whose key comes from a CA signs with the leaf and serves the CA as
+# MOK.der. The two certificates have the extensions that the FOG installer sets.
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=ca/ -addext basicConstraints=critical,CA:TRUE,pathlen:0 \
+    -keyout "$SANDBOX/pki/ca.key" -out "$SANDBOX/pki/ca.pem" 2>/dev/null
+openssl x509 -in "$SANDBOX/pki/ca.pem" -outform DER -out "$SANDBOX/pki/ca.der"
+openssl req -newkey rsa:2048 -nodes -subj /CN=leaf/ -keyout "$SANDBOX/pki/leaf.key" -out "$SANDBOX/pki/leaf.csr" 2>/dev/null
+openssl x509 -req -in "$SANDBOX/pki/leaf.csr" -CA "$SANDBOX/pki/ca.pem" -CAkey "$SANDBOX/pki/ca.key" -set_serial 2 -days 30 \
+    -extfile <(printf 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=codeSigning\n') -out "$SANDBOX/pki/leaf.pem" 2>/dev/null
+openssl x509 -in "$SANDBOX/pki/leaf.pem" -outform DER -out "$SANDBOX/pki/leaf.der"
+# mkhelper <out> [key...]: a PE32+ image of 1024 bytes with one section. sbsign,
+# the tool of the FOG installer, adds one signature for each key.
 mkhelper() {
-    local out="$1" key="${2-}" img="$SANDBOX/pki/image" sig="$SANDBOX/pki/sig.p7" len=0 pad=0
+    local out="$1" key chain
+    shift
     {
         printf 'MZ'; zeros 58; le 4 64
         printf 'PE\0\0'; le 2 0x8664; le 2 1; zeros 12; le 2 240; le 2 0x22
-        le 2 0x20b; zeros 106; le 4 16; zeros 32; zeros 8; zeros 88
-        printf '.text'; zeros 35
-    } > "$img"
-    cp "$img" "$out"
-    [[ -n $key ]] || return 0
-    {
-        printf 'image data, then the hash: '
-        printf '%b' "$({ head -c 152 "$img"; tail -c +157 "$img" | head -c 76; tail -c +241 "$img"; } | sha256sum | cut -c1-64 | sed 's/../\\x&/g')"
-    } > "$img.content"
-    openssl smime -sign -binary -nodetach -in "$img.content" -signer "$SANDBOX/pki/$key.pem" \
-        -inkey "$SANDBOX/pki/$key.key" -outform DER -out "$sig"
-    len=$((8 + $(wc -c < "$sig")))
-    pad=$(((8 - len % 8) % 8))
-    {
-        head -c 232 "$img"; le 4 368; le 4 $((len + pad)); tail -c +241 "$img"
-        le 4 "$len"; le 2 0x0200; le 2 2; cat "$sig"; zeros "$pad"
+        # Code size, entry point, alignments, image and header size, subsystem.
+        le 2 0x20b; zeros 2; le 4 512; zeros 8; le 4 4096; zeros 12; le 4 4096; le 4 512; zeros 16
+        le 4 8192; le 4 512; zeros 4; le 2 10; zeros 38; le 4 16; zeros 128
+        printf '.text\0\0\0'; le 4 512; le 4 4096; le 4 512; le 4 512; zeros 12; le 4 0x60000020
+        zeros 144; zeros 512
     } > "$out"
+    for key in "$@"; do
+        chain=()
+        [[ $key != leaf ]] || chain=(--addcert "$SANDBOX/pki/ca.pem")
+        sbsign --key "$SANDBOX/pki/$key.key" --cert "$SANDBOX/pki/$key.pem" "${chain[@]}" --output "$out.new" "$out" > /dev/null 2>&1 &&
+            mv "$out.new" "$out" || { echo "ERROR: sbsign could not sign the test helper with the key $key" >&2; exit 2; }
+    done
 }
 mkhelper "$SANDBOX/pki/helper.efi" fog
 
@@ -1665,6 +1670,24 @@ why=""
 [[ $(grants) -eq 1 && $(wc -l < "$SANDBOX/nvram.log") -eq 1 ]] || why="${why:+$why; }more than one grant or capsule"
 note 'NVRAM: the devices after the staged capsule each get a reason' "$why"
 
+# Helpers that a FOG server can serve. $1 is the name, $2 the certificate that
+# it serves as MOK.der, and the rest are the keys that signed the helper.
+nvram_signed() {
+    local name="$1" anchor="$2" why=""
+    shift 2
+    nvram_host
+    cp "$SANDBOX/pki/$anchor.der" "$SANDBOX/served/MOK.der"
+    { printf '\47\0\0\0'; cat "$SANDBOX/pki/$anchor.der"; } > "$EFIVARS/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f"
+    mkhelper "$SANDBOX/served/fwupdx64.efi" "$@"
+    run_fwu update
+    [[ $OUT == *"${CAPSULE_LINE}staged: "* && $(grants) -eq 1 ]] || why="the capsule was not staged after one grant"
+    note "NVRAM: a helper $name is accepted" "$why"
+}
+nvram_signed 'that the leaf of the CA in MOK.der signed' ca leaf
+nvram_signed 'that a key signed whose certificate is in MOK.der without its CA' leaf leaf
+nvram_signed 'with two signatures, the second by the server,' fog other fog
+nvram_signed 'with two signatures, the first by the server,' fog fog other
+
 # Refused before a grant. Each line: the name, the reason, the change.
 nvram_refuse() {
     local name="$1" reason="$2"
@@ -1684,7 +1707,8 @@ nvram_refuse 'no BootOrder' 'this computer has no boot order' 'rm "$EFIVARS/Boot
 nvram_refuse 'no helper on the server' 'could not be fetched' 'rm "$SANDBOX/served/fwupdx64.efi"'
 nvram_refuse 'a helper with no signature' 'is not signed by' 'mkhelper "$SANDBOX/served/fwupdx64.efi"'
 nvram_refuse 'a helper that another key signed' 'is not signed by' 'mkhelper "$SANDBOX/served/fwupdx64.efi" other'
-nvram_refuse 'a helper that changed after it was signed' 'is not signed by' 'printf X | dd of="$SANDBOX/served/fwupdx64.efi" bs=1 seek=340 conv=notrunc 2>/dev/null'
+nvram_refuse 'a helper that changed after it was signed' 'is not signed by' 'printf X | dd of="$SANDBOX/served/fwupdx64.efi" bs=1 seek=600 conv=notrunc 2>/dev/null'
+nvram_refuse 'a helper from another CA' 'is not signed by' 'mkhelper "$SANDBOX/served/fwupdx64.efi" leaf'
 nvram_refuse 'a helper that is no program' 'is not signed by' 'echo "<html>" > "$SANDBOX/served/fwupdx64.efi"'
 nvram_refuse 'a key that this computer does not trust' 'absent from firmware db and MOK' 'rm "$EFIVARS"/db-*'
 nvram_refuse 'a foreign BootNext' 'Restart this computer once and try again' 'printf "\7\0\0\0\1\0" > "$EFIVARS/BootNext-$NVGUID"'
