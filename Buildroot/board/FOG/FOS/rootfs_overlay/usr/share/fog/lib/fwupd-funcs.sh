@@ -914,7 +914,7 @@ fwRunUpdates() {
     # staged, and fwMarked holds the target version of each device in the marker.
     local -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked fwSkip
     local -a fwIds=() capsules=() staged=()
-    local updates="" secondPass="" bitlocker="" espWhy=""
+    local updates="" secondPass="" bitlocker="" espWhy="" nvramStaged=""
     fwRebootNow="" fwCapsuleStaged="" fwEspBusy="" fwReport=""
 
     # The ESP. With exactly one, it is mounted read-write at /tmp/esp, and
@@ -1078,6 +1078,8 @@ fwRunUpdates() {
         delivery=""
         if [[ -n $secondPass ]]; then
             why="this pass checks the capsules staged before the reboot; run the task again"
+        elif [[ -n $nvramStaged ]]; then
+            why="NVRAM delivery requires its own maintenance task"
         elif [[ $bitlocker == yes ]]; then
             why="this host has a BitLocker volume"
         elif [[ -n $espWhy ]]; then
@@ -1130,7 +1132,7 @@ fwRunUpdates() {
         if [[ $fwInstallRc -eq 0 ]]; then
             fwResult[$id]="staged: the firmware applies it at the next boot"
             staged+=("$id")
-            [[ $delivery != nvram ]] || break
+            [[ $delivery != nvram ]] || nvramStaged=1
         else
             fwResult[$id]="failed: $fwInstallWhy"
         fi

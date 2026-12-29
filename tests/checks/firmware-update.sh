@@ -1635,6 +1635,21 @@ why=""
 [[ $(cat "$ESP/EFI/fog-fwupd/$SCOPE/shimx64.efi" 2>/dev/null) == 'signed shim' ]] || why="${why:+$why; }no shim on the ESP"
 note 'NVRAM: a key that is only in the MOK list starts the helper through the shim' "$why"
 
+# A second capsule device with an approved release, and a third with none. The
+# task holds one NVRAM capsule, and each device gets its own line.
+nvram_host
+jq --arg id "$CAPSULE_ID" '(.Devices[] | select(.DeviceId == $id)) as $d | .Devices += [
+        ($d | .DeviceId = "1111111111111111111111111111111111111111" | .Name = "Second Capsule"),
+        ($d | .DeviceId = "2222222222222222222222222222222222222222" | .Name = "Third Capsule" | del(.Releases))]' \
+    "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+run_fwu update
+why=""
+[[ $OUT == *"${CAPSULE_LINE}staged: "* ]] || why="the first capsule was not staged"
+[[ $OUT == *"   Second Capsule  1.2.3 -> 1.2.4  skipped: NVRAM delivery requires its own maintenance task"* ]] || why="${why:+$why; }no reason for the second device"
+[[ $OUT == *"   Third Capsule  1.2.3  No updates"* ]] || why="${why:+$why; }no line for the third device"
+[[ $(grants) -eq 1 && $(wc -l < "$SANDBOX/nvram.log") -eq 1 ]] || why="${why:+$why; }more than one grant or capsule"
+note 'NVRAM: the devices after the staged capsule each get a reason' "$why"
+
 # Refused before a grant. Each line: the name, the reason, the change.
 nvram_refuse() {
     local name="$1" reason="$2"
