@@ -77,7 +77,14 @@
 #         g_autoptr(FuVolume) vol = fu_volume_new_from_mount_path(path_tmp);
 #
 # Red-proof hooks: FWUPDATE_SCRIPT points the cases at a modified copy of
-# fog.fwupdate, and FWUPD_FUNCS at a modified copy of fwupd-funcs.sh.
+# fog.fwupdate, FWUPD_FUNCS at a modified copy of fwupd-funcs.sh, and FWUPD_NVRAM
+# at a modified copy of fwupd-nvram.sh.
+#
+# The NVRAM cases (ADR-0027) run a temporary update and its check boot with the
+# real fwupd-nvram.sh and secureboot-funcs.sh. $SANDBOX/efi stands for
+# /sys/firmware/efi and holds the EFI variables as plain files, and $SANDBOX/dmi
+# for /sys/class/dmi/id. The helper that the server sends is a small PE image
+# with a real signature, so openssl does the real work.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$HERE/../.."
@@ -87,11 +94,13 @@ checkBuilt=""
 REPO_LIB="$OVERLAY/usr/share/fog/lib"
 FWU="${FWUPDATE_SCRIPT:-$OVERLAY/bin/fog.fwupdate}"
 FWLIB="${FWUPD_FUNCS:-$REPO_LIB/fwupd-funcs.sh}"
+NVLIB="${FWUPD_NVRAM:-$REPO_LIB/fwupd-nvram.sh}"
 . "$HERE/../lib/curl-writeout.sh"
 . "$HERE/../lib/disk-doubles.sh"
 . "$HERE/../lib/fwupdtool-double.sh"
 
-[[ -f $REPO_LIB/funcs.sh && -f $FWU && -f $FWLIB ]] || { echo "ERROR: cannot find funcs.sh, fwupd-funcs.sh or fog.fwupdate" >&2; exit 2; }
+[[ -f $REPO_LIB/funcs.sh && -f $FWU && -f $FWLIB && -f $NVLIB ]] || { echo "ERROR: cannot find funcs.sh, fwupd-funcs.sh, fwupd-nvram.sh or fog.fwupdate" >&2; exit 2; }
+command -v openssl > /dev/null || { echo "ERROR: this check needs openssl" >&2; exit 2; }
 REAL_DD=$(command -v dd)
 
 SANDBOX="$(mktemp -d)" || exit 1
@@ -132,10 +141,18 @@ EOF
 sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     -e "s#/etc/fwupd/#$SANDBOX/etc/fwupd/#g" \
     "$FWLIB" > "$SANDBOX/fwupd-funcs.sh"
+sed -e "s#/sys/class/dmi/id/#$SANDBOX/dmi/#g" "$NVLIB" > "$SANDBOX/fwupd-nvram.sh"
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
+    -e "s#/sys/firmware/efi#$SANDBOX/efi#g" \
+    -e "s#/proc/mounts#$SANDBOX/procmounts#g" \
+    "$REPO_LIB/secureboot-funcs.sh" > "$SANDBOX/secureboot-funcs.sh"
+echo "efivarfs $SANDBOX/efi/efivars efivarfs rw 0 0" > "$SANDBOX/procmounts"
 sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     -e "s#/etc/fwupd/#$SANDBOX/etc/fwupd/#g" \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs.sh#" \
     -e "s#^\. /usr/share/fog/lib/fwupd-funcs\.sh#. $SANDBOX/fwupd-funcs.sh#" \
+    -e "s#\. /usr/share/fog/lib/secureboot-funcs\.sh#. $SANDBOX/secureboot-funcs.sh#" \
+    -e "s#\. /usr/share/fog/lib/fwupd-nvram\.sh#. $SANDBOX/fwupd-nvram.sh#" \
     -e "s#\. /bin/fog\.nonimgcomplete#. $SANDBOX/nonimgcomplete.sh#g" \
     "$FWU" > "$SANDBOX/fog.fwupdate"
 echo 'echo "COMPLETE" >> "$SANDBOX/complete.marker"' > "$SANDBOX/nonimgcomplete.sh"
@@ -185,12 +202,17 @@ case $url in
         # The main server answers a temporary firmware task. FAKE_GRANT is the
         # status of a write grant.
         case $data in
-            *action=policy*) body=$(jq -cn --arg d "$FAKE_DECISIONS" '{recovery: 1, fwapproval: "required", fwdecisions: $d}') ;;
+            *action=policy*) body=$(jq -cn --arg d "$FAKE_DECISIONS" --arg n "$FAKE_NVRAM_TASK" '{recovery: 1, fwapproval: "required", fwdecisions: $d} + if $n == "" then {} else {nvramTask: ($n | tonumber), nvramScope: 1} end') ;;
             *action=grant*) body="" code=${FAKE_GRANT:-204} ;;
             *)
                 name=${data#*file=}
                 file="$SANDBOX/cache/${name%%&*}" ;;
         esac ;;
+    *service/ipxe/firmware/*|*service/secureboot/*)
+        # What the NVRAM mode downloads, with curl --fail: a missing file is
+        # curl exit 22.
+        file="$SANDBOX/served/${url##*/}"
+        [[ -f $file ]] || exit 22 ;;
     https://*service/firmware-cache.php*)
         # A storage node (the main server's URL is http://). Its arguments are
         # kept in node.args. It serves $SANDBOX/nodecache/<file>, or 404. The
@@ -335,7 +357,9 @@ echo "reboot $* after $(wc -l < "$SANDBOX/curl.log" 2>/dev/null || echo 0) curl 
 exit 0
 EOF
 printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/sync"
-chmod +x "$STUBBIN/reboot" "$STUBBIN/sync"
+# FAKE_MOK=1: the key is in the MOK list.
+printf '#!/bin/bash\n[[ -n $FAKE_MOK ]] && echo "$2 is already enrolled" || echo "$2 is not enrolled"\n' > "$STUBBIN/mokutil"
+chmod +x "$STUBBIN/reboot" "$STUBBIN/sync" "$STUBBIN/mokutil"
 
 # Disk layouts. Each one writes $SANDBOX/blockdevs and the devs/ files, with
 # disk and part from tests/lib/disk-doubles.sh.
@@ -387,7 +411,7 @@ clear_logs() {
     rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/fwupdtool.env "$SANDBOX"/timeout.calls \
           "$SANDBOX"/jcat.calls "$SANDBOX"/complete.marker "$SANDBOX"/jcat.last "$SANDBOX"/lsblk.calls \
           "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/reboot.calls "$SANDBOX"/fwpost.* \
-          "$SANDBOX"/node.args "$SANDBOX"/curl.args
+          "$SANDBOX"/node.args "$SANDBOX"/curl.args "$SANDBOX"/nvram.log
 }
 reset() {
     clear_logs
@@ -406,6 +430,7 @@ reset() {
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
     FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL="" FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY=""
     FAKE_NODE_RC="" FAKE_NODE_CODE="" KARG_FWCACHEURL="" KARG_FWCACHEPIN="" FAKE_GRANT="" FAKE_DECISIONS=""
+    FAKE_NVRAM_TASK="" FAKE_NO_SCOPE="" FAKE_MODIFY_BOOTORDER="" FAKE_STAGE_CUT="" FAKE_MOK="" NVTASK="" NVHASH=""
 }
 # The capsule device's Summary, as fwupd gives it for capsule on disk.
 setcod() {
@@ -449,7 +474,10 @@ run_fwu() {
             export web="$maintenanceWeb" fwmaintenance="$maintenance"
             export fogtoken="$(printf 'd%.0s' {1..64})"
         fi
-        bash "$SANDBOX/fog.fwupdate" < /dev/null
+        export TMPDIR="$SANDBOX/tmp" FAKE_NVRAM_TASK FAKE_NO_SCOPE FAKE_MODIFY_BOOTORDER FAKE_STAGE_CUT FAKE_MOK
+        [[ -z $NVTASK ]] || export fwnvramtask="$NVTASK"
+        [[ -z $NVHASH ]] || export fwnvramhash="$NVHASH"
+        bash "$SANDBOX/fog.fwupdate" < /dev/null 2>> "$SANDBOX/stderr.all"
     )" 2>&1
 }
 
@@ -1477,6 +1505,174 @@ why=""
 [[ $OUT == *"need the server's secure connection"* ]] || why="${why:+$why; }no reason on the screen"
 grep -qE 'Pre_Stage1|firmware-cache|firmware\.php' "$SANDBOX/curl.log" && why="${why:+$why; }the task went on"
 note 'a temporary update over HTTP stops, and the proof does not leave' "$(join_why "$why" "$(proof_is_safe)")"
+
+# NVRAM delivery (ADR-0027). Two test keys: fog signs what the server serves,
+# other does not belong to this server.
+NVGUID=8be4df61-93ca-11d2-aa0d-00e098032b8c
+NVVENDOR=0abba7dc-e516-4167-bbf5-4d9d1c739416
+EFIVARS="$SANDBOX/efi/efivars"
+ESP="$SANDBOX/devs/sda1.fs"
+CAPSULE_GUID=6f9d591d-0000-5000-8000-d3c5f2400476
+mkdir -p "$SANDBOX/pki" "$SANDBOX/served" "$SANDBOX/dmi"
+for key in fog other; do
+    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=$key/" -keyout "$SANDBOX/pki/$key.key" \
+        -out "$SANDBOX/pki/$key.pem" 2>/dev/null
+    openssl x509 -in "$SANDBOX/pki/$key.pem" -outform DER -out "$SANDBOX/pki/$key.der"
+    [[ -s $SANDBOX/pki/$key.der ]] || { echo "ERROR: could not build the test keys" >&2; exit 2; }
+done
+le() { local n=$1 v=$2; while ((n--)); do printf "\\x$(printf %02x $((v & 255)))"; v=$((v >> 8)); done; }
+zeros() { head -c "$1" /dev/zero; }
+# mkhelper <out> [key]: a PE32+ image of 368 bytes with one section, signed as
+# sbsign signs it: the signed content ends with the Authenticode SHA-256, the
+# hash of all bytes but the checksum (152-155) and the certificate entry
+# (232-239). Without a key it is unsigned.
+mkhelper() {
+    local out="$1" key="${2-}" img="$SANDBOX/pki/image" sig="$SANDBOX/pki/sig.p7" len=0 pad=0
+    {
+        printf 'MZ'; zeros 58; le 4 64
+        printf 'PE\0\0'; le 2 0x8664; le 2 1; zeros 12; le 2 240; le 2 0x22
+        le 2 0x20b; zeros 106; le 4 16; zeros 32; zeros 8; zeros 88
+        printf '.text'; zeros 35
+    } > "$img"
+    cp "$img" "$out"
+    [[ -n $key ]] || return 0
+    {
+        printf 'image data, then the hash: '
+        printf '%b' "$({ head -c 152 "$img"; tail -c +157 "$img" | head -c 76; tail -c +241 "$img"; } | sha256sum | cut -c1-64 | sed 's/../\\x&/g')"
+    } > "$img.content"
+    openssl smime -sign -binary -nodetach -in "$img.content" -signer "$SANDBOX/pki/$key.pem" \
+        -inkey "$SANDBOX/pki/$key.key" -outform DER -out "$sig"
+    len=$((8 + $(wc -c < "$sig")))
+    pad=$(((8 - len % 8) % 8))
+    {
+        head -c 232 "$img"; le 4 368; le 4 $((len + pad)); tail -c +241 "$img"
+        le 4 "$len"; le 2 0x0200; le 2 2; cat "$sig"; zeros "$pad"
+    } > "$out"
+}
+mkhelper "$SANDBOX/pki/helper.efi" fog
+
+# A host whose BIOS takes only NVRAM capsules, with enforcing Secure Boot, the
+# FOG key in db, and one boot entry of the installed system.
+nvram_host() {
+    reset
+    host_windows
+    printf 'installed boot files' > "$ESP/EFI/Boot/bootx64.efi"
+    jq '.Devices |= map(if .Plugin == "uefi_capsule" then .Summary = "UEFI System Resource Table device (updated via NVRAM)" else . end)' \
+        "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    FAKE_DECISIONS=$(printf '[{"guid":"%s","version":"1.2.4","state":"approved"}]' "$CAPSULE_GUID" | base64 -w0)
+    FAKE_NVRAM_TASK=42
+    rm -rf "$SANDBOX/efi" "$SANDBOX"/served/* "$SANDBOX"/dmi/*
+    mkdir -p "$EFIVARS"
+    echo 64 > "$SANDBOX/efi/fw_platform_size"
+    printf '\6\0\0\0\0' > "$EFIVARS/SetupMode-$NVGUID"
+    printf '\6\0\0\0\1' > "$EFIVARS/SecureBoot-$NVGUID"
+    { printf '\47\0\0\0'; cat "$SANDBOX/pki/fog.der"; } > "$EFIVARS/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f"
+    printf '\7\0\0\0\1\0' > "$EFIVARS/BootOrder-$NVGUID"
+    printf 'installed system' > "$EFIVARS/Boot0001-$NVGUID"
+    cp "$SANDBOX/pki/helper.efi" "$SANDBOX/served/fwupdx64.efi"
+    cp "$SANDBOX/pki/fog.der" "$SANDBOX/served/MOK.der"
+    printf 'signed shim' > "$SANDBOX/served/snponly-shimx64.efi"
+    printf 'LENOVO\n' > "$SANDBOX/dmi/sys_vendor"
+    printf '11T3005SGE\n' > "$SANDBOX/dmi/product_name"
+    printf 'ThinkCentre M70q Gen 3\n' > "$SANDBOX/dmi/product_version"
+    printf 'M43KT33A\n' > "$SANDBOX/dmi/bios_version"
+    nvram_before
+}
+# What must stay as it is: the names and the content of all EFI variables, and
+# of all files on the ESP.
+nvram_state() { (cd "$SANDBOX" && find efi/efivars devs/sda1.fs -type f -exec sha256sum {} + 2>/dev/null | sort -k2); }
+nvram_before() { NVBEFORE=$(nvram_state); }
+nvram_unchanged() { [[ $(nvram_state) == "$NVBEFORE" ]] || echo "the EFI variables or the ESP changed"; }
+SCOPE=$(printf 'https://fog.example/fog/|02:00:00:00:0e:11|42' | sha256sum | cut -d' ' -f1)
+grants() { grep -c 'action=grant' "$SANDBOX/curl.log"; }
+# The task log on the server: the text= of each line that FOS sent there.
+tasklog() { grep 'service/taskerror.php' "$SANDBOX/curl.args"; }
+CAPSULE_LINE="   System Firmware  1.2.3 -> 1.2.4  "
+# The capsule was left out for reason $1, before a write grant.
+nvram_skipped() {
+    local why=""
+    [[ $OUT == *"${CAPSULE_LINE}skipped: "*"$1"* ]] || why="no 'skipped: $1'"
+    [[ $(grants) -eq 0 ]] || why="${why:+$why; }$(grants) grants, want 0"
+    [[ ! -e $SANDBOX/nvram.log ]] || why="${why:+$why; }fwupd staged a capsule"
+    [[ ! -e $SANDBOX/reboot.calls ]] || why="${why:+$why; }the host rebooted for a capsule"
+    join_why "$why" "$(nvram_unchanged)"
+}
+
+nvram_host
+run_fwu update; rc=$?
+why=""
+[[ $OUT == *"${CAPSULE_LINE}staged: "* ]] || why="the capsule was not staged"
+[[ $(cat "$SANDBOX/nvram.log" 2>/dev/null) == "stage direct=1 grants=1" ]] || why="${why:+$why; }staging was '$(cat "$SANDBOX/nvram.log" 2>/dev/null)'"
+grep -q "action=grant&file=$CAPSULE_CAB&.*&device=$CAPSULE_ID&delivery=nvram&nvramScopeHash=$SCOPE&" "$SANDBOX/curl.log" || why="${why:+$why; }no grant request with the folder hash"
+[[ -s $ESP/EFI/fog-fwupd/$SCOPE/fwupdx64.efi && ! -e $ESP/EFI/fog-fwupd/$SCOPE/shimx64.efi ]] || why="${why:+$why; }wrong files on the ESP"
+[[ $(od -An -tx1 "$EFIVARS/BootOrder-$NVGUID" | tr -d ' \n') == 070000000100 ]] || why="${why:+$why; }BootOrder changed"
+[[ $rc -eq 0 && -e $SANDBOX/reboot.calls ]] || why="${why:+$why; }exit $rc, or no reboot"
+completed && why="${why:+$why; }the task checked out"
+note 'NVRAM: a capsule is staged after one grant, with a one-time boot entry and the same BootOrder' "$(join_why "$why" "$(proof_is_safe)")"
+
+# The check boot, with the values that Core puts on the kernel line. It runs
+# twice: the reply to the first readback can be lost.
+rm -f "$EFIVARS/BootNext-$NVGUID"
+next_boot applied
+NVTASK=42 NVHASH=$SCOPE
+run_fwu verify; rc=$?
+why=""
+[[ $rc -eq 0 && $(fwpostjson 1 | jq -r --arg id "$CAPSULE_ID" '.Devices[] | select(.DeviceId == $id) | .Version') == 1.2.4 ]] || why="exit $rc, or no readback with the new version"
+[[ $(installs) -eq 0 && $(grants) -eq 0 ]] || why="${why:+$why; }the check boot asked for a write"
+note 'NVRAM: the check boot removes all that the task wrote, and sends the new version' "$(join_why "$why" "$(nvram_unchanged)")"
+next_boot applied
+run_fwu verify; rc=$?
+why=""
+[[ $rc -eq 0 && $(grep -c 'maintenance_status=readback' "$SANDBOX"/fwpost.1) -eq 1 && $(installs) -eq 0 ]] || why="exit $rc, $(installs) installs, or no readback"
+note 'NVRAM: a replayed check boot sends the version again and writes nothing' "$(join_why "$why" "$(nvram_unchanged)")"
+
+nvram_host
+rm "$EFIVARS/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f"
+FAKE_MOK=1
+run_fwu update
+why=""
+[[ $(cat "$SANDBOX/nvram.log" 2>/dev/null) == "stage direct=0 grants=1" ]] || why="staging was '$(cat "$SANDBOX/nvram.log" 2>/dev/null)'"
+[[ $(cat "$ESP/EFI/fog-fwupd/$SCOPE/shimx64.efi" 2>/dev/null) == 'signed shim' ]] || why="${why:+$why; }no shim on the ESP"
+note 'NVRAM: a key that is only in the MOK list starts the helper through the shim' "$why"
+
+# Refused before a grant. Each line: the name, the reason, the change.
+nvram_refuse() {
+    local name="$1" reason="$2"
+    nvram_host
+    eval "$3"
+    nvram_before
+    run_fwu update
+    note "NVRAM: $name: skipped before a grant" "$(nvram_skipped "$reason")"
+}
+nvram_refuse 'a server that does not offer it' 'the server did not advertise NVRAM maintenance' 'FAKE_NVRAM_TASK=""'
+nvram_refuse '32-bit firmware' 'requires x64 UEFI and enforcing Secure Boot' 'echo 32 > "$SANDBOX/efi/fw_platform_size"'
+nvram_refuse 'Secure Boot off' 'requires x64 UEFI and enforcing Secure Boot' 'printf "\6\0\0\0\0" > "$EFIVARS/SecureBoot-$NVGUID"'
+nvram_refuse 'a fwupd without the FOS patch' 'lacks scoped NVRAM staging' 'FAKE_NO_SCOPE=1'
+nvram_refuse 'no helper on the server' 'could not be fetched' 'rm "$SANDBOX/served/fwupdx64.efi"'
+nvram_refuse 'a key that this computer does not trust' 'absent from firmware db and MOK' 'rm "$EFIVARS"/db-*'
+nvram_refuse 'a foreign BootNext' 'an EFI handoff or the task ESP directory already exists' 'printf "\7\0\0\0\1\0" > "$EFIVARS/BootNext-$NVGUID"'
+nvram_refuse 'two ESPs' 'more than one EFI system partition' 'part sdb1 "$ESP_TYPE" "MSDOS5.0"'
+nvram_refuse 'a BitLocker volume' 'this host has a BitLocker volume' 'part sda3 "$BASIC_TYPE" "-FVE-FS-"'
+
+nvram_host
+FAKE_GRANT=404 FAKE_FW_CODE=409
+run_fwu update
+why=""
+[[ $(grants) -eq 1 && ! -e $SANDBOX/nvram.log ]] || why="$(grants) grants, or fwupd staged a capsule"
+note 'NVRAM: a refused grant writes nothing' "$(join_why "$why" "$(nvram_unchanged)")"
+
+nvram_host
+FAKE_STAGE_CUT=1
+run_fwu update
+why=""
+[[ $OUT == *"${CAPSULE_LINE}failed: the write was cut"* ]] || why="no failure line with the reason"
+[[ -s $SANDBOX/nvram.log && ! -e $SANDBOX/reboot.calls ]] || why="${why:+$why; }nothing was written, or the host rebooted"
+note 'NVRAM: a staging that fails half-way is removed again' "$(join_why "$why" "$(nvram_unchanged)")"
+
+# The cases above ran the scripts of the init, not a shell without them.
+why=$(grep -E 'No such file or directory|command not found' "$SANDBOX/stderr.all" | sort | uniq -c | head -n 3)
+grep -q -- '--force' "$SANDBOX/fwupdtool.all" && why="${why:+$why; }--force was passed"
+note 'no case misses a script or a command, and none passes --force' "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

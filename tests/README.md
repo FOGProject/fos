@@ -469,7 +469,17 @@ tests/checks/firmware-update.sh
                               # hash mismatch falls back once with one line;
                               # both names come only from hinfo.continue, and
                               # a bad URL, a bad pin, or one without the other
-                              # is no node
+                              # is no node. NVRAM delivery (ADR-0027): a whole
+                              # temporary update and its check boot with the
+                              # real fwupd-nvram.sh, over EFI variables in
+                              # files and a helper with a real signature
+                              # (needs openssl). Each refusal comes before the
+                              # write grant and changes nothing
+tests/checks/firmware-nvram.sh
+                              # the functions of fwupd-nvram.sh on their own
+                              # (ADR-0027): the grant, the staging, the cleanup
+                              # after a power cut, BootOrder, and which folder
+                              # and boot entry belong to the task
 tests/checks/firmware-first.sh
                               # the firmware-first deploy (fogproject#2457 phase
                               # 4): bin/fog.download with fwfirst=1 runs
@@ -849,11 +859,13 @@ tests/checks/fwupd-patch-applies.sh
                               # each patch in Buildroot/package/fwupd applies,
                               # with Buildroot's own options (no fuzz), to the
                               # fwupd source that the pinned Buildroot builds.
-                              # The download is hash-checked. Without network
-                              # the check prints SKIP and passes. A new
-                              # Buildroot pin in build.sh fails it until the
-                              # fwupd version and hash in the check are read
-                              # again (ADR-0027)
+                              # The download is hash-checked, and without
+                              # network the check fails. A new Buildroot pin in
+                              # build.sh fails it until the fwupd version and
+                              # hash in the check are read again (ADR-0027).
+                              # Then firmware-explicit-device.py compiles and
+                              # runs the patched functions with test doubles
+                              # (needs cc and libglib2.0-dev)
 tests/checks/partclone-json-progress.sh
                               # the producer half of the same path: progress
                               # comes from partclone's own --json-status, not
