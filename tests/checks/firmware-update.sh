@@ -1687,6 +1687,15 @@ why=""
 [[ $(grants) -eq 1 && $(wc -l < "$SANDBOX/nvram.log") -eq 1 ]] || why="${why:+$why; }more than one grant or capsule"
 note 'NVRAM: the devices after the staged capsule each get a reason' "$why"
 
+# The NVMe disk goes first and uses the grant, so the capsule has to wait.
+nvram_host
+FAKE_DECISIONS=$(printf '[{"guid":"%s","version":"1.2.4","state":"approved"},{"guid":"5a21c608-0000-5000-8000-0728360b5361","version":"AGGA4104","state":"approved"}]' "$CAPSULE_GUID" | base64 -w0)
+run_fwu update
+why=""
+[[ $(installed_ids) == "$NVME_ID" && $(grants) -eq 1 ]] || why="not only the NVMe disk was written, or $(grants) grants"
+[[ $OUT == *"${CAPSULE_LINE}skipped: this task already wrote other firmware. Run a new task for this device after this one"* ]] || why="${why:+$why; }no reason for the capsule"
+note 'NVRAM: a capsule after another write of the task gets its reason' "$(join_why "$why" "$(nvram_unchanged)")"
+
 # Helpers that a FOG server can serve. $1 is the name, $2 the certificate that
 # it serves as MOK.der, and the rest are the keys that signed the helper.
 nvram_signed() {
@@ -1784,6 +1793,24 @@ run_fwu update; rc=$?
 why=$(plain_checkout 0)
 [[ $rc -eq 1 && $(grants) -eq 1 ]] || why="${why:+$why; }exit $rc, $(grants) grants"
 note 'a temporary update that used its grant does not check out as refused' "$why"
+
+# No scan works, so the readback has nothing to send. Without a grant request
+# the task ends as refused. After a request it stays open: its reply can be lost.
+maintenance_update
+FAKE_SCAN_RC=1
+run_fwu update
+why=$(refused_checkout)
+[[ $(grants) -eq 0 && $OUT == *"Firmware readback unavailable: "* ]] || why="${why:+$why; }$(grants) grants, or the readback had a scan"
+[[ $(tasklog) == *"No firmware updates: fwupdtool exited with status 1"* ]] || why="${why:+$why; }no reason in the task log"
+note 'a temporary update whose scans all fail checks out as refused' "$why"
+for grant in 404 ""; do
+    maintenance_update
+    FAKE_GRANT=$grant FAKE_RESCAN_RC=1
+    run_fwu update; rc=$?
+    why=$(plain_checkout 0 | grep -v 'the screen says')
+    [[ $rc -eq 1 && $(grants) -eq 1 && $OUT == *"Firmware readback unavailable: "* ]] || why="${why:+$why; }exit $rc, $(grants) grants, or the readback had a scan"
+    note "the last scan fails after a grant request (reply ${grant:-204}): the task stays open" "$why"
+done
 
 nvram_host
 FAKE_STAGE_CUT=1

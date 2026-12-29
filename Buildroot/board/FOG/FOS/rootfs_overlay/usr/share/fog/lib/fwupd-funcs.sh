@@ -541,6 +541,8 @@ fwCabGet() {
 fwInstall() {
     dots "Installing the update"
     fwGrantDenied=""
+    # Set before the request: the server can give the grant and the reply be lost.
+    fwGrantAsked=1
     if ! fwGrantWrite "${1##*/}" "${3-}" "${4-}" "$2" "${5-}"; then
         echo "Skipped"
         fwGrantDenied=1

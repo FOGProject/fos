@@ -155,7 +155,9 @@ A refused update does not end as complete. FOS first sends the reason to the
 task log. When no grant was used, the checkout (`Post_Wipe.php`) then carries
 `unwritten=refused`, and Core ends the task as failed. An older Core ignores the
 field and ends the task as complete. A task with nothing to update has no reason
-to send and ends as complete.
+to send and ends as complete. When the last scan fails, FOS has no readback to
+send. It then checks out as refused only if it asked for no grant. After a grant
+request the task stays open, because the reply to that request can be lost.
 
 An earlier task can leave a boot entry, an update variable or a folder.
 `fwNvramLeftovers` names each one in the task log and says how to clear it. It

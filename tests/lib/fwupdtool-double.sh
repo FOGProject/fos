@@ -90,7 +90,8 @@ case $1 in
     get-devices)
         [[ -n $ORDER_LOG ]] && echo scan >> "$ORDER_LOG"
         [[ -n $FAKE_SCAN_RC ]] && { echo "Failed to load: scan broke" >&2; exit "$FAKE_SCAN_RC"; }
-        [[ -n $FAKE_RESCAN_RC && -s $SANDBOX/installed.list ]] && { echo "Failed to load: rescan broke" >&2; exit "$FAKE_RESCAN_RC"; }
+        # After an install, or after a request for the write grant.
+        [[ -n $FAKE_RESCAN_RC ]] && { [[ -s $SANDBOX/installed.list ]] || grep -qs 'action=grant' "$SANDBOX/curl.log"; } && { echo "Failed to load: rescan broke" >&2; exit "$FAKE_RESCAN_RC"; }
         meta=$(sed -n 's#^MetadataURI=file://##p' "$SANDBOX/etc/fwupd/remotes.d/fog.conf" 2>/dev/null)
         filter='.'
         [[ -n $meta && -f $meta ]] || filter='del(.Devices[].Releases)'

@@ -104,11 +104,13 @@ if [[ -n $fwRebootNow ]]; then
 fi
 if [[ ${fwmaintenance-} == update ]]; then
     fwMaintenanceReadback && exit 0
-    # Only an explicit no-grant reply allows a regular checkout.
-    [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] || exit 1
     # An update was refused, so the task must not end as complete. With nothing
     # to update the report is empty, and complete is right.
     [[ -z $fwReport ]] || fwUnwritten=refused
+    # An explicit no-grant reply allows a checkout. So does a refusal whose
+    # readback had no scan to send, when this run asked for no grant.
+    [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] ||
+        [[ -z ${serverStatus-} && -z ${fwGrantAsked-} && -n $fwUnwritten ]] || exit 1
 fi
 . /bin/fog.nonimgcomplete
 # The deploy before this update left its own answer in /tmp/shutdown.fog. The
