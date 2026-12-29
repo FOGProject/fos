@@ -55,7 +55,8 @@ fi
 if [[ ${fwmaintenance-} == verify ]]; then
     if [[ -n ${fwnvramtask-} || -n ${fwnvramhash-} ]] &&
         ! fwNvramVerify "${fwnvramtask-}" "${fwnvramhash-}"; then
-        echo " * EFI cleanup could not be verified. The maintenance task stays open."
+        # The computer starts again after this. The task log keeps the line.
+        fwNvramSay "EFI cleanup could not be verified. The maintenance task stays open. Remove other disks and USB sticks, and start this computer from the network again. To start the installed system instead, cancel the task in FOG."
         exit 1
     fi
     fwMaintenanceReadback

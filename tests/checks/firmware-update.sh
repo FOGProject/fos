@@ -1669,6 +1669,22 @@ why=""
 [[ -s $SANDBOX/nvram.log && ! -e $SANDBOX/reboot.calls ]] || why="${why:+$why; }nothing was written, or the host rebooted"
 note 'NVRAM: a staging that fails half-way is removed again' "$(join_why "$why" "$(nvram_unchanged)")"
 
+# A check boot that cannot clean up says why, and what to do, on the screen and
+# in the task log: the computer starts again right after it.
+nvram_host
+run_fwu update
+next_boot applied
+NVTASK=42 NVHASH=$SCOPE
+part sdb1 "$ESP_TYPE" "MSDOS5.0"
+run_fwu verify; rc=$?
+why=""
+for text in 'more than one EFI system partition (/dev/sda1 /dev/sdb1)' 'Remove other disks and USB sticks, and start this computer from the network again.' 'cancel the task in FOG.'; do
+    [[ $OUT == *"$text"* ]] || why="${why:+$why; }not on the screen: $text"
+    [[ $(tasklog) == *"$text"* ]] || why="${why:+$why; }not in the task log: $text"
+done
+[[ $rc -eq 1 && ! -e $SANDBOX/fwpost.1 ]] || why="${why:+$why; }exit $rc, or a readback was sent"
+note 'NVRAM: a check boot with a second ESP stops, and says why and what to do' "$why"
+
 # The cases above ran the scripts of the init, not a shell without them.
 why=$(grep -E 'No such file or directory|command not found' "$SANDBOX/stderr.all" | sort | uniq -c | head -n 3)
 grep -q -- '--force' "$SANDBOX/fwupdtool.all" && why="${why:+$why; }--force was passed"

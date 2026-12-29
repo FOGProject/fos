@@ -85,9 +85,10 @@ fwNvramPathHex() {
 }
 
 # Sets fwNvramEntry to the boot entry of this scope. Sets fwNvramForeign to an
-# entry with our description and an EFI\fog-fwupd path of another scope.
+# entry with our description and an EFI\fog-fwupd path of another scope. Returns
+# 1, and says why, when it cannot tell which entry is ours.
 fwNvramBootEntry() {
-    local file contents prefix description base
+    local file contents prefix description base name other
     prefix=$(fwNvramPathHex)
     base=$(printf '\\EFI\\fog-fwupd\\' | fwNvramUtf16Hex)
     description=$(printf 'FOG Firmware Maintenance\0' | fwNvramUtf16Hex)
@@ -95,14 +96,19 @@ fwNvramBootEntry() {
     fwNvramForeign=""
     for file in "$sbEfiVarDir"/Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-"$fwNvramGlobal"; do
         [[ -e $file ]] || continue
-        contents=$(fwNvramHex "$file") || return 1
+        name=${file##*/}
+        contents=$(fwNvramHex "$file") || { fwNvramSay "FOS could not read the EFI variable ${name%%-*}."; return 1; }
         # The description starts after the EFI load option's six-byte header.
         [[ $contents == ????????????????????"$description"*"$base"* ]] || continue
         if [[ $contents != *"$prefix"* ]]; then
             fwNvramForeign=$file
             continue
         fi
-        [[ -z $fwNvramEntry ]] || return 1
+        if [[ -n $fwNvramEntry ]]; then
+            other=${fwNvramEntry##*/}
+            fwNvramSay "${other%%-*} and ${name%%-*} both start the firmware update of this task, so FOS removed neither."
+            return 1
+        fi
         fwNvramEntry=$file
     done
 }
@@ -171,6 +177,12 @@ fwNvramDropFiles() {
     [[ ${#files[@]} == 0 ]] || rm -f -- "${files[@]}"
 }
 
+# The same, and then the empty folder itself.
+fwNvramDropDir() {
+    [[ -d $1 ]] || return 0
+    fwNvramDropFiles "$1" "$2" && rmdir -- "$1"
+}
+
 # Say one line on the screen and in the task log.
 fwNvramSay() {
     echo " * $1"
@@ -182,10 +194,10 @@ fwNvramSay() {
 # (FuStructEfiUpdateInfo in fwupd: the time is at byte 32, the status at 48).
 fwNvramReportStatus() {
     local owned file hex when
-    owned=$(fwNvramUpdateVars) || return 1
+    owned=$(fwNvramUpdateVars) || { fwNvramSay "FOS could not read the EFI variables of the update (fwupd-*)."; return 1; }
     while IFS= read -r file; do
         [[ -n $file ]] || continue
-        hex=$(fwNvramHex "$file") || return 1
+        hex=$(fwNvramHex "$file") || { fwNvramSay "FOS could not read the EFI variable ${file##*/}."; return 1; }
         when="no time recorded"
         if (( ${#hex} >= 112 )) && [[ ${hex:72:14} != 00000000000000 ]]; then
             printf -v when '%04d-%02d-%02d %02d:%02d:%02d on the firmware clock' \
@@ -199,6 +211,8 @@ fwNvramReportStatus() {
     done <<< "$owned"
 }
 
+# Remove the boot entry, the update variable and the folder of this scope. Each
+# stop says its cause, on the screen and in the task log.
 fwNvramCleanup() {
     local esp=$1 dir="$1/$fwNvramRelative" name index next file path
     local nextPath="$sbEfiVarDir/BootNext-$fwNvramGlobal"
@@ -208,35 +222,40 @@ fwNvramCleanup() {
         index=${name:4:4}
         # Some firmware adds every new entry to BootOrder. A power cut between
         # two steps never leaves a boot number that names no entry.
-        fwNvramOrderWithout "$index" || return 1
+        if ! fwNvramOrderWithout "$index"; then
+            fwNvramSay "BootOrder is not readable, or names only Boot$index, so FOS did not remove Boot$index."
+            return 1
+        fi
         if [[ -e $nextPath ]]; then
-            next=$(od -An -tx2 -j4 "$nextPath") || return 1
+            next=$(od -An -tx2 -j4 "$nextPath") || { fwNvramSay "FOS could not read the EFI variable BootNext."; return 1; }
             next=${next//[[:space:]]/}
             if [[ $next == "${index,,}" ]]; then
-                fwNvramDropVar "$nextPath" || return 1
+                fwNvramDropVar "$nextPath" || { fwNvramSay "The firmware refused to remove the EFI variable BootNext."; return 1; }
             fi
         fi
         if [[ -n $fwNvramOrder ]]; then
-            fwNvramSetVar "$sbEfiVarDir/BootOrder-$fwNvramGlobal" "$fwNvramOrder" || return 1
+            if ! fwNvramSetVar "$sbEfiVarDir/BootOrder-$fwNvramGlobal" "$fwNvramOrder"; then
+                fwNvramSay "The firmware refused to remove Boot$index from BootOrder."
+                return 1
+            fi
         fi
-        fwNvramDropVar "$fwNvramEntry" || return 1
+        fwNvramDropVar "$fwNvramEntry" || { fwNvramSay "The firmware refused to remove Boot$index."; return 1; }
     fi
     local owned
-    owned=$(fwNvramUpdateVars) || return 1
+    owned=$(fwNvramUpdateVars) || { fwNvramSay "FOS could not read the EFI variables of the update (fwupd-*)."; return 1; }
     while IFS= read -r file; do
         [[ -n $file ]] || continue
-        fwNvramDropVar "$file" || return 1
+        fwNvramDropVar "$file" || { fwNvramSay "The firmware refused to remove the EFI variable ${file##*/}."; return 1; }
     done <<< "$owned"
     for path in "$esp/EFI" "$esp/EFI/fog-fwupd" "$dir" "$dir/fw"; do
-        [[ ! -L $path ]] || return 1
+        [[ ! -L $path ]] || { fwNvramSay "${path#"$esp/"} on the EFI system partition is a link, so FOS removed nothing there."; return 1; }
     done
     [[ -d $dir ]] || return 0
-    if [[ -d $dir/fw ]]; then
-        fwNvramDropFiles "$dir/fw" 'fwupd-[0-9a-fA-F-]{36}\.cap' || return 1
-        rmdir -- "$dir/fw" || return 1
+    if ! fwNvramDropDir "$dir/fw" 'fwupd-[0-9a-fA-F-]{36}\.cap' ||
+        ! fwNvramDropDir "$dir" '(fwupdx64|shimx64|shimfwupdx64)\.efi'; then
+        fwNvramSay "FOS could not empty the folder $fwNvramRelative on the EFI system partition. It holds a file that is not from FOG, or it is read-only."
+        return 1
     fi
-    fwNvramDropFiles "$dir" '(fwupdx64|shimx64|shimfwupdx64)\.efi' || return 1
-    rmdir -- "$dir" || return 1
     rmdir -- "$esp/EFI/fog-fwupd" 2>/dev/null || :
 }
 
@@ -291,11 +310,11 @@ fwNvramVerify() {
     fi
     fwNvramScopeHash=$hash
     fwNvramRelative="EFI/fog-fwupd/$hash"
-    sbEnsureEfiVars || return 1
-    if ! fwNvramBootEntry; then
-        fwNvramSay "FOS could not identify a unique EFI boot entry for the NVRAM grant."
+    if ! sbEnsureEfiVars; then
+        fwNvramSay "FOS cannot read the EFI variables of this computer. Start FOS in UEFI mode."
         return 1
     fi
+    fwNvramBootEntry || return 1
     if [[ -n $fwNvramForeign ]]; then
         name=${fwNvramForeign##*/}
         fwNvramSay "${name%%-*} points to a different FOG EFI directory than the NVRAM grant. FOS did not remove that entry."
@@ -304,7 +323,8 @@ fwNvramVerify() {
     if [[ -n $fwNvramEntry && -e $sbEfiVarDir/BootNext-$fwNvramGlobal ]]; then
         name=${fwNvramEntry##*/}
         index=${name:4:4}
-        next=$(od -An -tx2 -j4 "$sbEfiVarDir/BootNext-$fwNvramGlobal" | tr -d '[:space:]') || return 1
+        next=$(od -An -tx2 -j4 "$sbEfiVarDir/BootNext-$fwNvramGlobal") || { fwNvramSay "FOS could not read the EFI variable BootNext."; return 1; }
+        next=${next//[[:space:]]/}
         if [[ $next == "${index,,}" ]]; then
             fwNvramSay "Firmware did not consume this task's BootNext selection; the EFI helper start is unverified."
             rc=1
@@ -312,15 +332,24 @@ fwNvramVerify() {
     fi
     fwNvramReportStatus || return 1
     mapfile -t esps < <(fwFindEsps)
-    [[ ${#esps[@]} == 1 ]] || return 1
-    esp=$(mktemp -d -t fog-nvram-esp.XXXXXXXX) || return 1
+    if [[ ${#esps[@]} == 0 ]]; then
+        fwNvramSay "FOS found no EFI system partition, so it cannot remove the files of the update."
+        return 1
+    elif [[ ${#esps[@]} != 1 ]]; then
+        fwNvramSay "FOS found more than one EFI system partition (${esps[*]}), so it cannot tell which one holds the files of the update."
+        return 1
+    fi
+    esp=$(mktemp -d -t fog-nvram-esp.XXXXXXXX) || { fwNvramSay "FOS could not make a temporary folder."; return 1; }
     if ! mount -t vfat -o rw "${esps[0]}" "$esp"; then
         rmdir -- "$esp"
+        fwNvramSay "The EFI system partition ${esps[0]} did not mount."
         return 1
     fi
     fwNvramCleanup "$esp" || rc=1
     sync
-    umount "$esp" || return 1
-    rmdir -- "$esp" || return 1
+    if ! umount "$esp" || ! rmdir -- "$esp"; then
+        fwNvramSay "The EFI system partition ${esps[0]} did not unmount."
+        return 1
+    fi
     return "$rc"
 }

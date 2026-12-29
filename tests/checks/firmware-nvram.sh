@@ -304,6 +304,66 @@ grep 'warning Boot00AA points to a different FOG EFI directory' "$scratch/report
 rm -- "$abandoned"
 clean
 
+# Every stop of the check boot names its cause in the task log. $1 is the text.
+rm() { [[ -z ${rmFails-} || ${!#} != "$rmFails" ]] || return 1; command rm "$@"; }
+stops() {
+    local text=$1
+    shift
+    rm -f -- "$scratch/reports"
+    refused "$@"
+    grep -F "$text" "$scratch/reports" > /dev/null || { echo "FAIL: no cause '$text' in: $(cat "$scratch/reports" 2>&1)" >&2; exit 1; }
+}
+verify() { fwNvramVerify 42 "$stagedHash"; }
+staged
+eval "$(declare -f sbEnsureEfiVars fwFindEsps mount umount | sed 's/^\([a-zA-Z]*\) ()/real_\1 ()/')"
+sbEnsureEfiVars() { return 2; }
+stops 'FOS cannot read the EFI variables of this computer.' verify
+sbEnsureEfiVars() { :; }
+fwFindEsps() { :; }
+stops 'FOS found no EFI system partition' verify
+fwFindEsps() { printf '%s\n' /dev/fixture /dev/stick; }
+stops 'FOS found more than one EFI system partition (/dev/fixture /dev/stick)' verify
+fwFindEsps() { real_fwFindEsps; }
+mount() { return 32; }
+stops 'The EFI system partition /dev/fixture did not mount.' verify
+mount() { real_mount "$@"; }
+mkdir "$sbEfiVarDir/Boot0002-$fwNvramGlobal"
+stops 'FOS could not read the EFI variable Boot0002.' verify
+rmdir "$sbEfiVarDir/Boot0002-$fwNvramGlobal"
+mkdir "$sbEfiVarDir/fwupd-new-0-$fwNvramVendor"
+stops 'FOS could not read the EFI variables of the update' verify
+rmdir "$sbEfiVarDir/fwupd-new-0-$fwNvramVendor"
+cp "$fixtureBoot" "$sbEfiVarDir/Boot000A-$fwNvramGlobal"
+stops 'Boot0009 and Boot000A both start the firmware update of this task' verify
+rm -- "$sbEfiVarDir/Boot000A-$fwNvramGlobal"
+printf '\7\0\0\0\11\0' > "$fixtureOrder"
+stops 'names only Boot0009, so FOS did not remove Boot0009.' verify
+printf '\7\0\0\0\11\0\1\0' > "$fixtureOrder"
+ddFails=1
+stops 'The firmware refused to remove Boot0009 from BootOrder.' verify
+ddFails=""
+cp "$scratch/original-order" "$fixtureOrder"
+rmFails=$fixtureBoot
+stops 'The firmware refused to remove Boot0009.' verify
+rmFails=$info
+stops 'The firmware refused to remove the EFI variable fwupd-' verify
+rmFails=""
+staged
+touch "$dir/grub.efi"
+stops "FOS could not empty the folder EFI/fog-fwupd/$stagedHash" verify
+rm -- "$dir/grub.efi"
+verify > /dev/null
+staged
+mv "$dir/fw" "$scratch/linked"
+ln -s "$scratch/linked" "$dir/fw"
+stops "EFI/fog-fwupd/$stagedHash/fw on the EFI system partition is a link" verify
+rm -- "$dir/fw"
+umount() { real_umount "$@"; return 1; }
+stops 'The EFI system partition /dev/fixture did not unmount.' verify
+umount() { real_umount "$@"; }
+verify > /dev/null
+clean
+
 # The status and the time in the update variable are reported before it goes.
 # $1 is the status byte, $2 the time of the attempt.
 verifyStatus() {
