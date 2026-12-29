@@ -1085,11 +1085,15 @@ fwRunUpdates() {
         elif [[ ${fwmaintenance-} == update && ${fwSummary[$id]} == *"$nvram"* ]]; then
             why=$fwNvramWhy
             if [[ -z $why ]]; then
-                if [[ -e $sbEfiVarDir/BootNext-$fwNvramGlobal || -e $esp/$fwNvramRelative ]]; then
-                    why="an EFI handoff or the task ESP directory already exists"
+                if [[ -e $sbEfiVarDir/BootNext-$fwNvramGlobal ]]; then
+                    why="a one-time start (BootNext) is already set, and its update can still wait. Restart this computer once and try again"
+                elif [[ -e $esp/$fwNvramRelative ]]; then
+                    why="the task ESP directory already exists"
                 elif [[ -n ${fwWriteGranted-} ]]; then
                     why="NVRAM delivery requires its own maintenance task"
                 else
+                    fwNvramLeftovers "$esp"
+                    why=$fwNvramLeft
                     delivery=nvram
                 fi
             fi

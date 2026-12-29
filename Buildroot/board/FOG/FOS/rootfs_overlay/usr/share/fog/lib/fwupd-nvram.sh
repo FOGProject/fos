@@ -189,6 +189,38 @@ fwNvramSay() {
     reportToServer warning "$1"
 }
 
+# Name what an earlier FOG task left on this computer, before a new one stages.
+# $1 is the mounted ESP. FOS removes none of it: that task can still wait for its
+# check boot. The server reserves only one network address for each task, so a
+# start from another network card, or from another FOG server, can get here while
+# it waits, and nothing that the server sends tells FOS so. Sets fwNvramLeft to
+# the reason when nothing may be staged now: fwupd refuses any update variable.
+fwNvramLeftovers() {
+    local file name contents base description
+    base=$(printf '\\EFI\\fog-fwupd\\' | fwNvramUtf16Hex)
+    description=$(printf 'FOG Firmware Maintenance\0' | fwNvramUtf16Hex)
+    local scope="$base((3[0-9]|6[1-6])00){64}5c00"
+    local keep="It is from an earlier FOG firmware task. FOS keeps it, because that task can still wait for its check. Finish or cancel that task first."
+    fwNvramLeft=""
+    for file in "$sbEfiVarDir"/Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-"$fwNvramGlobal" "$sbEfiVarDir"/fwupd-*-"$fwNvramVendor"; do
+        [[ -e $file ]] || continue
+        name=${file##*/}
+        if ! contents=$(fwNvramHex "$file"); then
+            fwNvramLeft="FOS could not read the EFI variable $name"
+        elif [[ $name == Boot* && $contents =~ ^.{20}$description.*$scope ]]; then
+            name=${name:4:4}
+            fwNvramSay "The boot entry Boot$name (FOG Firmware Maintenance) is still on this computer. $keep Then remove it as root in Linux: efibootmgr -b $name -B"
+        elif [[ $name == fwupd-* && $contents =~ $scope ]]; then
+            fwNvramLeft="the EFI variable $name of an earlier FOG firmware task is still on this computer"
+            fwNvramSay "The EFI variable $name is still on this computer. $keep Then remove it as root in Linux: chattr -i $file; rm $file"
+        fi
+    done
+    for file in "$1"/EFI/fog-fwupd/*; do
+        [[ ${file##*/} =~ ^[0-9a-f]{64}$ && $file != "$1/$fwNvramRelative" ]] || continue
+        fwNvramSay "The folder ${file#"$1/"} is still on the EFI system partition. $keep Then delete the folder."
+    done
+}
+
 # The update variable is the only record of what the EFI helper did, and the
 # cleanup deletes it. Report its status and its time of the attempt first
 # (FuStructEfiUpdateInfo in fwupd: the time is at byte 32, the status at 48).

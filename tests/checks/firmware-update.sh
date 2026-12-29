@@ -1650,7 +1650,7 @@ nvram_refuse 'Secure Boot off' 'requires x64 UEFI and enforcing Secure Boot' 'pr
 nvram_refuse 'a fwupd without the FOS patch' 'lacks scoped NVRAM staging' 'FAKE_NO_SCOPE=1'
 nvram_refuse 'no helper on the server' 'could not be fetched' 'rm "$SANDBOX/served/fwupdx64.efi"'
 nvram_refuse 'a key that this computer does not trust' 'absent from firmware db and MOK' 'rm "$EFIVARS"/db-*'
-nvram_refuse 'a foreign BootNext' 'an EFI handoff or the task ESP directory already exists' 'printf "\7\0\0\0\1\0" > "$EFIVARS/BootNext-$NVGUID"'
+nvram_refuse 'a foreign BootNext' 'Restart this computer once and try again' 'printf "\7\0\0\0\1\0" > "$EFIVARS/BootNext-$NVGUID"'
 nvram_refuse 'two ESPs' 'more than one EFI system partition' 'part sdb1 "$ESP_TYPE" "MSDOS5.0"'
 nvram_refuse 'a BitLocker volume' 'this host has a BitLocker volume' 'part sda3 "$BASIC_TYPE" "-FVE-FS-"'
 
@@ -1668,6 +1668,59 @@ why=""
 [[ $OUT == *"${CAPSULE_LINE}failed: the write was cut"* ]] || why="no failure line with the reason"
 [[ -s $SANDBOX/nvram.log && ! -e $SANDBOX/reboot.calls ]] || why="${why:+$why; }nothing was written, or the host rebooted"
 note 'NVRAM: a staging that fails half-way is removed again' "$(join_why "$why" "$(nvram_unchanged)")"
+
+# What an earlier task (number 41) left: its boot entry, its variable and its
+# folder. That task can still wait for its check, so all of it stays.
+nvram_leftovers() {
+    nvram_host
+    FAKE_NVRAM_TASK=41
+    run_fwu update
+    OLDHASH=$(printf 'https://fog.example/fog/|02:00:00:00:0e:11|41' | sha256sum | cut -d' ' -f1)
+    mv "$EFIVARS/Boot0009-$NVGUID" "$EFIVARS/Boot0005-$NVGUID"
+    rm -f "$EFIVARS/BootNext-$NVGUID" "$SANDBOX/curl.log" "$SANDBOX/curl.args" "$SANDBOX/nvram.log" "$SANDBOX/reboot.calls"
+    FAKE_NVRAM_TASK=42
+    nvram_before
+}
+# $1: a line of the task log that must be there.
+tasklog_has() { [[ $(tasklog) == *"$1"* ]] || echo "not in the task log: $1"; }
+nvram_leftovers
+run_fwu update
+var="fwupd-$CAPSULE_GUID-0-$NVVENDOR"
+why=$(join_why "$(nvram_skipped "the EFI variable $var of an earlier FOG firmware task")" \
+    "$(tasklog_has "Boot0005 (FOG Firmware Maintenance) is still on this computer.")" \
+    "$(tasklog_has "that task can still wait for its check. Finish or cancel that task first. Then remove it as root in Linux: efibootmgr -b 0005 -B")" \
+    "$(tasklog_has "chattr -i $EFIVARS/$var; rm $EFIVARS/$var")" \
+    "$(tasklog_has "The folder EFI/fog-fwupd/$OLDHASH is still on the EFI system partition.")")
+note 'NVRAM: the update variable of an earlier task stops a new one before a grant, and the log says how to clear it' "$why"
+
+nvram_leftovers
+rm "$EFIVARS/$var"
+nvram_before
+run_fwu update
+why=$(join_why "$(tasklog_has "efibootmgr -b 0005 -B")" "$(tasklog_has "EFI/fog-fwupd/$OLDHASH")")
+[[ $OUT == *"${CAPSULE_LINE}staged: "* ]] || why="${why:+$why; }the capsule was not staged"
+grep -q "$(sha256sum < "$EFIVARS/Boot0005-$NVGUID" | cut -d' ' -f1)  efi/efivars/Boot0005-" <<< "$NVBEFORE" || why="${why:+$why; }the old boot entry changed"
+[[ -s $ESP/EFI/fog-fwupd/$OLDHASH/fwupdx64.efi ]] || why="${why:+$why; }the old folder is gone"
+note 'NVRAM: only an old boot entry and folder are named in the task log, and do not stop the update' "$why"
+
+nvram_leftovers
+printf '\7\0\0\0\5\0' > "$EFIVARS/BootNext-$NVGUID"
+nvram_before
+run_fwu update
+note 'NVRAM: an earlier task whose one-time start is still set: restart first, and nothing changes' "$(nvram_skipped 'Restart this computer once and try again')"
+
+# A boot entry with the same description and another path, or with the same path
+# and another description, is not from a FOG firmware task.
+nvram_leftovers
+rm "$EFIVARS/$var"; rm -r "$ESP/EFI/fog-fwupd"
+LC_ALL=C sed 's/M\x00a\x00i\x00n/P\x00a\x00i\x00n/' "$EFIVARS/Boot0005-$NVGUID" > "$EFIVARS/Boot0006-$NVGUID"
+LC_ALL=C sed 's/f\x00o\x00g\x00-/f\x00o\x00x\x00-/' "$EFIVARS/Boot0005-$NVGUID" > "$EFIVARS/Boot0007-$NVGUID"
+rm "$EFIVARS/Boot0005-$NVGUID"
+run_fwu update
+why=""
+[[ $(tasklog) != *efibootmgr* ]] || why="another boot entry was named as a leftover"
+[[ $OUT == *"${CAPSULE_LINE}staged: "* ]] || why="${why:+$why; }the capsule was not staged"
+note 'NVRAM: a boot entry that only looks like one of FOG is not named' "$why"
 
 # A check boot that cannot clean up says why, and what to do, on the screen and
 # in the task log: the computer starts again right after it.
