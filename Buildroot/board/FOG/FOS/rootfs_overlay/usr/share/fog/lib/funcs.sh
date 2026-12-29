@@ -5145,7 +5145,7 @@ assembleFirmwareRaid() {
 }
 # Show the kernel's current md state for each selected RAID data volume.
 reportRaidState() {
-    local phase=$1 disk md level state action progress completed line degraded warning
+    local phase=$1 disk md level state action progress completed line degraded warning tries
     shift
     for disk in "$@"; do
         md="/sys/block/${disk##*/}/md"
@@ -5153,6 +5153,20 @@ reportRaidState() {
         level=$(cat "$md/level" 2>/dev/null) || continue
         [[ $level == raid[0-9]* ]] || continue
         state=$(cat "$md/array_state" 2>/dev/null) || state=unknown
+        # The kernel marks an array clean a moment after its last write, so a
+        # good deploy reads active here. For an Intel volume that takes 4 to 8
+        # seconds, and --wait-clean ends it early. It ignores a native array,
+        # which needs about 0.2 seconds. A synchronization has its own line.
+        if [[ $phase == "after deployment" && $state == @(active|active-idle|write-pending) &&
+            $(cat "$md/sync_action" 2>/dev/null) != @(resync|recover|reshape|check|repair) ]]; then
+            sync "$disk" 2>/dev/null
+            mdadm --wait-clean "$disk" >/dev/null 2>&1
+            for ((tries = 0; tries < 4; tries++)); do
+                state=$(cat "$md/array_state" 2>/dev/null) || state=unknown
+                [[ $state == @(active|active-idle|write-pending) ]] || break
+                [[ $tries -eq 3 ]] || sleep 0.5
+            done
+        fi
         case $state in
             active|active-idle|write-pending) state=dirty ;;
             # Not written to since its start. mdadm leaves a clean Intel volume in
