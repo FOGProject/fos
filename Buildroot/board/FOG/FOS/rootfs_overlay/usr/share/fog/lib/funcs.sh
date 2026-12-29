@@ -467,6 +467,54 @@ growMounted() {
     # Not handleWarning: it holds the deploy for a minute.
     reportToServer warning "${text//\\/\\\\}"
 }
+# The offline resize in e2fsprogs #98 can corrupt the resize inode when
+# growing a 64-bit flex_bg filesystem beyond its reserved descriptor table.
+# Drop that reservation before resize2fs crosses it, and check the new
+# metadata using the same offline check as the deploy's existing checks.
+prepareExtfsResize() {
+    local part="$1" header features geometry bytes
+    local blockCount blockSize firstBlock groupBlocks descSize reserved
+    local descriptorsPerBlock sourceGroups descriptorBlocks limit
+    header=$(LC_ALL=C dumpe2fs -h "$part" 2>/tmp/ext4-resize-prep.txt) || return 1
+    features=$(awk -F: '$1 == "Filesystem features" {print $2}' <<<"$header")
+    [[ " $features " == *" resize_inode "* &&
+       " $features " == *" 64bit "* &&
+       " $features " == *" flex_bg "* ]] || return 0
+
+    geometry=$(awk -F: '
+        $1 == "Block count"           { count=$2 + 0 }
+        $1 == "Block size"            { block=$2 + 0 }
+        $1 == "First block"           { first=$2 + 0 }
+        $1 == "Blocks per group"      { group=$2 + 0 }
+        $1 == "Group descriptor size" { desc=$2 + 0 }
+        $1 == "Reserved GDT blocks"   { reserved=$2 + 0 }
+        END {
+            if (!count || !block || first == "" || !group || !desc) exit 1
+            printf "%.0f %.0f %.0f %.0f %.0f %.0f\n", count, block, first, group, desc, reserved
+        }' <<<"$header") || {
+            echo "Could not read the ext4 descriptor geometry" > /tmp/ext4-resize-prep.txt
+            return 1
+        }
+    read -r blockCount blockSize firstBlock groupBlocks descSize reserved <<<"$geometry"
+    bytes=$(blockdev --getsize64 "$part" 2>/tmp/ext4-resize-prep.txt) || return 1
+    if [[ ! $bytes =~ ^[1-9][0-9]*$ ]] ||
+       (( blockCount <= firstBlock || descSize > blockSize || blockSize % descSize )); then
+        echo "Invalid ext4 geometry or target size" > /tmp/ext4-resize-prep.txt
+        return 1
+    fi
+    descriptorsPerBlock=$((blockSize / descSize))
+    sourceGroups=$(((blockCount - firstBlock + groupBlocks - 1) / groupBlocks))
+    descriptorBlocks=$(((sourceGroups + descriptorsPerBlock - 1) / descriptorsPerBlock))
+    limit=$((firstBlock + (descriptorBlocks + reserved) * descriptorsPerBlock * groupBlocks))
+    (( bytes / blockSize > limit )) || return 0
+
+    tune2fs -O ^resize_inode "$part" >/tmp/ext4-resize-prep.txt 2>&1 || return 1
+    if ! checkExtfs "$part"; then
+        cat /tmp/e2fsck.txt >>/tmp/ext4-resize-prep.txt
+        return 1
+    fi
+}
+
 # Expands partitions, as needed/capable
 #
 # $1 is the partition
@@ -504,7 +552,9 @@ expandPartition() {
             dots "Resizing $fstype volume ($part)"
             checkExtfs "$part"
             checkStatus $? "silent" "Could not check before resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
-            resize2fs $part >/tmp/resize2fs.txt 2>&1
+            prepareExtfsResize "$part"
+            checkStatus $? "silent" "Could not prepare ext4 resize ($part)\n   Info: $(cat /tmp/ext4-resize-prep.txt)"
+            resize2fs "$part" >/tmp/resize2fs.txt 2>&1
             checkStatus $? "silent" "Could not resize $part (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
             checkExtfs "$part"
             checkStatus $? "done" "Could not check after resize (${FUNCNAME[0]})\n   Info: $(cat /tmp/e2fsck.txt)\n   Args Passed: $*"
