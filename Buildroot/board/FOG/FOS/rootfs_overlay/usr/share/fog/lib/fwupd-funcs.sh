@@ -196,9 +196,10 @@ fwMaintenancePolicy() {
 }
 
 # Returns 1 when the server did not give the grant. fwGrantLost is then set if no
-# HTTP reply came: the server can have given it.
+# HTTP reply came: the server can have given it. fwGrantAsked says the same for
+# the whole run, so only a 404, the server's no, leaves it as it was.
 fwGrantWrite() {
-    local cab="$1" sha="$2" version="$3" device="$4" delivery="${5-}" code
+    local cab="$1" sha="$2" version="$3" device="$4" delivery="${5-}" code asked="${fwGrantAsked-}"
     fwGrantLost=""
     [[ -n ${fwmaintenance-} ]] || return 0
     [[ $fwmaintenance == update && ${fwRecoveryProtocol-} == 1 ]] || return 1
@@ -208,8 +209,10 @@ fwGrantWrite() {
         [[ ${fwNvramScopeHash-} =~ ^[0-9a-f]{64}$ ]] || return 1
         request+="&nvramScopeHash=$fwNvramScopeHash"
     fi
+    fwGrantAsked=1
     code=$(fwMaintenanceRequest "$request" -o /dev/null) || code=000
     [[ $code != 000 ]] || fwGrantLost=1
+    [[ $code != 404 ]] || fwGrantAsked=$asked
     [[ $code == 204 ]]
 }
 
@@ -545,8 +548,6 @@ fwCabGet() {
 fwInstall() {
     dots "Installing the update"
     fwGrantDenied=""
-    # Set before the request: the server can give the grant and the reply be lost.
-    fwGrantAsked=1
     if ! fwGrantWrite "${1##*/}" "${3-}" "${4-}" "$2" "${5-}"; then
         echo "Skipped"
         fwGrantDenied=1
@@ -905,7 +906,7 @@ $1"
 #   fwReport        what did not work, one line each, for the log of a deploy or
 #                   of a temporary update
 #                   (fogproject#3147); empty when nothing went wrong
-#   fwGrantAsked    a write grant was requested, so the server can have given it
+#   fwGrantAsked    the server gave a write grant, or can have given one
 #
 # A Firmware Update task prompts, then reboots on fwRebootNow (fwReboot). A
 # deploy reboots on fwCapsuleStaged before it images, and stops on fwEspBusy:

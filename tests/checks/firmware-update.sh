@@ -1815,7 +1815,8 @@ note 'a temporary update that used its grant does not check out as refused' "$wh
 
 STAYS_OPEN="The maintenance task stays open. Start this computer from the network again, so FOG can check the firmware."
 # No scan works, so the readback has nothing to send. Without a grant request
-# the task ends as refused. After a request it stays open: its reply can be lost.
+# the task ends as refused, and so it does after a refused request. After any
+# other request it stays open: the server can have given the grant.
 maintenance_update
 FAKE_SCAN_RC=1
 run_fwu update
@@ -1837,7 +1838,14 @@ for grant in 404 lost; do
     [[ $OUT != *"$not"* ]] || why="${why:+$why; }it says '$not'"
     note "a write grant with the reply '$grant' gets its own reason" "$why"
 done
-for grant in 404 lost ""; do
+maintenance_update
+FAKE_GRANT=404 FAKE_RESCAN_RC=1
+run_fwu update
+why=$(refused_checkout)
+[[ $(grants) -eq 1 && $OUT == *"Firmware readback unavailable: "* ]] || why="${why:+$why; }$(grants) grants, or the readback had a scan"
+[[ $OUT != *"$STAYS_OPEN"* && ! -e $SANDBOX/tmp/fog.unfinished ]] || why="${why:+$why; }it says that the task stays open"
+note 'the last scan fails after the server refused the write: the task checks out as refused' "$why"
+for grant in lost ""; do
     maintenance_update
     FAKE_GRANT=$grant FAKE_RESCAN_RC=1
     run_fwu update; rc=$?
