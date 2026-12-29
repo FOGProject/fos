@@ -28,6 +28,15 @@ expect() {
 echo clean > "$md/array_state"
 echo idle > "$md/sync_action"
 expect 'before capture' clean
+for start in read-auto readonly; do
+    echo "$start" > "$md/array_state"
+    rm -f "$md/resync_start"
+    expect 'before deployment' clean
+    echo none > "$md/resync_start"
+    expect 'before deployment' clean
+    echo 0 > "$md/resync_start"
+    expect 'before deployment' dirty
+done
 echo active > "$md/array_state"
 expect 'before deployment' dirty
 echo active-idle > "$md/array_state"

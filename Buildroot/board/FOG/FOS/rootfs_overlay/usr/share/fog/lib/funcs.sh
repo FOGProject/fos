@@ -5155,6 +5155,12 @@ reportRaidState() {
         state=$(cat "$md/array_state" 2>/dev/null) || state=unknown
         case $state in
             active|active-idle|write-pending) state=dirty ;;
+            # Not written to since its start. mdadm leaves a clean Intel volume in
+            # read-auto. A number in resync_start is a synchronization that waits.
+            readonly|read-auto)
+                state=clean
+                [[ $(cat "$md/resync_start" 2>/dev/null) == [0-9]* ]] && state=dirty
+                ;;
             '') state=unknown ;;
         esac
         action=$(cat "$md/sync_action" 2>/dev/null) || action=
@@ -5205,6 +5211,28 @@ mdHolders() {
     local h
     for h in /sys/block/"${1##*/}"/holders/md*; do
         [[ -e $h ]] && echo "${h##*/}"
+    done
+}
+# An external metadata volume names its container as /mdN/member, or
+# -mdN/member when the metadata handler must leave the volume read-only.
+# Only IMSM containers need this deploy check.
+verifyRaidMdmon() {
+    local disk metadata container pid mdmon
+    for disk in "$@"; do
+        metadata=$(cat "/sys/block/${disk##*/}/md/metadata_version" 2>/dev/null) || continue
+        [[ $metadata =~ ^external:[/-](md[0-9]+)/[0-9]+$ ]] || continue
+        container=${BASH_REMATCH[1]}
+        # mdadm starts no mdmon for a RAID0 volume: it has no copy to repair.
+        [[ $(cat "/sys/block/${disk##*/}/md/level" 2>/dev/null) == raid0 ]] && continue
+        [[ $(cat "/sys/block/$container/md/metadata_version" 2>/dev/null) == external:imsm ]] || continue
+
+        # Use the PID mdmon publishes for this container, like mdadm does.
+        mdmon=$(type -P mdmon) || mdmon=
+        pid=$(cat "/run/mdadm/$container.pid" 2>/dev/null) || pid=
+        if [[ ! $pid =~ ^[1-9][0-9]{0,9}$ ||
+              -z $mdmon || ! /proc/$pid/exe -ef $mdmon ]] || ! kill -0 "$pid" 2>/dev/null; then
+            handleError "Cannot deploy to Intel IMSM RAID volume $disk: mdmon is not running for container /dev/$container. Imaging has not written to the target. Restart FOS and check the RAID assembly before retrying."
+        fi
     done
 }
 # Prints the PCI address of each Intel controller in RAID mode (PCI class
