@@ -829,6 +829,28 @@ why=""
 [[ ! -e $MARKER ]] || why="${why:+$why; }the marker is still on the ESP"
 note "second pass, version changed: Done, not staged again, marker removed, the task completes" "$(join_why "$why" "$(no_reboot_completes)")"
 
+# 21b. A release with zeros in front of a section. LVFS names a ThinkPad P53 BIOS
+# 0.2.01, and the computer reports 0.2.1 after the restart (fos#319). $1 is the
+# VersionFormat, $2 what the computer reports, $3 the expected result line.
+zeros_case() {
+    local why=""
+    reset
+    host_windows
+    setcod
+    jq --arg f "$1" '.Devices |= map(if .Plugin == "uefi_capsule" then .Version = "0.2.0" | .VersionFormat = $f | .Releases |= map(if .Version == "1.2.4" then .Version = "0.2.01" else . end) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    run_fwu
+    [[ $(cat "$MARKER" 2>/dev/null) == "$CAPSULE_ID 0.2.01" ]] || why="the marker is '$(cat "$MARKER" 2>/dev/null)'"
+    next_boot not
+    echo "$CAPSULE_ID $2" >> "$SANDBOX/applied.list"
+    run_fwu
+    [[ $OUT == *"   System Firmware  $3"* ]] || why="${why:+$why; }the result is '$(grep "   System Firmware  " <<< "$OUT")'"
+    note "second pass, release 0.2.01, $2 as $1: ${3##*  }" "$(join_why "$why" "$(no_reboot_completes)")"
+}
+zeros_case triplet 0.2.1 "0.2.1  Done"
+zeros_case triplet 0.2.0 "0.2.0 -> 0.2.01  failed: the firmware did not apply the capsule"
+zeros_case triplet 0.2.10 "0.2.10 -> 0.2.01  failed: the firmware did not apply the capsule"
+zeros_case plain 0.2.1 "0.2.1 -> 0.2.01  failed: the firmware did not apply the capsule"
+
 # 22. The second pass, the capsule not applied: failed, not staged again,
 # marker removed, the task completes.
 reset
