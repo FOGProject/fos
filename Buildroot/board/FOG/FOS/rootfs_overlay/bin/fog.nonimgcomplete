@@ -1,5 +1,11 @@
 #!/bin/bash
-echo " * Task Complete"
+# fog.fwupdate sets fwUnwritten when a temporary update was refused. The server
+# then ends the task as failed, not as complete. An older server ignores it.
+if [[ -n ${fwUnwritten-} ]]; then
+    echo " * This computer was not updated."
+else
+    echo " * Task Complete"
+fi
 [[ ! -z $1 ]] && mactosend="$1" || mactosend="$mac"
 count=0
 res=""
@@ -12,7 +18,7 @@ while [[ $res != "##" ]]; do
     # not even the empty "Error returned:" its sibling managed -- so eleven
     # attempts could go by with no clue why. Same reporting as fog.imgcomplete
     # now; see fogproject GH-1380.
-    callServer "${web}service/Post_Wipe.php" "sysuuid=${sysuuid}&mac=$mactosend$(firmwareMaintenanceProof)"
+    callServer "${web}service/Post_Wipe.php" "sysuuid=${sysuuid}&mac=$mactosend$(firmwareMaintenanceProof)${fwUnwritten:+&unwritten=$fwUnwritten}"
     res="$serverBody"
     [[ $res == "##" ]] && break
     echo "Failed"

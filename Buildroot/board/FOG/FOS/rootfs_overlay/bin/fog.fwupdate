@@ -64,9 +64,10 @@ if [[ ${fwmaintenance-} == verify ]]; then
 fi
 fwCheckIn "$@"
 fwRunUpdates
-# The server can end a temporary update as complete when nothing was written, so
-# its task log has to say that, and why. reportToServer expands backslashes, so
+# The task log has to say when a temporary update wrote nothing, and why. This
+# goes first, while the task is active. reportToServer expands backslashes, so
 # they are doubled.
+fwUnwritten=""
 fwReport=${fwReport%$'\n'}
 if [[ ${fwmaintenance-} == update && -n $fwReport ]]; then
     if [[ -z ${fwWriteGranted-} ]]; then
@@ -105,6 +106,9 @@ if [[ ${fwmaintenance-} == update ]]; then
     fwMaintenanceReadback && exit 0
     # Only an explicit no-grant reply allows a regular checkout.
     [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] || exit 1
+    # An update was refused, so the task must not end as complete. With nothing
+    # to update the report is empty, and complete is right.
+    [[ -z $fwReport ]] || fwUnwritten=refused
 fi
 . /bin/fog.nonimgcomplete
 # The deploy before this update left its own answer in /tmp/shutdown.fog. The

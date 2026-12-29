@@ -148,8 +148,14 @@ error, the patch removes only what this run wrote.
 The server gives one write grant, so FOS finds each refusal before it asks.
 `fwNvramPrepare` in `fwupd-nvram.sh` verifies the Authenticode signature of the
 helper against the server's certificate and compares the signed hash with the
-file. `fwNvramCheck` then runs the staging with `FWUPD_FOS_CHECK_ONLY`. Each
-refusal is a skip with its reason.
+file. `fwNvramCheck` then runs the staging with `FWUPD_FOS_CHECK_ONLY`. Both
+runs use one call, `fwNvramInstall`. Each refusal is a skip with its reason.
+
+A refused update does not end as complete. FOS first sends the reason to the
+task log. When no grant was used, the checkout (`Post_Wipe.php`) then carries
+`unwritten=refused`, and Core ends the task as failed. An older Core ignores the
+field and ends the task as complete. A task with nothing to update has no reason
+to send and ends as complete.
 
 An earlier task can leave a boot entry, an update variable or a folder.
 `fwNvramLeftovers` names each one in the task log and says how to clear it. It

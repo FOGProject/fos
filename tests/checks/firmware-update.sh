@@ -157,7 +157,11 @@ sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     -e "s#\. /usr/share/fog/lib/fwupd-nvram\.sh#. $SANDBOX/fwupd-nvram.sh#" \
     -e "s#\. /bin/fog\.nonimgcomplete#. $SANDBOX/nonimgcomplete.sh#g" \
     "$FWU" > "$SANDBOX/fog.fwupdate"
-echo 'echo "COMPLETE" >> "$SANDBOX/complete.marker"' > "$SANDBOX/nonimgcomplete.sh"
+# The real checkout, and a mark that it ran.
+{
+    echo 'echo "COMPLETE" >> "$SANDBOX/complete.marker"'
+    cat "$OVERLAY/bin/fog.nonimgcomplete"
+} > "$SANDBOX/nonimgcomplete.sh"
 
 STUBBIN="$SANDBOX/bin"
 FWBIN="$SANDBOX/fwbin"
@@ -191,6 +195,10 @@ case $url in
         n=$(grep -c 'Pre_Stage1.php' "$SANDBOX/curl.log")
         body="##@GO"
         [[ -n $FAKE_CHECKIN_N && $n -le $FAKE_CHECKIN_N ]] && body="$FAKE_CHECKIN_BODY" ;;
+    *service/Post_Wipe.php)
+        # The first FAKE_WIPE_N checkouts fail.
+        n=$(grep -c 'Post_Wipe.php' "$SANDBOX/curl.log")
+        [[ -n $FAKE_WIPE_N && $n -le $FAKE_WIPE_N ]] && { body="Service Unavailable" code=503; } ;;
     *service/firmware.php)
         # Each post's body is kept, in order: fwpost.1, fwpost.2 (the offered
         # releases, then the end-of-task post). FAKE_FW_CODE answers them all
@@ -432,7 +440,7 @@ reset() {
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
     FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL="" FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY=""
     FAKE_NODE_RC="" FAKE_NODE_CODE="" KARG_FWCACHEURL="" KARG_FWCACHEPIN="" FAKE_GRANT="" FAKE_DECISIONS=""
-    FAKE_NVRAM_TASK="" FAKE_NO_SCOPE="" FAKE_NO_CHECK="" FAKE_MODIFY_BOOTORDER="" FAKE_STAGE_CUT="" FAKE_MOK="" NVTASK="" NVHASH=""
+    FAKE_WIPE_N="" FAKE_NVRAM_TASK="" FAKE_NO_SCOPE="" FAKE_NO_CHECK="" FAKE_MODIFY_BOOTORDER="" FAKE_STAGE_CUT="" FAKE_MOK="" NVTASK="" NVHASH=""
 }
 # The capsule device's Summary, as fwupd gives it for capsule on disk.
 setcod() {
@@ -476,7 +484,7 @@ run_fwu() {
             export web="$maintenanceWeb" fwmaintenance="$maintenance"
             export fogtoken="$(printf 'd%.0s' {1..64})"
         fi
-        export TMPDIR="$SANDBOX/tmp" FAKE_NVRAM_TASK FAKE_NO_SCOPE FAKE_NO_CHECK FAKE_MODIFY_BOOTORDER FAKE_STAGE_CUT FAKE_MOK
+        export TMPDIR="$SANDBOX/tmp" FAKE_WIPE_N FAKE_NVRAM_TASK FAKE_NO_SCOPE FAKE_NO_CHECK FAKE_MODIFY_BOOTORDER FAKE_STAGE_CUT FAKE_MOK
         [[ -z $NVTASK ]] || export fwnvramtask="$NVTASK"
         [[ -z $NVHASH ]] || export fwnvramhash="$NVHASH"
         bash "$SANDBOX/fog.fwupdate" < /dev/null 2>> "$SANDBOX/stderr.all"
@@ -1593,6 +1601,15 @@ grants() { grep -c 'action=grant' "$SANDBOX/curl.log"; }
 # The task log on the server: the text= of each line that FOS sent there.
 tasklog() { grep 'service/taskerror.php' "$SANDBOX/curl.args"; }
 CAPSULE_LINE="   System Firmware  1.2.3 -> 1.2.4  "
+# The checkout says that the update was refused, after the task log has the
+# reason, and the screen does not say that the task is complete.
+refused_checkout() {
+    local n=${1:-1} why=""
+    [[ $(grep -c 'service/Post_Wipe.php .*&fogtoken=d*&unwritten=refused$' "$SANDBOX/curl.log") -eq $n && $(grep -c 'Post_Wipe' "$SANDBOX/curl.log") -eq $n ]] || why="not $n checkouts with unwritten=refused"
+    grep -E 'text=This computer was not updated|Post_Wipe' "$SANDBOX/curl.args" | head -n 1 | grep 'text=' > /dev/null || why="${why:+$why; }the checkout came before the reason"
+    [[ $OUT == *" * This computer was not updated."* && $OUT != *"Task Complete"* ]] || why="${why:+$why; }the screen has the wrong end line"
+    echo "$why"
+}
 # The capsule was left out for reason $1, before a write grant.
 nvram_skipped() {
     local why=""
@@ -1601,7 +1618,7 @@ nvram_skipped() {
     [[ $(tasklog) == *"type=warning --data-urlencode text=This computer was not updated. No firmware was written:"*"System Firmware 1.2.3 -> 1.2.4: skipped: "*"$1"* ]] || why="${why:+$why; }the task log does not say that nothing was updated, and why"
     [[ ! -e $SANDBOX/nvram.log ]] || why="${why:+$why; }fwupd staged a capsule"
     [[ ! -e $SANDBOX/reboot.calls ]] || why="${why:+$why; }the host rebooted for a capsule"
-    join_why "$why" "$(nvram_unchanged)"
+    join_why "$why" "$(nvram_unchanged)" "$(refused_checkout)"
 }
 
 nvram_host
@@ -1692,6 +1709,8 @@ nvram_signed 'with two signatures, the first by the server,' fog fog other
 nvram_refuse() {
     local name="$1" reason="$2"
     nvram_host
+    # The server has no grant to verify.
+    FAKE_FW_CODE=409
     eval "$3"
     nvram_before
     run_fwu update
@@ -1733,7 +1752,38 @@ FAKE_GRANT=404 FAKE_FW_CODE=409
 run_fwu update
 why=""
 [[ $(grants) -eq 1 && ! -e $SANDBOX/nvram.log ]] || why="$(grants) grants, or fwupd staged a capsule"
-note 'NVRAM: a refused grant writes nothing' "$(join_why "$why" "$(nvram_unchanged)")"
+note 'NVRAM: a refused grant writes nothing' "$(join_why "$why" "$(nvram_unchanged)" "$(refused_checkout)")"
+
+# The end of the task on the server. Each retry of the checkout says it again.
+maintenance_update
+FAKE_GRANT=404 FAKE_FW_CODE=409 FAKE_WIPE_N=2
+run_fwu update
+note 'a refused temporary update says so in each retry of the checkout' "$(refused_checkout 3)"
+# plain_checkout <n>: n checkouts, and none says that an update was refused.
+plain_checkout() {
+    [[ $(grep -c 'Post_Wipe' "$SANDBOX/curl.log") -eq $1 ]] || echo "not $1 checkouts"
+    grep -q 'unwritten' "$SANDBOX/curl.log" && echo "the checkout says that an update was refused"
+    [[ $OUT != *"This computer was not updated"* ]] || echo "the screen says that nothing was updated"
+}
+maintenance_update
+jq 'del(.Devices[].Releases)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+FAKE_FW_CODE=409
+run_fwu update
+why=$(plain_checkout 1)
+[[ $OUT == *" * Task Complete"* && $(tasklog) == "" ]] || why="${why:+$why; }no complete line, or a warning in the task log"
+note 'a temporary update with nothing to update ends as complete' "$why"
+maintenance_update
+printf 'other bytes' > "$SANDBOX/cache/$NVME_CAB"
+run_fwu
+why=$(plain_checkout 1)
+[[ $OUT == *"failed: "* && $OUT == *" * Task Complete"* ]] || why="${why:+$why; }no failed device, or no complete line"
+note 'an ordinary firmware task with a failed device keeps its checkout' "$why"
+maintenance_update
+FAKE_FW_CODE=409 FAKE_AFTER=not
+run_fwu update; rc=$?
+why=$(plain_checkout 0)
+[[ $rc -eq 1 && $(grants) -eq 1 ]] || why="${why:+$why; }exit $rc, $(grants) grants"
+note 'a temporary update that used its grant does not check out as refused' "$why"
 
 nvram_host
 FAKE_STAGE_CUT=1
@@ -1752,7 +1802,7 @@ nvram_leftovers() {
     OLDHASH=$(printf 'https://fog.example/fog/|02:00:00:00:0e:11|41' | sha256sum | cut -d' ' -f1)
     mv "$EFIVARS/Boot0009-$NVGUID" "$EFIVARS/Boot0005-$NVGUID"
     rm -f "$EFIVARS/BootNext-$NVGUID" "$SANDBOX/curl.log" "$SANDBOX/curl.args" "$SANDBOX/nvram.log" "$SANDBOX/reboot.calls"
-    FAKE_NVRAM_TASK=42
+    FAKE_NVRAM_TASK=42 FAKE_FW_CODE=409
     nvram_before
 }
 # $1: a line of the task log that must be there.
