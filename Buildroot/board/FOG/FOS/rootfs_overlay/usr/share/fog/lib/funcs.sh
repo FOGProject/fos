@@ -5143,6 +5143,41 @@ assembleFirmwareRaid() {
         echo "Failed"
     fi
 }
+# Show the kernel's current md state for each selected RAID data volume.
+reportRaidState() {
+    local phase=$1 disk md level state action progress completed
+    shift
+    for disk in "$@"; do
+        md="/sys/block/${disk##*/}/md"
+        [[ -d $md ]] || continue
+        level=$(cat "$md/level" 2>/dev/null) || continue
+        [[ $level == raid[0-9]* ]] || continue
+        state=$(cat "$md/array_state" 2>/dev/null) || state=unknown
+        case $state in
+            active|active-idle|write-pending) state=dirty ;;
+            # Not written to since its start. mdadm leaves a clean Intel volume in
+            # read-auto. A number in resync_start is a synchronization that waits.
+            readonly|read-auto)
+                state=clean
+                [[ $(cat "$md/resync_start" 2>/dev/null) == [0-9]* ]] && state=dirty
+                ;;
+            '') state=unknown ;;
+        esac
+        action=$(cat "$md/sync_action" 2>/dev/null) || action=
+        case $action in
+            resync|recover|reshape|check|repair)
+                state="synchronizing ($action)"
+                completed=$(cat "$md/sync_completed" 2>/dev/null) || completed=
+                progress=$(awk '$1 ~ /^[0-9]+$/ && $2 == "/" && $3 ~ /^[0-9]+$/ &&
+                    NF == 3 && $3 > 0 && $1 <= $3 {printf "%d%%", 100 * $1 / $3}' <<< "$completed")
+                if [[ -n $progress && $(cat "$md/sync_action" 2>/dev/null) == "$action" ]]; then
+                    state="$state $progress"
+                fi
+                ;;
+        esac
+        printf ' * RAID %s for %s: %s\n' "$phase" "$disk" "$state"
+    done
+}
 # Prints the member disks of an md array, one /dev name per line. A member can be
 # a partition (sda1); it is printed as its whole disk (sda), each disk once.
 #

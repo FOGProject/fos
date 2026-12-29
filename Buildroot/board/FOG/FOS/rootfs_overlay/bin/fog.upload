@@ -375,8 +375,10 @@ findHDDInfo
 # Record the SMART health of the disks this capture reads. Never warns or stops a capture (#2354)
 if [[ $imgType == mpa ]]; then
     diskHealthCheck $disks
+    reportRaidState "before capture" $disks
 else
     diskHealthCheck "$hd"
+    reportRaidState "before capture" "$hd"
 fi
 echo " * Now FOG will attempt to capture the image using Partclone"
 debugPause

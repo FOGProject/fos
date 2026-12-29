@@ -391,8 +391,10 @@ checkImageFits
 # SMART health before anything is written. Always recorded; warns or stops only when the server sends diskcheck (#2354)
 if [[ $imgType == mpa ]]; then
     diskHealthCheck $disks
+    reportRaidState "before deployment" $disks
 else
     diskHealthCheck "$hd"
+    reportRaidState "before deployment" "$hd"
 fi
 # It can wait for a person, so it comes before the check of the chosen disk, and
 # before a multicast session starts
