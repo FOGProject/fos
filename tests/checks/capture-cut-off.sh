@@ -1,0 +1,209 @@
+#!/bin/bash
+#
+# Assertion harness for the recovery record of a resizable capture (ADR-0033,
+# fos#360): writeSourceRecord(), restoreCutCapture() and what uses them.
+#
+#   tests/checks/capture-cut-off.sh   # run all cases, exit non-zero on any failure
+#
+# The disk is an image file, and sfdisk, dd and gzip are the real ones. A cut is a
+# new shell: nothing of the first one is left but the disk. The file systems are
+# not real here: growSourceBackOnError() only logs which ones it gets.
+# Set OVERLAY to a rootfs_overlay folder to test other code.
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OVERLAY="${OVERLAY:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
+LIB="$OVERLAY/usr/share/fog/lib"
+[[ -f $LIB/partition-funcs.sh ]] || { echo "ERROR: cannot find partition-funcs.sh under $LIB" >&2; exit 2; }
+PATH="$PATH:/usr/sbin:/sbin"
+for t in sfdisk gzip sha256sum flock; do
+    command -v $t >/dev/null || { echo "ERROR: $t is not installed" >&2; exit 2; }
+done
+WORK="$(mktemp -d)" || exit 1
+trap 'rm -rf "$WORK"' EXIT
+DISK="$WORK/disk.img"
+sed "s#/tmp/#$WORK/tmp/#g; s#/usr/share/fog/lib#$LIB#g" "$LIB/partition-funcs.sh" > "$WORK/partition-funcs.sh"
+sed "s#/tmp/#$WORK/tmp/#g" "$LIB/funcs.sh" | awk '/^saveGRUB\(\) \{/,/^\}/' > "$WORK/saveGRUB.sh"
+
+PASS=0
+FAIL=0
+check() {
+    if [[ $2 -eq 0 ]]; then echo "ok    $1"; PASS=$((PASS + 1)); else echo "FAIL  $1"; FAIL=$((FAIL + 1)); fi
+}
+# fos <commands>: one boot of FOS. The disk stays, the memory does not.
+fos() {
+    rm -rf "$WORK/tmp" "$WORK/images"
+    mkdir -p "$WORK/tmp" "$WORK/images"
+    (
+        disk="$DISK"
+        . "$WORK/partition-funcs.sh"
+        . "$WORK/saveGRUB.sh"
+        handleError() { echo "ERROR: $1"; exit 1; }
+        captureFileFailed() { handleError "$1"; }
+        debugPause() { :; }
+        udevadm() { :; }
+        runPartprobe() { :; }
+        isReadOnlyDisk() { [[ -n $FASTSTART ]]; }
+        # As after a grow that worked
+        growSourceBackOnError() { echo "GROW$shrunkParts" | sed "s#$disk##g"; growBackFailed="$GROWFAIL"; shrunkParts=""; }
+        getPartitions() { parts=1; }
+        sectorsToBlocks() { echo $(($1 * $2 / 512)); }
+        MBRFileName() { mbrfilename="$WORK/images/d1.mbr"; }
+        hasGrubFileName() { hasgrubfilename="$WORK/images/d1.has_grub"; }
+        # What saveOriginalPartitions leaves
+        start() {
+            sourceTableFile="$WORK/tmp/original.partitions"
+            saveLocalTableCopy "$disk" "$sourceTableFile"
+            sourceTableDisk="$disk"
+        }
+        # change <sed expression>: writes the table with a change, as a shrink or a move does
+        change() { sfdisk -d "$disk" 2>/dev/null | sed "$1" > "$WORK/tmp/change"; applySfdiskPartitions "$disk" "$WORK/tmp/change"; }
+        # As change, but the power fails before sfdisk writes
+        planned() { sfdisk -d "$disk" 2>/dev/null | sed "$1" > "$WORK/tmp/change"; writeSourceRecord "$WORK/tmp/change"; }
+        eval "$1"
+    ) > "$WORK/out" 2>&1
+}
+table() { sfdisk -d "$DISK" 2>/dev/null; }
+gap() { dd if="$DISK" bs=512 skip=2016 count=32 2>/dev/null | tr -d '\0' | wc -c; }
+fresh() {
+    rm -f "$DISK"
+    truncate -s 4G "$DISK"
+    if [[ $1 == dos ]]; then
+        printf 'label: dos\nstart=2048, size=204800, type=7, bootable\nstart=206848, size=6000000, type=7\nstart=6209536, size=1000000, type=27\n'
+    else
+        printf 'label: gpt\nstart=2048, size=204800, type=U, name="EFI: a, b"\nstart=206848, size=6000000, type=L, name="root"\nstart=6209536, size=1000000, type=L\n'
+    fi | sfdisk "$DISK" >/dev/null 2>&1
+    table > "$WORK/before"
+}
+restored() { [[ $(table) == "$(cat "$WORK/before")" ]]; }
+SHRINK='/img2 /s/size= *[0-9]*/size= 1000000/'
+MOVE='/img3 /s/start= *[0-9]*/start= 1206848/'
+# What a capture did when its power fails after the shrink
+CUT="start; noteShrunkPart \$disk'2:ntfs'; change '$SHRINK'"
+AGAIN='restoreCutCapture "$disk"; echo "RC $?"; restoreCutCapture "$disk"; echo "SECOND $?"'
+
+for label in gpt dos; do
+    fresh $label
+    fos "$CUT"
+    ! restored && [[ $(gap) -gt 0 ]]
+    check "$label: the cut leaves a small partition and a record" $?
+    fos "$AGAIN"
+    restored && grep -q '^RC 0' "$WORK/out" && grep -q '^GROW 2:ntfs$' "$WORK/out"
+    check "$label: the next capture puts the table back and grows the file system" $?
+    [[ $(gap) -eq 0 ]] && grep -q '^SECOND 1' "$WORK/out"
+    check "$label: the record is gone, and it happens one time" $?
+
+    fresh $label
+    fos "start; noteShrunkPart \$disk'2:ntfs'; planned '$SHRINK'"
+    fos "$AGAIN"
+    restored && grep -q '^GROW 2:ntfs$' "$WORK/out"
+    check "$label: a cut after the file system and before the table" $?
+
+    fresh $label
+    fos "$CUT; planned '$MOVE'"
+    fos "$AGAIN"
+    restored && grep -q '^RC 0' "$WORK/out"
+    check "$label: a cut before the next table is written" $?
+
+    fresh $label
+    fos "$CUT; noteShrunkPart \$disk'3:extfs'; change '$MOVE'"
+    fos "$AGAIN"
+    restored && grep -q '^GROW 2:ntfs 3:extfs$' "$WORK/out"
+    check "$label: a cut while a partition is moved" $?
+
+    # The write of the record itself is cut: slot 1 has turn 3, slot 0 turn 2
+    fresh $label
+    fos "$CUT; writeSourceRecord"
+    printf 'xxxx' | dd of="$DISK" bs=1 seek=$((2032 * 512 + 200)) conv=notrunc 2>/dev/null
+    fos "$AGAIN"
+    restored && grep -q '^RC 0' "$WORK/out" && [[ $(gap) -eq 0 ]]
+    check "$label: a record that was cut off itself" $?
+
+    fresh $label
+    fos "$CUT"
+    table | sed '/img2 /s/size= *[0-9]*/size= 2000000/' | sfdisk "$DISK" >/dev/null 2>&1
+    table > "$WORK/changed"
+    fos "$AGAIN"
+    [[ $(table) == "$(cat "$WORK/changed")" && $(gap) -eq 0 ]] && grep -q '^RC 1' "$WORK/out" && ! grep -q GROW "$WORK/out"
+    check "$label: a partition that somebody changed after the cut stays" $?
+
+    fresh $label
+    fos "$CUT"
+    table > "$WORK/changed"
+    FASTSTART=1 fos "$AGAIN"
+    [[ $(table) == "$(cat "$WORK/changed")" && $(gap) -gt 0 ]] && grep -q '^RC 1' "$WORK/out" && grep -q 'Fast Startup' "$WORK/out"
+    check "$label: Windows used Fast Startup: no write, and the record stays" $?
+
+    fresh $label
+    fos "$CUT"
+    GROWFAIL=1 fos "$AGAIN"
+    restored && [[ $(gap) -gt 0 ]]
+    check "$label: a file system that does not grow keeps the record" $?
+
+    fresh $label
+    fos "$CUT"
+    mv "$DISK" "$WORK/other.img"
+    DISK="$WORK/other.img" fos "$AGAIN"
+    mv "$WORK/other.img" "$DISK"
+    restored && grep -q '^GROW 2:ntfs$' "$WORK/out"
+    check "$label: the disk has another name now" $?
+
+    fresh $label
+    fos "$CUT; saveGRUB \$disk 1 $WORK/images"
+    [[ $(gap) -gt 0 && $(stat -c %s "$WORK/images/d1.mbr") -eq 1048576 ]] && ! grep -qa FOGCAPTURE1 "$WORK/images/d1.mbr" && cmp -s -n $((2016 * 512)) "$DISK" "$WORK/images/d1.mbr"
+    check "$label: the image does not get the record" $?
+
+    fresh $label
+    head -c $((2047 * 512)) "$DISK" | md5sum > "$WORK/md5"
+    fos "$CUT; sfdisk \$disk < \$sourceTableFile; dropSourceRecord \$disk"
+    [[ $(gap) -eq 0 ]] && restored
+    check "$label: the end of a capture empties the place" $?
+
+    fresh $label
+    fos "$CUT; sfdisk \$disk < \$sourceTableFile; finishSourceRecordOnError"
+    [[ $(gap) -eq 0 ]]
+    check "$label: an error that put everything back empties the place" $?
+    fos "$CUT; finishSourceRecordOnError"
+    [[ $(gap) -gt 0 ]]
+    check "$label: an error that did not put the table back keeps the record" $?
+
+    fresh $label
+    printf 'boot loader' | dd of="$DISK" bs=512 seek=2040 conv=notrunc 2>/dev/null
+    fos "$CUT; saveGRUB \$disk 1 $WORK/images"
+    [[ $(gap) -eq 11 ]] && grep -q 'no room' "$WORK/out" && cmp -s -n 1048576 "$DISK" "$WORK/images/d1.mbr"
+    check "$label: data before the first partition stays, and the capture goes on" $?
+    fos "$AGAIN"
+    [[ $(gap) -eq 11 ]] && grep -q '^RC 1' "$WORK/out"
+    check "$label: no record: the next capture changes nothing" $?
+
+    # A deploy of the image writes another table
+    fresh $label
+    fos "$CUT"
+    fos 'dropSourceRecord "$disk"'
+    [[ $(gap) -eq 0 ]]
+    check "$label: a deploy removes the record" $?
+done
+
+# A disk that starts at sector 34 or 63, with sectors of 4096 bytes, or without partitions
+place() { bash -c ". '$WORK/partition-funcs.sh'; sourceRecordPlace"; }
+[[ -z $(printf 'label: gpt\nfirst-lba: 34\nsector-size: 512\n/dev/sda1 : start= 64, size= 9\n' | place) ]]
+check "GPT with a partition at sector 64: no place" $?
+[[ $(printf 'label: dos\nsector-size: 512\n/dev/sda1 : start= 63, size= 9\n' | place) == 15872 ]]
+check "MBR with a partition at sector 63: right before it" $?
+[[ $(printf 'label: gpt\nfirst-lba: 6\nsector-size: 4096\n/dev/sda1 : start= 256, size= 9\n' | place) == 1032192 ]]
+check "sectors of 4096 bytes" $?
+[[ $(printf 'label: gpt\nfirst-lba: 34\nsector-size: 512\n/dev/sda1 : start= 999999, size= 9\n/dev/sda2 : start= 500000, size= 9\n' | place) == 1032192 ]]
+check "a first partition far away: before 1 MiB" $?
+[[ -z $(printf 'label: gpt\n' | place) ]]
+check "no partitions: no place" $?
+
+# The hybrid MBR
+fresh gpt
+HEX=$(printf 'ab%.0s' {1..64})
+fos "start; printf 'disk=%s\ntable=%s\n' \$disk $HEX > \$(hybridSourceRecordFile 1); writeSourceRecord; noteShrunkPart \$disk'2:ntfs'; change '$SHRINK'"
+fos "$AGAIN"
+[[ $(dd if="$DISK" bs=1 skip=446 count=64 2>/dev/null | od -An -v -tx1 | tr -d ' \n') == "$HEX" ]] && grep -q '^GROW 2:ntfs$' "$WORK/out"
+check "a hybrid MBR is put back" $?
+
+echo "----"
+echo "$PASS passed, $FAIL failed"
+[[ $FAIL -eq 0 ]]
