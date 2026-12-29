@@ -5174,6 +5174,8 @@ verifyRaidMdmon() {
         metadata=$(cat "/sys/block/${disk##*/}/md/metadata_version" 2>/dev/null) || continue
         [[ $metadata =~ ^external:[/-](md[0-9]+)/[0-9]+$ ]] || continue
         container=${BASH_REMATCH[1]}
+        # mdadm starts no mdmon for a RAID0 volume: it has no copy to repair.
+        [[ $(cat "/sys/block/${disk##*/}/md/level" 2>/dev/null) == raid0 ]] && continue
         [[ $(cat "/sys/block/$container/md/metadata_version" 2>/dev/null) == external:imsm ]] || continue
 
         # Use the PID mdmon publishes for this container, like mdadm does.

@@ -68,6 +68,10 @@ allowed n /dev/md0 ''
 allowed mps /dev/md121 ''
 blocked dd /dev/md126 ''             # mdmon belongs to a different container
 blocked mpa /dev/sda '/dev/sda /dev/md126'
+echo raid0 > "$SANDBOX/sys/block/md126/md/level"
+allowed dd /dev/md126 ''             # mdadm starts no mdmon for a RAID0 volume
+echo raid1 > "$SANDBOX/sys/block/md126/md/level"
+blocked dd /dev/md126 ''
 monitor md127
 allowed mps /dev/md126 ''
 allowed mpa /dev/sda '/dev/sda /dev/md126'
