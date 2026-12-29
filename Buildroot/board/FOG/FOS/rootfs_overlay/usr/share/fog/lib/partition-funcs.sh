@@ -1014,9 +1014,26 @@ gptEntriesAtUsualPlace() {
     [[ $(od -An -tu8 -j $((${ss:-512} + 72)) -N 8 "$1" 2>/dev/null | tr -d ' ') == 2 ]]
 }
 #
+# Is there a file system, a volume group or an encrypted volume at a place of a disk?
+# A place that cannot be read counts as yes. blkid prints nothing when it finds two
+# signatures, for example a new NTFS over an old btrfs, so each type is asked alone.
+#
+# $1 : disk
+# $2 : byte
+#
+dataAt() {
+    local type=""
+    dd if=$1 of=/dev/null bs=512 skip=$(($2 / 512)) count=256 >/dev/null 2>&1 || return 0
+    for type in "" ntfs exfat vfat ext2 ext3 ext4 xfs btrfs f2fs swap crypto_LUKS LVM2_member BitLocker apfs hfsplus; do
+        [[ -z $(blkid -p ${type:+-n $type} -u filesystem,raid,crypto,other -s TYPE -o value -O $2 "$1" 2>/dev/null) ]] || return 0
+    done
+    return 1
+}
+#
 # Prints the partitions of a disk that are not where the original table has them, and
-# that have a file system there: number and original start. A capture moves only the
-# entry, so somebody wrote that file system after the cut.
+# that have data there: the number, and "new" or "both". A capture moves only the
+# entry, so with a real cut the data is still at the original place, and nothing is
+# at the new one. "both" means that nobody can tell which data is the right one.
 #
 # $1 : disk
 # $2 : file with its table now, from sfdisk -d
@@ -1027,8 +1044,10 @@ movedPartsWithData() {
     local start=""
     local was=""
     local ss=$(awk '$1 == "sector-size:" {print $2}' "$2")
+    ss=${ss:-512}
     while read -r number start was; do
-        [[ -z $(blkid -p -u filesystem,raid,crypto -s TYPE -o value -O $((start * ${ss:-512})) "$1" 2>/dev/null) ]] || echo "$number $was"
+        dataAt "$1" $((start * ss)) || continue
+        dataAt "$1" $((was * ss)) && echo "$number both" || echo "$number new"
     done < <(awk '
         $2 != ":" {next}
         {n = $1; sub(/^.*[^0-9]/, "", n); s = $0; sub(/^[^=]*= */, "", s); s += 0}
@@ -1273,8 +1292,6 @@ restoreCutCapture() {
     local entry=""
     local hybrid=""
     local moved=""
-    local number=""
-    local was=""
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -n $cutCaptureDone ]] && return 1
     cutCaptureDone=1
@@ -1292,16 +1309,20 @@ restoreCutCapture() {
         clearSourceRecord "$disk" "$at"
         return 1
     fi
+    sourceRecordPart $newest original | awk -v d="$disk" -v p="$(partitionName "$disk" "")" '
+        $1 == "device:" {print "device: " d; next}
+        $2 == ":" {print p $0; next}
+        {print}' > /tmp/source-record.table
     # The entries are the same, but a moved partition got new data: a deploy of only
     # that partition, or a format
-    sourceRecordPart $newest original > /tmp/source-record.original
-    moved=$(movedPartsWithData "$disk" /tmp/source-record.now /tmp/source-record.original)
+    moved=$(movedPartsWithData "$disk" /tmp/source-record.now /tmp/source-record.table)
+    if [[ $moved == *both* ]]; then
+        entry=$(partitionName "$disk" "$(awk '$2 == "both" {print $1; exit}' <<< "$moved")")
+        handleError "An earlier capture of $disk was cut off while $entry was moved, and there is data at the old and at the new place of $entry. FOS cannot tell which is right, so it changed nothing.\n   Start a debug capture task and run this fog command once: fog\n   After this message, for the partitions as they were before that capture: sfdisk $disk < /tmp/source-record.table\n   Or, to keep the partitions as they are now: dd if=/dev/zero of=$disk bs=512 seek=$((at / 512)) count=$((sourceRecordSlot / 256))\n   Then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
     if [[ -n $moved ]]; then
         echo " * An earlier capture of $disk was cut off, but there is new data on a partition after that. FOS leaves the partitions as they are."
-        while read -r number was; do
-            echo "   Before that capture, $(partitionName "$disk" "$number") started at sector $was."
-        done <<< "$moved"
-        clearSourceRecord "$disk" "$(sourceRecordPlace < /tmp/source-record.now)"
+        clearSourceRecord "$disk" "$at"
         return 1
     fi
     # A clear key BitLocker partition is never in the record, and stays as it is
@@ -1311,10 +1332,7 @@ restoreCutCapture() {
     fi
     echo " * An earlier capture of $disk was cut off. FOS first puts the partitions back to their full size. Do not turn off this computer."
     sourceTableFile="/tmp/original.partitions"
-    sourceRecordPart $newest original | awk -v d="$disk" -v p="$(partitionName "$disk" "")" '
-        $1 == "device:" {print "device: " d; next}
-        $2 == ":" {print p $0; next}
-        {print}' > $sourceTableFile
+    cp /tmp/source-record.table $sourceTableFile
     sourceTableDisk="$disk"
     sourceTableWritten=1
     restoreSourceTableOnError

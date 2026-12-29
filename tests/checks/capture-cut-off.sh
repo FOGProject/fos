@@ -197,18 +197,49 @@ fos "$CUT; finishSourceRecord \"\$disk\""
 [[ $(gap) -eq 0 ]]
 check "a capture that is done removes its own record" $?
 
-# Somebody put data on the moved partition: the table is the same, the data is new
+# Data at the moved place: the table is the one of the cut, so only the data can tell
+OLDP3=$((6209536 * 512))
+NEWP3=$((1206848 * 512))
+put() { mke2fs -q -t ext4 -F -E offset=$1 "$DISK" 100M >/dev/null 2>&1; }
 for label in gpt dos; do
-    fresh $label
-    fos "$CUT; noteShrunkPart \$disk'3:extfs'; change '$MOVE'"
-    table > "$WORK/moved"
-    mke2fs -q -t ext4 -F -E offset=$((1206848 * 512)) "$DISK" 100M >/dev/null 2>&1
+    cutmove() { fresh $label; fos "$CUT; noteShrunkPart \$disk'3:extfs'; change '$MOVE'"; table > "$WORK/moved"; }
+    cutmove; put $OLDP3
     fos "$AGAIN"
-    [[ $(table) == "$(cat "$WORK/moved")" ]] && grep -q 'new data on a partition' "$WORK/out" && ! grep -q GROW "$WORK/out"
-    check "$label: new data on a moved partition stays" $?
-    grep -q '3 started at sector 6209536' "$WORK/out" && [[ $(gap) -eq 0 ]]
-    check "$label: ... and the message has the old place" $?
+    restored && grep -q '^RC 0' "$WORK/out"
+    check "$label: data only at the old place: a cut, so it is put back" $?
+    cutmove; put $NEWP3
+    fos "$AGAIN"
+    [[ $(table) == "$(cat "$WORK/moved")" && $(gap) -eq 0 ]] && grep -q 'new data on a partition' "$WORK/out" && ! grep -q GROW "$WORK/out"
+    check "$label: data only at the new place stays" $?
+    cutmove; put $OLDP3; put $NEWP3
+    fos "$AGAIN"
+    [[ $(table) == "$(cat "$WORK/moved")" && $(gap) -gt 0 ]] && grep -q '^ERROR: .*cannot tell which is right' "$WORK/out" && ! grep -q GROW "$WORK/out"
+    check "$label: data at both places: FOS stops, and changes nothing" $?
+    # The two commands of the message, as a person runs them
+    cp --sparse=always "$DISK" "$WORK/both"
+    grep -o 'sfdisk [^<\]* < [^\ ]*' "$WORK/out" | sed 's/$/ >\/dev\/null 2>\&1/' > "$WORK/cmd"
+    sh "$WORK/cmd"
+    fos "$AGAIN"
+    restored && grep -q '^RC 0' "$WORK/out"
+    check "$label: ... the first command puts the partitions back" $?
+    cp --sparse=always "$WORK/both" "$DISK"
+    fos "$AGAIN"
+    sh -c "$(grep -o 'dd if=/dev/zero [^\]*' "$WORK/out" | head -n 1) conv=notrunc" 2>/dev/null
+    [[ $(gap) -eq 0 ]]; ok=$?
+    fos "$AGAIN"
+    [[ $ok -eq 0 && $(table) == "$(cat "$WORK/moved")" ]] && grep -q '^RC 1' "$WORK/out"
+    check "$label: ... the second one keeps them as they are" $?
+    rm -f "$WORK/both"
 done
+# Two signatures at one place: blkid alone prints nothing for them
+fresh gpt; put $NEWP3
+printf '_BHRfS_M' | dd of="$DISK" bs=1 seek=$((NEWP3 + 65536 + 64)) conv=notrunc 2>/dev/null
+bash -c ". '$WORK/partition-funcs.sh'; dataAt '$DISK' $NEWP3"
+check "a new file system over the rest of an old one counts as data" $?
+bash -c ". '$WORK/partition-funcs.sh'; ! dataAt '$DISK' $OLDP3"
+check "an empty place does not" $?
+bash -c ". '$WORK/partition-funcs.sh'; dataAt /nonexistent 0"
+check "a place that cannot be read counts as data" $?
 
 # A slot whose write or removal was cut off still has its first sector
 for keep in "0 1" "0 9"; do

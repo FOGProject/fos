@@ -41,8 +41,16 @@ has a table that one of the slots knows.
 with the tables of the record. With any other table, somebody changed the disk after
 the cut, and FOS leaves the sizes alone and removes the record. The same table is not
 enough when an entry was moved: a deploy of one partition, or a format, writes new data
-at the moved place and changes no entry. So FOS also looks for a file system at each
-moved place. When there is one, it changes nothing, and prints where the partition was.
+at the moved place and changes no entry.
+FOS therefore looks for data at the old and at the new place of each moved entry:
+
+| Data at | Meaning | FOS |
+|---|---|---|
+| the old place only | the cut | puts the partitions back |
+| the new place only | new data | changes nothing, removes the record |
+| both | nobody can tell | stops, keeps the record, and prints one command for each choice |
+
+A place that cannot be read counts as data.
 
 **The repair comes after the checks of the source.** Windows can run between the cut
 and the next capture. With Fast Startup, FOS must not write (ADR-0029), so it says how
