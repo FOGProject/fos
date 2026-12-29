@@ -3,8 +3,9 @@
 ## Status
 
 Architecture reviewed for [FOS #318](https://github.com/FOGProject/fos/issues/318).
-The x64 helper build and isolated trust checks are available. Runtime capsule
-staging and task recovery still need end-to-end validation. The
+The x64 helper build and isolated trust checks are available. Two physical
+BIOS updates ran on the ThinkCentre M70q Gen 3 (see
+[Physical results](#physical-results)). The
 standalone firmware-maintenance flow is tracked in
 [FOG #3146](https://github.com/FOGProject/fogproject/issues/3146) and
 [Core PR #3182](https://github.com/FOGProject/fogproject/pull/3182).
@@ -133,15 +134,32 @@ behavior. The caller sets these variables:
 | `FWUPD_FOS_ONESHOT` | The text that names the transaction. Its SHA-256 names the folder `EFI/fog-fwupd/<hash>`. Unset or empty is off. |
 | `FWUPD_FOS_DIRECT_DB` | `1` says that the firmware `db` trusts the signed helper, so no shim is used. With any other value the shim is required. |
 | `FWUPD_UEFI_ESP_PATH` | The mount point of the ESP. The patch reads the partition values from the partition behind this mount, and refuses anything but a GPT ESP. |
+| `FWUPD_FOS_BOOTNEXT_TESTED` | `1` says that `BootNext` was tested on this exact model and BIOS version, so a device with the `modify-bootorder` quirk is accepted. `BootOrder` still does not change. With any other value the patch refuses that device. |
+| `FWUPD_FOS_CHECK_ONLY` | `1` runs every check of the staging and stops before the first write ([patch 0004](../../Buildroot/package/fwupd/0004-Check-the-FOS-transaction-without-a-write.patch)). The report metadata has `FosNvramCheckOnly` when the build knows this variable. |
 
 All checks run before the first write to the ESP or to an EFI variable. The
 patch refuses a pending `BootNext`, a missing `BootOrder`, a quirk that changes
-permanent `BootOrder`, a pending update of the same device, and a file with
-other content in the task folder. It skips a free boot slot that `BootOrder`
+permanent `BootOrder` on a model that was not tested, any fwupd update variable,
+and a file with other content in the task folder. It skips a free boot slot
+that `BootOrder`
 still names. The ESP is synced before `BootNext` is written. After a later
 error, the patch removes only what this run wrote.
 
-`fwNvramStage` in `fwupd-nvram.sh` calls this path after the write grant, and
+The server gives one write grant, so FOS finds each refusal before it asks.
+`fwNvramPrepare` in `fwupd-nvram.sh` verifies the Authenticode signature of the
+helper against the server's certificate and compares the signed hash with the
+file. `fwNvramCheck` then runs the staging with `FWUPD_FOS_CHECK_ONLY`. Each
+refusal is a skip with its reason.
+
+An earlier task can leave a boot entry, an update variable or a folder.
+`fwNvramLeftovers` names each one in the task log and says how to clear it. It
+removes nothing. Core reserves one network address for each task, so a start
+from another network card, or from another FOG server, can reach the staging
+while the earlier task waits for its check boot. The server's reply does not
+tell FOS about that task. An update variable that is left stops the new task
+before the grant.
+
+`fwNvramStage` calls the patched path after the write grant, and
 `fwNvramCleanup` removes the artifacts of the task. If the firmware added the
 boot entry to `BootOrder`, the cleanup takes only that number out, in one write,
 before it deletes the entry. It never leaves an empty `BootOrder`. Before the
@@ -153,8 +171,11 @@ FOS sends its hash as `nvramScopeHash` with the native write grant. Core
 stores it in the same grant and returns it as `fwnvramhash` alongside the
 original `fwnvramtask` and the fresh verification proof. Verification uses
 the recorded hash even if the server URL changed. A missing or malformed
-association, ambiguous matching entry, or foreign-only boot entry leaves the
-task open. A foreign entry beside the matching entry remains untouched.
+association or an ambiguous matching entry leaves the task open. A foreign
+entry always remains untouched. When it is the only entry, and no folder and no
+update variable of the recorded hash exist, it is a warning and the readback
+decides. When one of them does exist, the task stays open. Each stop names its
+cause in the task log.
 
 The `nvramScope` policy capability is required for new NVRAM staging. Older
 FOS can still use its original grant and verify on its original path. Use the
@@ -164,8 +185,34 @@ scope. Capsule-on-Disk uses the same grant and verification format as before.
 For the Lenovo BootNext-only probe, the signed helper's native
 `FWUPDATE_DEBUG_LOG` proves execution without an update variable or capsule.
 The OVMF firmware-db and Shim/MOK cases assert that the log reports no updates.
-The physical probe and the actual firmware-update qualification are separate
-open items. The `modify-bootorder` check stays in place.
+The latest rerun of the OVMF probe did not pass: it stopped before the firmware
+wrote to the serial port. The earlier OVMF results above are from before it.
+
+The `modify-bootorder` check stays in place for each computer but these, where
+the capsule-free probe passed. `fwNvramBootNextTested` compares the vendor, the
+machine type, the model and the BIOS version exactly, so another BIOS version
+needs its own probe.
+
+| Vendor | Machine type | Model | BIOS versions |
+| --- | --- | --- | --- |
+| LENOVO | 20QN | ThinkPad P53 | `N2NET65W (2.00 )` |
+| LENOVO | 11T3 | ThinkCentre M70q Gen 3 | `M43KT32A`, `M43KT33A` |
+
+## Physical results
+
+In the runs that finished, Secure Boot stayed on and `BootOrder` stayed the same.
+
+| Run | Computer | Result |
+| --- | --- | --- |
+| `BootNext` with no capsule, helper trusted by the firmware `db` | ThinkPad P53 | Passed |
+| `BootNext` with no capsule, helper started through the shim and MOK | ThinkCentre M70q Gen 3 | Passed |
+| `BootNext` with no capsule, two separate devices on M43KT33A | ThinkCentre M70q Gen 3 | Passed |
+| First write attempt | ThinkCentre M70q Gen 3 | Not staged. fwupd queued the device twice, and [patch 0003](../../Buildroot/package/fwupd/0003-Avoid-adding-the-explicit-install-device-twice.patch) corrects that. |
+| BIOS update M43KT33A to M43KT34A | ThinkCentre M70q Gen 3 | The BIOS was updated, and the same task resumed and cleaned up. Core then compared the versions wrongly, so the task stays `Failed`. |
+| Independent BIOS update with the corrected Core | ThinkCentre M70q Gen 3 | Passed. The task ended as `Complete`. |
+
+These runs are from before the signature check, the check-only run and patch
+0004.
 
 For the host-side OVMF probe, install QEMU, OVMF, python3-virt-firmware,
 sbsigntools, gdisk, dosfstools and mtools. Set `FOG_OVMF_LOG_DIR` to an
@@ -183,7 +230,8 @@ the Core installer. Use disposable test keys when generating fixtures.
 - [x] Implement native staging and the delivery-mode admission checks.
 - [x] Bind verification cleanup to the hash saved with the original grant.
 - [x] Complete paired regression and the OVMF cases.
+- [ ] Pass the rerun of the OVMF probe.
 - [ ] Complete CI on the follow-up heads.
-- [ ] Run the no-capsule BootNext probe on the P53 and M70q separately.
-- [ ] Qualify actual firmware updates on the same recorded Core/FOS pair.
+- [x] Run the no-capsule BootNext probe on the P53 and M70q separately.
+- [x] Qualify actual firmware updates on the M70q Gen 3.
 - [ ] Integrate the qualified revision and evidence into T13.
