@@ -896,7 +896,7 @@ fwRunUpdates() {
     local esp=/tmp/esp
     local marker=$esp/EFI/fog/fwupdate-staged
     local cod="(Updated via capsule-on-disk)"
-    local id version plugin devname devversion summary cab why state nowversion nowformat
+    local id version plugin devname devversion summary cab why state nowversion nowformat keepMarker=""
     local -a esps
     # Per device, by DeviceId: the name, the version before, the release chosen,
     # the result, and why an install did not give the new version. A capsule
@@ -1123,6 +1123,10 @@ fwRunUpdates() {
     # judges them again. fwVerdict is not used here: it calls UpdateState 4
     # "pending reboot", but after the reboot any version other than the target
     # means the firmware did not apply the capsule.
+    #
+    # Without the metadata fwupd reports the raw number of the version (131073
+    # for 0.2.1). The number has no known format then, so it proves nothing, and
+    # the marker stays as it does with no scan.
     if [[ -n $secondPass ]]; then
         for id in "${!fwMarked[@]}"; do
             if [[ -z ${fwName[$id]+x} ]]; then
@@ -1140,13 +1144,18 @@ fwRunUpdates() {
                 fwOld[$id]=$nowversion
                 fwNew[$id]=""
                 fwResult[$id]="Done"
+            elif [[ $nowformat == number && ${fwMarked[$id]} == *.* ]]; then
+                fwNew[$id]=${fwMarked[$id]}
+                fwOld[$id]=$nowversion
+                fwResult[$id]="not confirmed: no metadata after the reboot, run the task again"
+                keepMarker=1
             else
                 fwOld[$id]=${nowversion:-no version}
                 fwNew[$id]=${fwMarked[$id]}
                 fwResult[$id]="failed: the firmware did not apply the capsule"
             fi
         done
-        if [[ -n $fwScanFile ]]; then
+        if [[ -n $fwScanFile && -z $keepMarker ]]; then
             rm -f "$marker" 2>/dev/null || echo ' * Could not remove \EFI\fog\fwupdate-staged from the ESP'
         fi
     fi

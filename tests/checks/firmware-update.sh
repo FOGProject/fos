@@ -851,6 +851,40 @@ zeros_case triplet 0.2.0 "0.2.0 -> 0.2.01  failed: the firmware did not apply th
 zeros_case triplet 0.2.10 "0.2.10 -> 0.2.01  failed: the firmware did not apply the capsule"
 zeros_case plain 0.2.1 "0.2.1 -> 0.2.01  failed: the firmware did not apply the capsule"
 
+# 21c. The second pass with no metadata: fwupd shows the raw number, which proves
+# nothing. The marker stays, and the next run with the metadata says Done.
+reset
+host_windows
+setcod
+run_fwu
+rawfixture() {
+    jq --arg v "$1" --arg f "$2" '.Devices |= map(if .Plugin == "uefi_capsule" then .Version = $v | .VersionFormat = $f else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+}
+next_boot not
+rawfixture 16908292 number
+mv "$SANDBOX/cache/firmware.xml.zst" "$SANDBOX/firmware.kept"
+run_fwu
+why=""
+[[ $OUT == *"   System Firmware  16908292 -> 1.2.4  not confirmed: no metadata after the reboot, run the task again"* ]] || why="the result is '$(grep "   System Firmware  " <<< "$OUT")'"
+[[ -e $MARKER ]] || why="${why:+$why; }the marker is gone"
+next_boot not
+rawfixture 1.2.4 triplet
+mv "$SANDBOX/firmware.kept" "$SANDBOX/cache/firmware.xml.zst"
+run_fwu
+[[ $OUT == *"   System Firmware  1.2.4  Done"* && ! -e $MARKER ]] || why="${why:+$why; }the next run did not say Done and remove the marker"
+note "second pass without metadata: not confirmed, the marker stays, and the next run says Done" "$(join_why "$why" "$(no_reboot_completes)")"
+
+# 21d. The verdict of a device that needs no restart, with the same zeros.
+why=""
+for c in "0.2.1 0.2.01 triplet Done" "0.2.0 0.2.01 triplet failed" "0.2.1 0.2.01 plain failed" "0x10 0x010 hex failed" "0.2.1 0.2.01  failed"; do
+    IFS=' ' read -r now target format want <<< "$c"
+    [[ -n $want ]] || { want=$format; format=""; }
+    jq -n --arg v "$now" --arg f "$format" '{Devices: [{DeviceId: "d", Version: $v, VersionFormat: $f}]}' > "$SANDBOX/one.json"
+    got=$(bash -c '. "$1"; fwScanFile=$2; fwVerdict d "$3" ""' _ "$FWLIB" "$SANDBOX/one.json" "$target" 2>&1)
+    [[ $got == "$want"* ]] || why="${why:+$why; }$now for $target ($format) gives '$got'"
+done
+note "verdict without a restart: the sections are compared as numbers, plain and hex as text" "$why"
+
 # 22. The second pass, the capsule not applied: failed, not staged again,
 # marker removed, the task completes.
 reset
