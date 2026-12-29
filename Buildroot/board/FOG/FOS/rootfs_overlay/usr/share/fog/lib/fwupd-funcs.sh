@@ -895,7 +895,8 @@ $1"
 #   fwRebootNow     a capsule is staged and its marker is on the ESP
 #   fwCapsuleStaged a capsule is staged, with or without the marker
 #   fwEspBusy       /tmp/esp did not unmount
-#   fwReport        what did not work, one line each, for the log of a deploy
+#   fwReport        what did not work, one line each, for the log of a deploy or
+#                   of a temporary update
 #                   (fogproject#3147); empty when nothing went wrong
 #
 # A Firmware Update task prompts, then reboots on fwRebootNow (fwReboot). A

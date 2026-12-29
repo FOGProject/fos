@@ -64,6 +64,18 @@ if [[ ${fwmaintenance-} == verify ]]; then
 fi
 fwCheckIn "$@"
 fwRunUpdates
+# The server can end a temporary update as complete when nothing was written, so
+# its task log has to say that, and why. reportToServer expands backslashes, so
+# they are doubled.
+fwReport=${fwReport%$'\n'}
+if [[ ${fwmaintenance-} == update && -n $fwReport ]]; then
+    if [[ -z ${fwWriteGranted-} ]]; then
+        fwReport="This computer was not updated. No firmware was written:"$'\n'"$fwReport"
+    else
+        fwReport="Not every firmware update of this computer was done:"$'\n'"$fwReport"
+    fi
+    reportToServer warning "${fwReport//\\/\\\\}"
+fi
 if [[ -n ${fwNvramUnresolved-} || ( -n ${fwEspBusy-} && -n ${fwNvramAssets-} ) ]]; then
     echo " * EFI recovery is required. The maintenance task stays open."
     exit 1
