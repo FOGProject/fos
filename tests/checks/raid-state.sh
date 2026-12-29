@@ -7,7 +7,8 @@ SANDBOX="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
 
 sed -n '/^reportRaidState() {$/,/^}$/p' "$LIB/funcs.sh" |
-    sed "s#/sys/block/#$SANDBOX/sys/block/#g" > "$SANDBOX/funcs.sh"
+    sed -e "s#/sys/block/#$SANDBOX/sys/block/#g" \
+        -e "s#/tmp/fog-raid.log#$SANDBOX/fog-raid.log#g" > "$SANDBOX/funcs.sh"
 . "$SANDBOX/funcs.sh"
 
 md="$SANDBOX/sys/block/md126/md"
@@ -42,3 +43,21 @@ echo frozen > "$md/sync_action"
 expect 'before deployment' dirty
 rm "$md/array_state" "$md/sync_action"
 expect 'before capture' unknown
+[[ ! -e $SANDBOX/fog-raid.log ]]
+
+# The end-of-deployment observation reads the current state and never fails a task.
+echo clean > "$md/array_state"
+echo idle > "$md/sync_action"
+echo 0 > "$md/degraded"
+expect 'after deployment' clean
+[[ $(cat "$SANDBOX/fog-raid.log") == ' * RAID after deployment for /dev/md126: clean' ]]
+echo 1 > "$md/degraded"
+echo recover > "$md/sync_action"
+echo '50 / 100' > "$md/sync_completed"
+output=$(reportRaidState 'after deployment' /dev/sda /dev/md126)
+[[ $output == *'synchronizing (recover) 50%'* ]]
+[[ $output == *'WARNING: RAID array /dev/md126 is degraded after deployment'* ]]
+[[ $(tail -n 2 "$SANDBOX/fog-raid.log") == "$output" ]]
+rm "$md/degraded" "$SANDBOX/fog-raid.log"
+mkdir "$SANDBOX/fog-raid.log"      # log unavailable, output still succeeds
+expect 'after deployment' 'synchronizing (recover) 50%'

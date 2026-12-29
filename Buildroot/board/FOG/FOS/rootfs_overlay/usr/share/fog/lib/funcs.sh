@@ -5145,7 +5145,7 @@ assembleFirmwareRaid() {
 }
 # Show the kernel's current md state for each selected RAID data volume.
 reportRaidState() {
-    local phase=$1 disk md level state action progress completed
+    local phase=$1 disk md level state action progress completed line degraded warning
     shift
     for disk in "$@"; do
         md="/sys/block/${disk##*/}/md"
@@ -5169,7 +5169,20 @@ reportRaidState() {
                 fi
                 ;;
         esac
-        printf ' * RAID %s for %s: %s\n' "$phase" "$disk" "$state"
+        line=" * RAID $phase for $disk: $state"
+        printf '%s\n' "$line"
+        if [[ $phase == "after deployment" ]]; then
+            warning=
+            degraded=$(cat "$md/degraded" 2>/dev/null) || degraded=
+            if [[ $degraded =~ ^[1-9][0-9]*$ ]]; then
+                warning=" * WARNING: RAID array $disk is degraded after deployment ($degraded missing or failed members)."
+                printf '%s\n' "$warning"
+            fi
+            {
+                printf '%s\n' "$line"
+                if [[ -n $warning ]]; then printf '%s\n' "$warning"; fi
+            } 2>/dev/null >> /tmp/fog-raid.log || :
+        fi
     done
 }
 # Prints the member disks of an md array, one /dev name per line. A member can be
