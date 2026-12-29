@@ -897,7 +897,7 @@ $1"
 # runs after the caller's check-in: the scan, the installs, the staging of
 # capsules, the second pass after a capsule reboot, the results table and the
 # unmount of the ESP. It never reboots and always returns 0, whatever the
-# per-device results are. It sets four globals for the caller:
+# per-device results are. It sets five globals for the caller:
 #
 #   fwRebootNow     a capsule is staged and its marker is on the ESP
 #   fwCapsuleStaged a capsule is staged, with or without the marker
@@ -905,6 +905,7 @@ $1"
 #   fwReport        what did not work, one line each, for the log of a deploy or
 #                   of a temporary update
 #                   (fogproject#3147); empty when nothing went wrong
+#   fwGrantAsked    a write grant was requested, so the server can have given it
 #
 # A Firmware Update task prompts, then reboots on fwRebootNow (fwReboot). A
 # deploy reboots on fwCapsuleStaged before it images, and stops on fwEspBusy:

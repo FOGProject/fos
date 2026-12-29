@@ -41,6 +41,12 @@
 # is never staged twice and the second pass never reboots.
 . /usr/share/fog/lib/funcs.sh
 . /usr/share/fog/lib/fwupd-funcs.sh
+# The task stays open. S99fog does not get the exit status, so the file tells
+# it not to call the task complete.
+fwLeaveOpen() {
+    touch /tmp/fog.unfinished 2>/dev/null
+    exit 1
+}
 clearScreen
 displayBanner
 
@@ -57,13 +63,10 @@ if [[ ${fwmaintenance-} == verify ]]; then
         ! fwNvramVerify "${fwnvramtask-}" "${fwnvramhash-}"; then
         # The computer starts again after this. The task log keeps the line.
         fwNvramSay "EFI cleanup could not be verified. The maintenance task stays open. Remove other disks and USB sticks, and start this computer from the network again. To start the installed system instead, cancel the task in FOG."
-        # For the last line of S99fog, which does not get this exit status.
-        touch /tmp/fog.unfinished 2>/dev/null
-        exit 1
+        fwLeaveOpen
     fi
     fwMaintenanceReadback && exit 0
-    touch /tmp/fog.unfinished 2>/dev/null
-    exit 1
+    fwLeaveOpen
 fi
 fwCheckIn "$@"
 fwRunUpdates
@@ -82,8 +85,7 @@ if [[ ${fwmaintenance-} == update && -n $fwReport ]]; then
 fi
 if [[ -n ${fwNvramUnresolved-} || ( -n ${fwEspBusy-} && -n ${fwNvramAssets-} ) ]]; then
     echo " * EFI recovery is required. The maintenance task stays open."
-    touch /tmp/fog.unfinished 2>/dev/null
-    exit 1
+    fwLeaveOpen
 fi
 echo
 # Nobody waits here when the update follows a deploy in the same boot.
@@ -116,8 +118,7 @@ if [[ ${fwmaintenance-} == update ]]; then
     if ! [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] &&
         ! [[ -z ${serverStatus-} && -z ${fwGrantAsked-} && -n $fwUnwritten ]]; then
         [[ -z ${fwGrantAsked-} ]] || fwNvramSay "The maintenance task stays open. Start this computer from the network again, so FOG can check the firmware."
-        touch /tmp/fog.unfinished 2>/dev/null
-        exit 1
+        fwLeaveOpen
     fi
 fi
 . /bin/fog.nonimgcomplete
