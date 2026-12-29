@@ -7,8 +7,9 @@
 #   tests/checks/ext4-resize-past-reservation.sh        # check the committed patch
 #   tests/checks/ext4-resize-past-reservation.sh <dir>  # also run the tools in <dir>
 #
-# <dir> holds mke2fs, resize2fs, e2fsck and debugfs that carry the patch, for
-# example the ones of a FOS build. The tools of a distribution do not have it.
+# <dir> holds mke2fs, resize2fs and e2fsck that carry the patch, for example the
+# ones of a FOS build. The tools of a distribution do not have it. FOS has no
+# debugfs, so the one of this computer reads the test file back.
 # The images are sparse files, and each one uses a few MB.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,6 +32,7 @@ for level in ind dind tind; do
 done
 
 if [[ -n $TOOLS ]]; then
+    command -v debugfs >/dev/null || { echo "ERROR: debugfs is not installed" >&2; exit 2; }
     WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/ext4-resize.XXXXXX") || exit 1
     trap 'rm -rf "$WORK"' EXIT
     mkdir "$WORK/data"
@@ -50,7 +52,7 @@ if [[ -n $TOOLS ]]; then
             bad "$name: resize2fs failed: ${text//$'\n'/ }"
         elif ! "$TOOLS/e2fsck" -fn "$image" >/dev/null 2>&1; then
             bad "$name: e2fsck finds errors after the resize"
-        elif ! "$TOOLS/debugfs" -R "dump /file $WORK/out" "$image" >/dev/null 2>&1 ||
+        elif ! debugfs -R "dump /file $WORK/out" "$image" >/dev/null 2>&1 ||
             ! cmp -s "$WORK/data/file" "$WORK/out"; then
             bad "$name: the file is not the same after the resize"
         else
