@@ -584,12 +584,23 @@ fwInstall() {
     rm -f "$1"
 }
 
-# Prints the Version and the UpdateState of device $1 in the scan that
-# firmwareScanPost left in $fwScanFile, joined by US. Returns 1 when there is
+# Prints the Version, the UpdateState and the VersionFormat of device $1 in the
+# scan that firmwareScanPost left in $fwScanFile, joined by US. Returns 1 when there is
 # no scan.
 fwScanState() {
     [[ -n $fwScanFile && -s $fwScanFile ]] || return 1
-    jq -r --arg id "$1" 'first(.Devices[] | select(.DeviceId == $id)) // {} | [(.Version // ""), (.UpdateState // 0)] | '"$jqfields" "$fwScanFile" 2>/dev/null
+    jq -r --arg id "$1" 'first(.Devices[] | select(.DeviceId == $id)) // {} | [(.Version // ""), (.UpdateState // 0), (.VersionFormat // "")] | '"$jqfields" "$fwScanFile" 2>/dev/null
+}
+
+# Returns 0 when version $1 of a scan is release version $2. $3 is the
+# VersionFormat of the device. A release can write a section with zeros in front:
+# LVFS names a ThinkPad P53 BIOS 0.2.01, and the computer reports 0.2.1. fwupd
+# compares the sections as numbers, except in a plain or a hex version.
+fwSameVersion() {
+    local dotted='^[0-9]+(\.[0-9]+)*$'
+    [[ -n $1 && $1 == "$2" ]] && return 0
+    [[ $3 != plain && $3 != hex && -n $3 && $1 =~ $dotted && $2 =~ $dotted ]] || return 1
+    [[ $(sed -E 's/(^|\.)0+([0-9])/\1\2/g' <<< "$1") == "$(sed -E 's/(^|\.)0+([0-9])/\1\2/g' <<< "$2")" ]]
 }
 
 # Prints the result of an install of version $2 on device $1, from the fresh
@@ -597,13 +608,13 @@ fwScanState() {
 # and 4 is FWUPD_UPDATE_STATE_NEEDS_REBOOT; a new fwupd process reads it back
 # from its history. $3 is the reason to give when the version did not change.
 fwVerdict() {
-    local state nowversion nowstate
+    local state nowversion nowstate nowformat
     if ! state=$(fwScanState "$1"); then
         echo "not confirmed: no scan after the install"
         return
     fi
-    IFS=$us read -r nowversion nowstate <<< "$state"
-    if [[ -n $nowversion && $nowversion == "$2" ]]; then
+    IFS=$us read -r nowversion nowstate nowformat <<< "$state"
+    if fwSameVersion "$nowversion" "$2" "$nowformat"; then
         echo "Done"
     elif [[ $nowstate == 4 ]]; then
         echo "pending reboot"
@@ -916,7 +927,7 @@ fwRunUpdates() {
     local marker=$esp/EFI/fog/fwupdate-staged
     local cod="(Updated via capsule-on-disk)"
     local nvram="(updated via NVRAM)" delivery
-    local id version plugin devname devversion summary cab why state nowversion
+    local id version plugin devname devversion summary cab why state nowversion nowformat keepMarker=""
     local -a esps
     # Per device, by DeviceId: the name, the version before, the release chosen,
     # the result, and why an install did not give the new version. A capsule
@@ -1181,6 +1192,10 @@ fwRunUpdates() {
     # judges them again. fwVerdict is not used here: it calls UpdateState 4
     # "pending reboot", but after the reboot any version other than the target
     # means the firmware did not apply the capsule.
+    #
+    # Without the metadata fwupd reports the raw number of the version (131073
+    # for 0.2.1). The number has no known format then, so it proves nothing, and
+    # the marker stays as it does with no scan.
     if [[ -n $secondPass ]]; then
         for id in "${!fwMarked[@]}"; do
             if [[ -z ${fwName[$id]+x} ]]; then
@@ -1193,18 +1208,23 @@ fwRunUpdates() {
                 fwResult[$id]="not confirmed: no scan after the reboot"
                 continue
             fi
-            IFS=$us read -r nowversion _ <<< "$state"
-            if [[ -n $nowversion && $nowversion == "${fwMarked[$id]}" ]]; then
+            IFS=$us read -r nowversion _ nowformat <<< "$state"
+            if fwSameVersion "$nowversion" "${fwMarked[$id]}" "$nowformat"; then
                 fwOld[$id]=$nowversion
                 fwNew[$id]=""
                 fwResult[$id]="Done"
+            elif [[ $nowformat == number && ${fwMarked[$id]} == *.* ]]; then
+                fwNew[$id]=${fwMarked[$id]}
+                fwOld[$id]=$nowversion
+                fwResult[$id]="not confirmed: no metadata after the reboot, run the task again"
+                keepMarker=1
             else
                 fwOld[$id]=${nowversion:-no version}
                 fwNew[$id]=${fwMarked[$id]}
                 fwResult[$id]="failed: the firmware did not apply the capsule"
             fi
         done
-        if [[ -n $fwScanFile ]]; then
+        if [[ -n $fwScanFile && -z $keepMarker ]]; then
             rm -f "$marker" 2>/dev/null || echo ' * Could not remove \EFI\fog\fwupdate-staged from the ESP'
         fi
     fi
