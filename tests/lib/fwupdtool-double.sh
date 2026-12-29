@@ -17,7 +17,8 @@
 # With FWUPD_FOS_ONESHOT set, install stages one NVRAM capsule as FOS's fwupd
 # patch does (Buildroot/package/fwupd/0001-*.patch): the folder on the ESP, and
 # the variables in $SANDBOX/efi/efivars. FAKE_MODIFY_BOOTORDER gives the device
-# fwupd's modify-bootorder flag, FAKE_STAGE_CUT stops after half of the writes,
+# fwupd's modify-bootorder flag, FAKE_STAGE_CUT stops after half of the writes
+# (foreign: with a file that is not from FOG in the folder),
 # FAKE_NO_SCOPE is a fwupd without the patch, and FAKE_NO_CHECK one that does not
 # know FWUPD_FOS_CHECK_ONLY (0004-*.patch) and stages.
 
@@ -64,6 +65,7 @@ nvram_install() {
     printf 'capsule' > "$FWUPD_UEFI_ESP_PATH/$path/fw/fwupd-6f9d591d-0000-5000-8000-d3c5f2400476.cap"
     cp "$FWUPD_EFIAPPDIR/fwupdx64.efi.signed" "$FWUPD_UEFI_ESP_PATH/$path/fwupdx64.efi"
     [[ ${FWUPD_FOS_DIRECT_DB-} == 1 ]] || cp "$FWUPD_EFIAPPDIR/shimx64.efi.signed" "$FWUPD_UEFI_ESP_PATH/$path/shimx64.efi"
+    [[ $FAKE_STAGE_CUT != foreign ]] || echo x > "$FWUPD_UEFI_ESP_PATH/$path/not-from-fog"
     path="\\${path//\//\\}\\"
     { printf '\7\0\0\0'; utf16 "${path}fw\\fwupd-6f9d591d-0000-5000-8000-d3c5f2400476.cap"; } \
         > "$vars/fwupd-6f9d591d-0000-5000-8000-d3c5f2400476-0-$vendor"

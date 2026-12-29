@@ -50,14 +50,16 @@ case $isdebug in
         # (fogproject#2286). shutdown=1 from a forced source stands.
         resolveShutdown
         # handleError leaves the file: its exit status does not reach this script
-        endReason="as task is complete"
-        [[ -e /tmp/fog.error ]] && endReason="after an error"
+        endReason=" as task is complete"
+        # Only a temporary firmware update that leaves its task open writes this.
+        [[ -e /tmp/fog.unfinished ]] && endReason=". The task is not complete."
+        [[ -e /tmp/fog.error ]] && endReason=" after an error"
         if [[ $shutdown -eq 1 ]]; then
-            echo " * Powering off system $endReason"
+            echo " * Powering off system$endReason"
             # A failed poweroff falls back to a reboot, as it always has.
             poweroff || reboot -f
         else
-            echo " * Rebooting system $endReason"
+            echo " * Rebooting system$endReason"
             reboot -f
         fi
         ;;

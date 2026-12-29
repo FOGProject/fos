@@ -195,8 +195,11 @@ fwMaintenancePolicy() {
     fwNvramTask=$(jq -r 'select(.nvramScope == 1) | .nvramTask // empty' "$policy")
 }
 
+# Returns 1 when the server did not give the grant. fwGrantLost is then set if no
+# HTTP reply came: the server can have given it.
 fwGrantWrite() {
     local cab="$1" sha="$2" version="$3" device="$4" delivery="${5-}" code
+    fwGrantLost=""
     [[ -n ${fwmaintenance-} ]] || return 0
     [[ $fwmaintenance == update && ${fwRecoveryProtocol-} == 1 ]] || return 1
     local request="action=grant&file=$(urlEncode "$cab")&sha256=$sha&version=$(urlEncode "$version")&device=$(urlEncode "$device")"
@@ -205,7 +208,8 @@ fwGrantWrite() {
         [[ ${fwNvramScopeHash-} =~ ^[0-9a-f]{64}$ ]] || return 1
         request+="&nvramScopeHash=$fwNvramScopeHash"
     fi
-    code=$(fwMaintenanceRequest "$request" -o /dev/null) || return 1
+    code=$(fwMaintenanceRequest "$request" -o /dev/null) || code=000
+    [[ $code != 000 ]] || fwGrantLost=1
     [[ $code == 204 ]]
 }
 
@@ -548,6 +552,7 @@ fwInstall() {
         fwGrantDenied=1
         fwInstallRc=1
         fwInstallWhy="the server did not authorize this firmware write"
+        [[ -z $fwGrantLost ]] || fwInstallWhy="FOS got no answer to its request to write this firmware"
         rm -f "$1"
         return
     fi

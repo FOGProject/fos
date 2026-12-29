@@ -213,7 +213,10 @@ case $url in
         # status of a write grant.
         case $data in
             *action=policy*) body=$(jq -cn --arg d "$FAKE_DECISIONS" --arg n "$FAKE_NVRAM_TASK" '{recovery: 1, fwapproval: "required", fwdecisions: $d} + if $n == "" then {} else {nvramTask: ($n | tonumber), nvramScope: 1} end') ;;
-            *action=grant*) body="" code=${FAKE_GRANT:-204} ;;
+            *action=grant*)
+                # FAKE_GRANT=lost: the connection ends before a reply.
+                [[ $FAKE_GRANT != lost ]] || { curl_writeout 000 "" "$@"; exit 52; }
+                body="" code=${FAKE_GRANT:-204} ;;
             *)
                 name=${data#*file=}
                 file="$SANDBOX/cache/${name%%&*}" ;;
@@ -1794,6 +1797,7 @@ why=$(plain_checkout 0)
 [[ $rc -eq 1 && $(grants) -eq 1 ]] || why="${why:+$why; }exit $rc, $(grants) grants"
 note 'a temporary update that used its grant does not check out as refused' "$why"
 
+STAYS_OPEN="The maintenance task stays open. Start this computer from the network again, so FOG can check the firmware."
 # No scan works, so the readback has nothing to send. Without a grant request
 # the task ends as refused. After a request it stays open: its reply can be lost.
 maintenance_update
@@ -1802,15 +1806,39 @@ run_fwu update
 why=$(refused_checkout)
 [[ $(grants) -eq 0 && $OUT == *"Firmware readback unavailable: "* ]] || why="${why:+$why; }$(grants) grants, or the readback had a scan"
 [[ $(tasklog) == *"No firmware updates: fwupdtool exited with status 1"* ]] || why="${why:+$why; }no reason in the task log"
+[[ $OUT != *"$STAYS_OPEN"* && ! -e $SANDBOX/tmp/fog.unfinished ]] || why="${why:+$why; }it says that the task stays open"
 note 'a temporary update whose scans all fail checks out as refused' "$why"
-for grant in 404 ""; do
+# The reason in the task log says if the server refused, or if no reply came.
+for grant in 404 lost; do
+    maintenance_update
+    FAKE_GRANT=$grant FAKE_FW_CODE=409
+    run_fwu update
+    refused="the server did not authorize this firmware write"
+    lost="FOS got no answer to its request to write this firmware"
+    [[ $grant == 404 ]] && want=$refused not=$lost || want=$lost not=$refused
+    why=""
+    [[ $OUT == *"skipped: $want"* && $(tasklog) == *"skipped: $want"* ]] || why="no '$want' on the screen and in the task log"
+    [[ $OUT != *"$not"* ]] || why="${why:+$why; }it says '$not'"
+    note "a write grant with the reply '$grant' gets its own reason" "$why"
+done
+for grant in 404 lost ""; do
     maintenance_update
     FAKE_GRANT=$grant FAKE_RESCAN_RC=1
     run_fwu update; rc=$?
     why=$(plain_checkout 0 | grep -v 'the screen says')
     [[ $rc -eq 1 && $(grants) -eq 1 && $OUT == *"Firmware readback unavailable: "* ]] || why="${why:+$why; }exit $rc, $(grants) grants, or the readback had a scan"
+    [[ $OUT == *" * $STAYS_OPEN"* && $(tasklog) == *"type=warning --data-urlencode text=$STAYS_OPEN"* ]] || why="${why:+$why; }nobody is told to start the computer again"
+    [[ -e $SANDBOX/tmp/fog.unfinished ]] || why="${why:+$why; }S99fog is not told that the task is open"
     note "the last scan fails after a grant request (reply ${grant:-204}): the task stays open" "$why"
 done
+
+nvram_host
+FAKE_STAGE_CUT=foreign
+run_fwu update; rc=$?
+why=""
+[[ $rc -eq 1 && $OUT == *"EFI recovery is required. The maintenance task stays open."* ]] || why="exit $rc, or no recovery line"
+[[ -e $SANDBOX/tmp/fog.unfinished ]] || why="${why:+$why; }S99fog is not told that the task is open"
+note 'NVRAM: a staging that cannot be removed again leaves the task open' "$why"
 
 nvram_host
 FAKE_STAGE_CUT=1

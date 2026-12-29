@@ -79,6 +79,8 @@ if [[ ${fwmaintenance-} == update && -n $fwReport ]]; then
 fi
 if [[ -n ${fwNvramUnresolved-} || ( -n ${fwEspBusy-} && -n ${fwNvramAssets-} ) ]]; then
     echo " * EFI recovery is required. The maintenance task stays open."
+    # For the last line of S99fog, which does not get this exit status.
+    touch /tmp/fog.unfinished 2>/dev/null
     exit 1
 fi
 echo
@@ -109,8 +111,12 @@ if [[ ${fwmaintenance-} == update ]]; then
     [[ -z $fwReport ]] || fwUnwritten=refused
     # An explicit no-grant reply allows a checkout. So does a refusal whose
     # readback had no scan to send, when this run asked for no grant.
-    [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] ||
-        [[ -z ${serverStatus-} && -z ${fwGrantAsked-} && -n $fwUnwritten ]] || exit 1
+    if ! [[ ${serverStatus-} == 409 && -z ${fwWriteGranted-} ]] &&
+        ! [[ -z ${serverStatus-} && -z ${fwGrantAsked-} && -n $fwUnwritten ]]; then
+        [[ -z ${fwGrantAsked-} ]] || fwNvramSay "The maintenance task stays open. Start this computer from the network again, so FOG can check the firmware."
+        touch /tmp/fog.unfinished 2>/dev/null
+        exit 1
+    fi
 fi
 . /bin/fog.nonimgcomplete
 # The deploy before this update left its own answer in /tmp/shutdown.fog. The
