@@ -33,16 +33,21 @@ there stays. The capture then goes on without a record and says so. At the end F
 writes zeros again. The record is never in the image, and a deploy removes it.
 
 **Two slots, written in turn, each with a checksum.** A write that is cut off leaves
-the other slot. FOS writes the record before it writes the table, so the disk always
+the other slot. The first sector marks a slot as used. It is written first and removed
+last, so a slot that was cut off is found and cleared. FOS writes the record before it writes the table, so the disk always
 has a table that one of the slots knows.
 
 **The repair needs an exact match.** The next capture compares the entries of the disk
 with the tables of the record. With any other table, somebody changed the disk after
-the cut, and FOS leaves the sizes alone and removes the record.
+the cut, and FOS leaves the sizes alone and removes the record. The same table is not
+enough when an entry was moved: a deploy of one partition, or a format, writes new data
+at the moved place and changes no entry. So FOS also looks for a file system at each
+moved place. When there is one, it changes nothing, and prints where the partition was.
 
 **The repair comes after the checks of the source.** Windows can run between the cut
 and the next capture. With Fast Startup, FOS must not write (ADR-0029), so it says how
-to shut Windows down and keeps the record. After the repair the capture starts again
+to shut Windows down and keeps the record. That capture can still finish, without a
+write to the source, so the end of a capture removes only a record of its own. After the repair the capture starts again
 from its first check, because the checks saw the smaller partitions.
 
 **FOS holds the lock of the disk until udev is done.** After a write to the whole disk,
@@ -53,4 +58,5 @@ shrink in a test.
 
 - An image of another type does not start the repair. The record stays for the next
   resizable capture.
-- A disk with no empty 16 KiB before its first partition gets no record.
+- A disk with no empty 16 KiB before its first partition gets no record. A GPT with its
+  entries not at sector 2 gets none either.

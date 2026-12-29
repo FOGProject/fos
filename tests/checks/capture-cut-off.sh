@@ -183,6 +183,61 @@ for label in gpt dos; do
     check "$label: a deploy removes the record" $?
 done
 
+# Fast Startup: the capture goes on without a write, and its end keeps the record
+fresh gpt
+fos "$CUT"
+FASTSTART=1 fos "$AGAIN"'; finishSourceRecord "$disk"'
+[[ $(gap) -gt 0 ]]
+check "Fast Startup: the end of that capture keeps the record" $?
+fos "$AGAIN"
+restored
+check "... and the next one puts the partitions back" $?
+fresh gpt
+fos "$CUT; finishSourceRecord \"\$disk\""
+[[ $(gap) -eq 0 ]]
+check "a capture that is done removes its own record" $?
+
+# Somebody put data on the moved partition: the table is the same, the data is new
+for label in gpt dos; do
+    fresh $label
+    fos "$CUT; noteShrunkPart \$disk'3:extfs'; change '$MOVE'"
+    table > "$WORK/moved"
+    mke2fs -q -t ext4 -F -E offset=$((1206848 * 512)) "$DISK" 100M >/dev/null 2>&1
+    fos "$AGAIN"
+    [[ $(table) == "$(cat "$WORK/moved")" ]] && grep -q 'new data on a partition' "$WORK/out" && ! grep -q GROW "$WORK/out"
+    check "$label: new data on a moved partition stays" $?
+    grep -q '3 started at sector 6209536' "$WORK/out" && [[ $(gap) -eq 0 ]]
+    check "$label: ... and the message has the old place" $?
+done
+
+# A slot whose write or removal was cut off still has its first sector
+for keep in "0 1" "0 9"; do
+    fresh gpt
+    fos "$CUT"
+    for slot in 2016 2032; do
+        dd if=/dev/zero of="$DISK" bs=512 seek=$((slot + ${keep#* })) count=$((16 - ${keep#* })) conv=notrunc 2>/dev/null
+    done
+    printf 'rest' | dd of="$DISK" bs=512 seek=2020 conv=notrunc 2>/dev/null
+    fos "start; noteShrunkPart \$disk'2:ntfs'"
+    ! grep -q 'no room' "$WORK/out" && [[ $(gap) -gt 0 ]]
+    check "a torn slot (${keep#* } sectors) does not block the next record" $?
+done
+# The order of the writes: the first sector is the first of a new slot, and the last to go
+fos 'echo x > "$WORK/tmp/one"
+    dd() { [[ " $* " == *" of=$disk "* ]] && echo "$*" | sed "s/.*seek=\([0-9]*\).*/\1/" >> "$WORK/order"; command dd "$@"; }
+    rm -f "$WORK/order"; writeSourceSlot "$disk" 2016 "$WORK/tmp/one"; writeSourceSlot "$disk" 2016'
+[[ $(tr '\n' ' ' < "$WORK/order") == "2016 2017 2017 2016 " ]]
+check "the first sector is written first and removed last" $?
+
+# GPT entries that are not at sector 2
+if command -v sgdisk >/dev/null 2>&1; then
+    fresh gpt
+    sgdisk -j 2008 "$DISK" >/dev/null 2>&1
+    fos "$CUT"
+    grep -q 'no room' "$WORK/out" && sgdisk -v "$DISK" 2>&1 | grep -q 'No problems found'
+    check "GPT entries at another sector: no record, and the table stays good" $?
+fi
+
 # A disk that starts at sector 34 or 63, with sectors of 4096 bytes, or without partitions
 place() { bash -c ". '$WORK/partition-funcs.sh'; sourceRecordPlace"; }
 [[ -z $(printf 'label: gpt\nfirst-lba: 34\nsector-size: 512\n/dev/sda1 : start= 64, size= 9\n' | place) ]]

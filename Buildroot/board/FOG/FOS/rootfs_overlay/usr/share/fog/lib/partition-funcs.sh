@@ -1002,6 +1002,40 @@ sourceRecordPlace() {
         }'
 }
 #
+# sourceRecordPlace counts from entries at sector 2. A GPT can have them elsewhere,
+# and the record would then be in the entries.
+#
+# $1 : disk
+# $2 : file with its table, from sfdisk -d
+#
+gptEntriesAtUsualPlace() {
+    local ss=$(awk '$1 == "sector-size:" {print $2}' "$2")
+    grep -q '^label: gpt' "$2" || return 0
+    [[ $(od -An -tu8 -j $((${ss:-512} + 72)) -N 8 "$1" 2>/dev/null | tr -d ' ') == 2 ]]
+}
+#
+# Prints the partitions of a disk that are not where the original table has them, and
+# that have a file system there: number and original start. A capture moves only the
+# entry, so somebody wrote that file system after the cut.
+#
+# $1 : disk
+# $2 : file with its table now, from sfdisk -d
+# $3 : file with the original table
+#
+movedPartsWithData() {
+    local number=""
+    local start=""
+    local was=""
+    local ss=$(awk '$1 == "sector-size:" {print $2}' "$2")
+    while read -r number start was; do
+        [[ -z $(blkid -p -u filesystem,raid,crypto -s TYPE -o value -O $((start * ${ss:-512})) "$1" 2>/dev/null) ]] || echo "$number $was"
+    done < <(awk '
+        $2 != ":" {next}
+        {n = $1; sub(/^.*[^0-9]/, "", n); s = $0; sub(/^[^=]*= */, "", s); s += 0}
+        FNR == NR {was[n] = s; next}
+        (n in was) && was[n] != s {print n, s, was[n]}' "$3" "$2")
+}
+#
 # Turns the partition names of a table into numbers
 #
 # stdin : the table, from sfdisk -d
@@ -1059,6 +1093,28 @@ writeLocked() {
     ) 8<"$disk"
 }
 #
+# Writes one slot of the record. The first sector shows that the slot is in use, so
+# it is the first one of a new slot, and the last one that is emptied. A write that
+# is cut off then leaves a slot that clearSourceRecord finds.
+#
+# $1 : disk or file
+# $2 : sector of the slot
+# $3 : file with the slot, empty to clear it
+#
+writeSourceSlot() {
+    local new="/tmp/source-record.new"
+    local part=""
+    { [[ -z $3 ]] || cat "$3"; cat /dev/zero; } 2>/dev/null | head -c $sourceRecordSlot > $new
+    for part in $([[ -n $3 ]] && echo 0 1 || echo 1 0); do
+        # Sector 0, or all other sectors
+        if [[ $part -eq 0 ]]; then
+            dd if=$new of=$1 bs=512 seek=$2 count=1 conv=notrunc,fsync || return 1
+        else
+            dd if=$new of=$1 bs=512 skip=1 seek=$(($2 + 1)) conv=notrunc,fsync || return 1
+        fi
+    done >/dev/null 2>&1
+}
+#
 # Empties each slot of a disk, or of a copy of its first sectors, that has a record.
 # Any other data stays.
 #
@@ -1071,9 +1127,19 @@ clearSourceRecord() {
     for slot in 0 1; do
         at=$((($2 + slot * sourceRecordSlot) / 512))
         [[ $(dd if=$1 bs=512 skip=$at count=1 2>/dev/null | head -c ${#sourceRecordMagic} | tr -d '\0') == "$sourceRecordMagic" ]] || continue
-        writeLocked "$1" dd if=/dev/zero of=$1 bs=512 seek=$at count=$((sourceRecordSlot / 512)) conv=notrunc,fsync >/dev/null 2>&1 || return 1
+        writeLocked "$1" writeSourceSlot "$1" $at || return 1
     done
     return 0
+}
+#
+# Removes the record that this capture wrote. An older one stays: a capture that
+# must not write (Fast Startup) needs it later.
+#
+# $1 : disk
+#
+finishSourceRecord() {
+    [[ $1 == "$sourceRecordDisk" ]] || return 0
+    dropSourceRecord "$1"
 }
 #
 # Removes a record from a disk that gets another image, or whose capture is done
@@ -1101,6 +1167,7 @@ writeSourceRecord() {
         # Not a resizable capture, or no place
         [[ -z $sourceTableDisk || $sourceRecordByte == none ]] && return 0
         sourceRecordByte=$(sourceRecordPlace < $sourceTableFile)
+        gptEntriesAtUsualPlace "$sourceTableDisk" "$sourceTableFile" || sourceRecordByte=""
         if [[ -n $sourceRecordByte ]]; then
             clearSourceRecord "$sourceTableDisk" "$sourceRecordByte"
             # Something else can be there, a boot loader for example
@@ -1134,7 +1201,7 @@ writeSourceRecord() {
         cat $body
     } > $body.slot
     at=$(((sourceRecordByte + sourceRecordTurn % 2 * sourceRecordSlot) / 512))
-    if [[ $(wc -c < $body.slot) -gt $sourceRecordSlot ]] || ! writeLocked "$sourceRecordDisk" dd if=$body.slot of=$sourceRecordDisk bs=$sourceRecordSlot count=1 seek=$((at * 512)) oflag=seek_bytes conv=notrunc,sync,fsync >/dev/null 2>&1; then
+    if [[ $(wc -c < $body.slot) -gt $sourceRecordSlot ]] || ! writeLocked "$sourceRecordDisk" writeSourceSlot "$sourceRecordDisk" $at "$body.slot"; then
         [[ ${dotsOpen:-0} -eq 1 ]] && echo
         echo " * FOS could not write the recovery record. Do not turn off this computer: its partitions could stay smaller."
         dropSourceRecord "$sourceRecordDisk"
@@ -1205,10 +1272,12 @@ restoreCutCapture() {
     local known=""
     local entry=""
     local hybrid=""
+    local moved=""
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -n $cutCaptureDone ]] && return 1
     cutCaptureDone=1
     now=$(flock $disk sfdisk -d $disk 2>/dev/null)
+    echo "$now" > /tmp/source-record.now
     at=$(sourceRecordPlace <<< "$now")
     [[ -n $at ]] && readSourceRecord "$disk" "$at" || return 1
     now=$(tableEntriesOnly <<< "$now")
@@ -1219,6 +1288,18 @@ restoreCutCapture() {
     if [[ -z $known ]]; then
         echo " * An earlier capture of $disk was cut off, but its partitions were changed after that. FOS leaves their sizes as they are."
         clearSourceRecord "$disk" "$at"
+        return 1
+    fi
+    # The entries are the same, but a moved partition got new data: a deploy of only
+    # that partition, or a format
+    sourceRecordPart $newest original > /tmp/source-record.original
+    moved=$(movedPartsWithData "$disk" /tmp/source-record.now /tmp/source-record.original)
+    if [[ -n $moved ]]; then
+        echo " * An earlier capture of $disk was cut off, but there is new data on a partition after that. FOS leaves the partitions as they are."
+        while read -r entry at; do
+            echo "   Before that capture, $(partitionName "$disk" "$entry") started at sector $at."
+        done <<< "$moved"
+        clearSourceRecord "$disk" "$(sourceRecordPlace < /tmp/source-record.now)"
         return 1
     fi
     # A clear key BitLocker partition is never in the record, and stays as it is
