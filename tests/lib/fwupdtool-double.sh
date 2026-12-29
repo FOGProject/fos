@@ -38,6 +38,9 @@ nvram_install() {
     local vendor=0abba7dc-e516-4167-bbf5-4d9d1c739416 f path
     refuse() { echo "$1" >&2; exit 1; }
     utf16() { printf '%s' "$1" | LC_ALL=C sed 's/./&\x00/g'; }
+    # What decides how fwupd stages, one line for each call. FWUPD_FUNCS and
+    # FWUPD_NVRAM belong to the check that runs this double.
+    { env -u FWUPD_FUNCS -u FWUPD_NVRAM | LC_ALL=C sort | grep -E '^(FWUPD_|STATE_DIRECTORY=)' | tr '\n' ' '; echo; } >> "$SANDBOX/nvram.calls"
     [[ -z $FAKE_MODIFY_BOOTORDER || ${FWUPD_FOS_BOOTNEXT_TESTED-} == 1 ]] ||
         refuse "FOS one-shot mode refused: BootNext has not been tested for this device; changing BootOrder remains prohibited"
     [[ ! -e $vars/BootNext-$global ]] || refuse "FOS one-shot mode refused: BootNext is already set"

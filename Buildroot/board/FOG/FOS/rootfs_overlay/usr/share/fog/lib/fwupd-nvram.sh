@@ -320,11 +320,29 @@ fwNvramCleanup() {
     rmdir -- "$esp/EFI/fog-fwupd" 2>/dev/null || :
 }
 
+# Run fwupd's staging of CAB file $2 on device $3, for at most $1 seconds. The
+# check and the real staging both call it, so they cannot differ in a condition.
+fwNvramInstall() {
+    local rc
+    # Without this, fwupd refuses a device that has the restriction, and says why.
+    unset FWUPD_FOS_BOOTNEXT_TESTED
+    fwNvramBootNextTested && export FWUPD_FOS_BOOTNEXT_TESTED=1
+    # No --force. --no-safety-check skips one question only, the one about disk
+    # encryption (fwupd 2.0.4, src/fu-tool.c). fwupd asks it again and again when
+    # stdin has ended, and FOS checks for BitLocker before this.
+    FWUPD_FOS_ONESHOT=$fwNvramTransaction FWUPD_FOS_DIRECT_DB=$fwNvramDirect \
+        FWUPD_EFIAPPDIR=$fwNvramAssets timeout "$1" fwupdtool install "$2" "$3" \
+        --no-safety-check --no-reboot-check < /dev/null
+    rc=$?
+    unset FWUPD_FOS_BOOTNEXT_TESTED
+    return "$rc"
+}
+
 # Ask fwupd whether it stages CAB file $1 on device $2, before the only write
 # grant is used. FWUPD_FOS_CHECK_ONLY does every check of the staging and writes
-# nothing. The arguments are the same as in fwNvramStage. The history of this run
-# goes to a folder of its own: fwupd records it as an update that waits for a
-# reboot. On a refusal, sets fwNvramRefused to the reason and returns 1.
+# nothing. The history of this run goes to a folder of its own: fwupd records it
+# as an update that waits for a reboot. On a refusal, sets fwNvramRefused to the
+# reason and returns 1.
 fwNvramCheck() {
     local state rc order log="$lvfs/check.log"
     fwNvramRefused="this computer has no boot order (the EFI variable BootOrder is missing or not readable). Set a boot order in the BIOS setup and try again"
@@ -332,14 +350,8 @@ fwNvramCheck() {
     (( ${#order} >= 12 )) || return 1
     fwNvramRefused="FOS could not make a temporary folder"
     state=$(mktemp -d "$lvfs/state.XXXXXXXX") || return 1
-    unset FWUPD_FOS_BOOTNEXT_TESTED
-    fwNvramBootNextTested && export FWUPD_FOS_BOOTNEXT_TESTED=1
-    FWUPD_FOS_CHECK_ONLY=1 STATE_DIRECTORY=$state \
-        FWUPD_FOS_ONESHOT=$fwNvramTransaction FWUPD_FOS_DIRECT_DB=$fwNvramDirect \
-        FWUPD_EFIAPPDIR=$fwNvramAssets timeout 300 fwupdtool install "$1" "$2" \
-        --no-safety-check --no-reboot-check < /dev/null > "$log" 2>&1
+    FWUPD_FOS_CHECK_ONLY=1 STATE_DIRECTORY=$state fwNvramInstall 300 "$1" "$2" > "$log" 2>&1
     rc=$?
-    unset FWUPD_FOS_BOOTNEXT_TESTED
     rm -rf -- "$state"
     [[ $rc != 0 ]] || return 0
     fwNvramRefused=$(tail -n 1 "$log")
@@ -357,17 +369,8 @@ fwNvramStage() {
     [[ ! -e $nextPath && ! -e $dir ]] || { echo "An EFI handoff or the task ESP directory already exists"; return 1; }
     before=$(fwNvramHex "$orderPath") || return 1
     mkdir -p -- "${dir%/*}" && mkdir -- "$dir" || return 1
-    # Without this, fwupd refuses a device that has the restriction, and says why.
-    unset FWUPD_FOS_BOOTNEXT_TESTED
-    fwNvramBootNextTested && export FWUPD_FOS_BOOTNEXT_TESTED=1
-    # No --force. --no-safety-check skips one question only, the one about disk
-    # encryption (fwupd 2.0.4, src/fu-tool.c). fwupd asks it again and again when
-    # stdin has ended, and FOS checks for BitLocker before this.
-    FWUPD_FOS_ONESHOT=$fwNvramTransaction FWUPD_FOS_DIRECT_DB=$fwNvramDirect \
-        FWUPD_EFIAPPDIR=$fwNvramAssets timeout 1800 fwupdtool install "$cab" "$device" \
-        --no-safety-check --no-reboot-check < /dev/null
+    fwNvramInstall 1800 "$cab" "$device"
     rc=$?
-    unset FWUPD_FOS_BOOTNEXT_TESTED
     if [[ $rc == 0 ]]; then
         caps=$(fwNvramUpdateVars) || caps=""
         order=$(fwNvramHex "$orderPath")

@@ -411,7 +411,7 @@ clear_logs() {
     rm -f "$SANDBOX"/curl.log "$SANDBOX"/fwupdtool.calls "$SANDBOX"/fwupdtool.env "$SANDBOX"/timeout.calls \
           "$SANDBOX"/jcat.calls "$SANDBOX"/complete.marker "$SANDBOX"/jcat.last "$SANDBOX"/lsblk.calls \
           "$SANDBOX"/dd.calls "$SANDBOX"/mount.calls "$SANDBOX"/umount.calls "$SANDBOX"/reboot.calls "$SANDBOX"/fwpost.* \
-          "$SANDBOX"/node.args "$SANDBOX"/curl.args "$SANDBOX"/nvram.log
+          "$SANDBOX"/node.args "$SANDBOX"/curl.args "$SANDBOX"/nvram.log "$SANDBOX"/nvram.calls
 }
 reset() {
     clear_logs
@@ -1610,6 +1610,19 @@ grep -q "action=grant&file=$CAPSULE_CAB&.*&device=$CAPSULE_ID&delivery=nvram&nvr
 [[ $rc -eq 0 && -e $SANDBOX/reboot.calls ]] || why="${why:+$why; }exit $rc, or no reboot"
 completed && why="${why:+$why; }the task checked out"
 note 'NVRAM: a capsule is staged after one grant, with a one-time boot entry and the same BootOrder' "$(join_why "$why" "$(proof_is_safe)")"
+
+# The command and the environment of the staging that passed on real computers.
+# The check before the grant differs from it in three things only.
+nvram_call() {
+    paste -d' ' <(grep "fwupdtool install .*$CAPSULE_ID" "$SANDBOX/timeout.calls") "$SANDBOX/nvram.calls" | sed -n "$1p" | sed "s#$SANDBOX/tmp/#/tmp/#g; s#\(/nvram\.\|/state\.\)[A-Za-z0-9]\{8\}#\1X#g; s#  *# #g; s# \$##"
+}
+STAGE_CALL="fwupdtool install /tmp/fog-lvfs/$CAPSULE_CAB $CAPSULE_ID --no-safety-check --no-reboot-check FWUPD_EFIAPPDIR=/tmp/fog-lvfs/nvram.X FWUPD_FOS_BOOTNEXT_TESTED=1"
+STAGE_ENV="FWUPD_FOS_DIRECT_DB=1 FWUPD_FOS_ONESHOT=https://fog.example/fog/|02:00:00:00:0e:11|42 FWUPD_UEFI_ESP_PATH=/tmp/esp"
+why=""
+[[ $(nvram_call 2) == "1800 $STAGE_CALL $STAGE_ENV" ]] || why="staging was '$(nvram_call 2)'"
+[[ $(nvram_call 1) == "300 $STAGE_CALL FWUPD_FOS_CHECK_ONLY=1 $STAGE_ENV STATE_DIRECTORY=/tmp/fog-lvfs/state.X" ]] || why="${why:+$why; }the check was '$(nvram_call 1)'"
+[[ $(wc -l < "$SANDBOX/nvram.calls") -eq 2 ]] || why="${why:+$why; }not two calls"
+note 'NVRAM: the staging command and its environment are the ones that passed on real computers' "$why"
 
 # The check boot, with the values that Core puts on the kernel line. It runs
 # twice: the reply to the first readback can be lost.
