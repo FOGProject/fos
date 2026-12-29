@@ -462,4 +462,9 @@ if [[ $contentDeploy == 1 ]]; then
     # that folder into a symlink between a check and a mount, and a bind
     # follows a symlink. A script names its own files through ${postdownpath}.
 fi
+if [[ $imgType == mpa ]]; then
+    reportRaidState "after deployment" $disks
+else
+    reportRaidState "after deployment" "$hd"
+fi
 completeTasking

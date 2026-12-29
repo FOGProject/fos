@@ -5145,7 +5145,7 @@ assembleFirmwareRaid() {
 }
 # Show the kernel's current md state for each selected RAID data volume.
 reportRaidState() {
-    local phase=$1 disk md level state action progress completed
+    local phase=$1 disk md level state action progress completed line degraded warning tries
     shift
     for disk in "$@"; do
         md="/sys/block/${disk##*/}/md"
@@ -5153,6 +5153,20 @@ reportRaidState() {
         level=$(cat "$md/level" 2>/dev/null) || continue
         [[ $level == raid[0-9]* ]] || continue
         state=$(cat "$md/array_state" 2>/dev/null) || state=unknown
+        # The kernel marks an array clean a moment after its last write, so a
+        # good deploy reads active here. For an Intel volume that takes 4 to 8
+        # seconds, and --wait-clean ends it early. It ignores a native array,
+        # which needs about 0.2 seconds. A synchronization has its own line.
+        if [[ $phase == "after deployment" && $state == @(active|active-idle|write-pending) &&
+            $(cat "$md/sync_action" 2>/dev/null) != @(resync|recover|reshape|check|repair) ]]; then
+            sync "$disk" 2>/dev/null
+            mdadm --wait-clean "$disk" >/dev/null 2>&1
+            for ((tries = 0; tries < 4; tries++)); do
+                state=$(cat "$md/array_state" 2>/dev/null) || state=unknown
+                [[ $state == @(active|active-idle|write-pending) ]] || break
+                [[ $tries -eq 3 ]] || sleep 0.5
+            done
+        fi
         case $state in
             active|active-idle|write-pending) state=dirty ;;
             # Not written to since its start. mdadm leaves a clean Intel volume in
@@ -5175,7 +5189,20 @@ reportRaidState() {
                 fi
                 ;;
         esac
-        printf ' * RAID %s for %s: %s\n' "$phase" "$disk" "$state"
+        line=" * RAID $phase for $disk: $state"
+        printf '%s\n' "$line"
+        if [[ $phase == "after deployment" ]]; then
+            warning=
+            degraded=$(cat "$md/degraded" 2>/dev/null) || degraded=
+            if [[ $degraded =~ ^[1-9][0-9]*$ ]]; then
+                warning=" * WARNING: RAID array $disk is degraded after deployment ($degraded missing or failed members)."
+                printf '%s\n' "$warning"
+            fi
+            {
+                printf '%s\n' "$line"
+                if [[ -n $warning ]]; then printf '%s\n' "$warning"; fi
+            } 2>/dev/null >> /tmp/fog-raid.log || :
+        fi
     done
 }
 # Prints the member disks of an md array, one /dev name per line. A member can be
