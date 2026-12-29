@@ -112,6 +112,8 @@ applySfdiskPartitions() {
     local sfdiskout
     local sfdiskrc
     sourceTableWritten=1
+    # Only during a resizable capture
+    [[ -n $sourceRecordDisk ]] && writeSourceRecord "$file"
     sfdiskout=$(flock $disk sfdisk $disk < $file 2>&1)
     sfdiskrc=$?
     [[ ! $sfdiskrc -eq 0 ]] && handleError "sfdisk failed to apply the partition table to $disk (${FUNCNAME[0]})\n$sfdiskout"
@@ -926,7 +928,7 @@ growSourceBackOnError() {
     local todo="$shrunkParts"
     local entry=""
     shrunkParts=""
-    echo " * Growing the file systems that this capture shrank. Do not turn off this computer."
+    echo " * Growing the file systems that the capture shrank. Do not turn off this computer."
     # What the failed step left mounted. A mounted ext or NTFS partition cannot grow.
     umount /ntfs /bcdstore /tmp/btrfs >/dev/null 2>&1
     for entry in $todo; do
@@ -945,8 +947,427 @@ growSourceBackOnError() {
             waitForSourcePartition "${entry%:*}"
             expandPartition "${entry%:*}"
             [[ -z $shrunkParts ]] || handleError "FOS could not read it"
-        )
+        ) || growBackFailed=1
     done
+    return 0
+}
+#
+# The recovery record (ADR-0033, fos#360). A resizable capture makes the
+# partitions of the source smaller for a while, and /tmp is RAM. So a capture that
+# loses its power left them small. The record is on the source disk: the 16 KiB
+# before the first partition, or before 1 MiB when that comes first. FOS writes
+# there only when the place is empty, and empties it again at the end.
+#
+# It has two slots, and each write goes to the older one, so a write that is cut
+# off leaves the other. A slot is one line "FOGCAPTURE1 <number> <bytes> <sha256>"
+# and then, packed with gzip:
+#
+#   [original]  the original table
+#   [next]      the entries of the table that FOS writes next, or wrote last
+#   [shrunk]    the partitions with a file system that FOS shrinks
+#   [hybrid]    the 64 bytes of a hybrid MBR
+#
+# Partitions have numbers there, because a disk can get another name.
+#
+# sourceRecordDisk: the disk with the record of this capture, empty for none
+# sourceRecordByte: where the record starts
+# sourceRecordTurn: the number of the next write
+sourceRecordMagic="FOGCAPTURE1"
+sourceRecordSlot=8192
+sourceRecordDisk=""
+sourceRecordByte=""
+sourceRecordTurn=0
+#
+# Prints where the record of a disk starts, in bytes. Prints nothing when there
+# is no room between the partition table and the first partition. Not from
+# "first-lba": sfdisk sets that to the first partition on a disk that it makes.
+#
+# stdin : the table, from sfdisk -d
+#
+sourceRecordPlace() {
+    awk -v need=$((sourceRecordSlot * 2)) '
+        $1 == "sector-size:" {ss = $2}
+        $1 == "label:" {gpt = ($2 == "gpt")}
+        $1 == "table-length:" {entries = $2}
+        /start=/ {s = $0; sub(/^[^=]*= */, "", s); s += 0; if (!low || s < low) low = s}
+        END {
+            if (!low) exit
+            if (!ss) ss = 512
+            # The MBR, and on GPT the header and entries of 128 bytes
+            first = ss
+            if (gpt) first = 2 * ss + (entries > 128 ? entries : 128) * 128
+            end = low * ss
+            if (end > 1048576) end = 1048576
+            if (end - need >= first) printf("%.0f", end - need)
+        }'
+}
+#
+# sourceRecordPlace counts from entries at sector 2. A GPT can have them elsewhere,
+# and the record would then be in the entries.
+#
+# $1 : disk
+# $2 : file with its table, from sfdisk -d
+#
+gptEntriesAtUsualPlace() {
+    local ss=$(awk '$1 == "sector-size:" {print $2}' "$2")
+    grep -q '^label: gpt' "$2" || return 0
+    [[ $(od -An -tu8 -j $((${ss:-512} + 72)) -N 8 "$1" 2>/dev/null | tr -d ' ') == 2 ]]
+}
+#
+# Is there a file system, a volume group or an encrypted volume at a place of a disk?
+# A place that cannot be read counts as yes. blkid prints nothing when it finds two
+# signatures, for example a new NTFS over an old btrfs, so each type is asked alone.
+#
+# $1 : disk
+# $2 : byte
+#
+dataAt() {
+    local type=""
+    dd if=$1 of=/dev/null bs=512 skip=$(($2 / 512)) count=256 >/dev/null 2>&1 || return 0
+    [[ -z $(blkid -p -u filesystem,raid,crypto,other -s TYPE -o value -O $2 "$1" 2>/dev/null) ]] || return 0
+    # blkid does not take -n and -u together
+    for type in ntfs exfat vfat ext2 ext3 ext4 xfs btrfs f2fs swap crypto_LUKS LVM2_member BitLocker apfs hfsplus; do
+        [[ -z $(blkid -p -n $type -s TYPE -o value -O $2 "$1" 2>/dev/null) ]] || return 0
+    done
+    return 1
+}
+#
+# Prints the partitions of a disk that are not where the original table has them, and
+# that have data there: the number, and "new" or "both". A capture moves only the
+# entry, so with a real cut the data is still at the original place, and nothing is
+# at the new one. "both" means that nobody can tell which data is the right one.
+#
+# $1 : disk
+# $2 : file with its table now, from sfdisk -d
+# $3 : file with the original table
+#
+movedPartsWithData() {
+    local number=""
+    local start=""
+    local was=""
+    local ss=$(awk '$1 == "sector-size:" {print $2}' "$2")
+    ss=${ss:-512}
+    while read -r number start was; do
+        dataAt "$1" $((start * ss)) || continue
+        dataAt "$1" $((was * ss)) && echo "$number both" || echo "$number new"
+    done < <(awk '
+        $2 != ":" {next}
+        {n = $1; sub(/^.*[^0-9]/, "", n); s = $0; sub(/^[^=]*= */, "", s); s += 0}
+        FNR == NR {was[n] = s; next}
+        (n in was) && was[n] != s {print n, s, was[n]}' "$3" "$2")
+}
+#
+# Turns the partition names of a table into numbers
+#
+# stdin : the table, from sfdisk -d
+#
+tableWithNumbers() {
+    awk '$1 == "device:" {print "device: -"; next}
+        $2 == ":" {n = $1; sub(/^.*[^0-9]/, "", n); $0 = n substr($0, length($1) + 1)}
+        {print}'
+}
+#
+# Prints the name of a partition
+#
+# $1 : disk
+# $2 : number
+#
+partitionName() {
+    [[ $1 == *[0-9] ]] && echo "$1p$2" || echo "$1$2"
+}
+#
+# The entries of a table, in a form that can be compared
+#
+tableEntriesOnly() {
+    tableWithNumbers | sourceTableEntries | tr -d ' '
+}
+#
+# Prints one part of an unpacked record
+#
+# $1 : file
+# $2 : original, next, shrunk or hybrid
+#
+sourceRecordPart() {
+    awk -v s="[$2]" '/^\[/ {p = ($0 == s); next} p' "$1"
+}
+#
+# Runs a command that writes to a disk, and keeps udev from its table until udev
+# has seen the write. Without the lock, udev reads the table again after a write
+# to the whole disk, and the partitions are gone for a moment.
+#
+# $1 : disk, or a file, which needs no lock
+# $2 : the command and its arguments
+#
+writeLocked() {
+    local disk="$1"
+    shift
+    if [[ ! -b $disk ]]; then
+        "$@"
+        return
+    fi
+    (
+        flock 8
+        "$@"
+        rc=$?
+        udevadm settle
+        exit $rc
+    ) 8<"$disk"
+}
+#
+# Writes one slot of the record. The first sector shows that the slot is in use, so
+# it is the first one of a new slot, and the last one that is emptied. A write that
+# is cut off then leaves a slot that clearSourceRecord finds.
+#
+# $1 : disk or file
+# $2 : sector of the slot
+# $3 : file with the slot, empty to clear it
+#
+writeSourceSlot() {
+    local new="/tmp/source-record.new"
+    local part=""
+    { [[ -z $3 ]] || cat "$3"; cat /dev/zero; } 2>/dev/null | head -c $sourceRecordSlot > $new
+    for part in $([[ -n $3 ]] && echo 0 1 || echo 1 0); do
+        # Sector 0, or all other sectors
+        if [[ $part -eq 0 ]]; then
+            dd if=$new of=$1 bs=512 seek=$2 count=1 conv=notrunc,fsync || return 1
+        else
+            dd if=$new of=$1 bs=512 skip=1 seek=$(($2 + 1)) conv=notrunc,fsync || return 1
+        fi
+    done >/dev/null 2>&1
+}
+#
+# Empties each slot of a disk, or of a copy of its first sectors, that has a record.
+# Any other data stays.
+#
+# $1 : disk or file
+# $2 : where the record starts
+#
+clearSourceRecord() {
+    local slot=0
+    local at=0
+    for slot in 0 1; do
+        at=$((($2 + slot * sourceRecordSlot) / 512))
+        [[ $(dd if=$1 bs=512 skip=$at count=1 2>/dev/null | head -c ${#sourceRecordMagic} | tr -d '\0') == "$sourceRecordMagic" ]] || continue
+        writeLocked "$1" writeSourceSlot "$1" $at || return 1
+    done
+    return 0
+}
+#
+# Removes the record that this capture wrote. An older one stays: a capture that
+# must not write (Fast Startup) needs it later.
+#
+# $1 : disk
+#
+finishSourceRecord() {
+    [[ $1 == "$sourceRecordDisk" ]] || return 0
+    dropSourceRecord "$1"
+}
+#
+# Removes a record from a disk that gets another image, or whose capture is done
+#
+# $1 : disk
+#
+dropSourceRecord() {
+    local at=$(flock $1 sfdisk -d $1 2>/dev/null | sourceRecordPlace)
+    [[ $1 == "$sourceRecordDisk" ]] && at="$sourceRecordByte"
+    sourceRecordDisk=""
+    [[ -z $at ]] || clearSourceRecord "$1" "$at"
+}
+#
+# Writes the record of this capture. The first call finds the place. Without a
+# place, or when the write fails, the capture goes on as it did before.
+#
+# $1 : optional: the file with the table that FOS writes next
+#
+writeSourceRecord() {
+    local next="/tmp/source-record.next"
+    local body="/tmp/source-record.body"
+    local entry=""
+    local at=0
+    if [[ -z $sourceRecordDisk ]]; then
+        # Not a resizable capture, or no place
+        [[ -z $sourceTableDisk || $sourceRecordByte == none ]] && return 0
+        sourceRecordByte=$(sourceRecordPlace < $sourceTableFile)
+        gptEntriesAtUsualPlace "$sourceTableDisk" "$sourceTableFile" || sourceRecordByte=""
+        if [[ -n $sourceRecordByte ]]; then
+            clearSourceRecord "$sourceTableDisk" "$sourceRecordByte"
+            # Something else can be there, a boot loader for example
+            [[ $(dd if=$sourceTableDisk bs=512 skip=$((sourceRecordByte / 512)) count=$((sourceRecordSlot / 256)) 2>/dev/null | tr '\0' 0 | tr -d -c 0 | wc -c) -eq $((sourceRecordSlot * 2)) ]] || sourceRecordByte=""
+        fi
+        if [[ -z $sourceRecordByte ]]; then
+            sourceRecordByte=none
+            [[ ${dotsOpen:-0} -eq 1 ]] && echo
+            echo " * There is no room before the first partition for a recovery record. Do not turn off this computer: its partitions could stay smaller."
+            return 0
+        fi
+        sourceRecordDisk="$sourceTableDisk"
+        sourceRecordTurn=1
+        tableEntriesOnly < $sourceTableFile > $next
+    fi
+    [[ -n $1 ]] && tableEntriesOnly < $1 > $next
+    {
+        echo "[original]"
+        tableWithNumbers < $sourceTableFile
+        echo "[next]"
+        cat $next
+        echo "[shrunk]"
+        for entry in $shrunkParts; do
+            echo "$(sed 's/^.*[^0-9]//' <<< "${entry%:*}"):${entry##*:}"
+        done
+        echo "[hybrid]"
+        awk -F= '$1 == "table" {print $2; exit}' "$(hybridSourceRecordFile 1)" 2>/dev/null
+    } | gzip -9 > $body
+    {
+        echo "$sourceRecordMagic $sourceRecordTurn $(wc -c < $body) $(sha256sum < $body | cut -d' ' -f1)"
+        cat $body
+    } > $body.slot
+    at=$(((sourceRecordByte + sourceRecordTurn % 2 * sourceRecordSlot) / 512))
+    if [[ $(wc -c < $body.slot) -gt $sourceRecordSlot ]] || ! writeLocked "$sourceRecordDisk" writeSourceSlot "$sourceRecordDisk" $at "$body.slot"; then
+        [[ ${dotsOpen:-0} -eq 1 ]] && echo
+        echo " * FOS could not write the recovery record. Do not turn off this computer: its partitions could stay smaller."
+        dropSourceRecord "$sourceRecordDisk"
+        sourceRecordByte=none
+        return 0
+    fi
+    let sourceRecordTurn+=1
+}
+#
+# Notes a file system before FOS makes it smaller: for growSourceBackOnError, and
+# in the recovery record
+#
+# $1 : <partition>:<type>
+#
+noteShrunkPart() {
+    [[ "$shrunkParts " == *" $1 "* ]] && return 0
+    shrunkParts="$shrunkParts $1"
+    writeSourceRecord
+}
+#
+# Unpacks the good slots of a disk to /tmp/source-record.0 and .1, and sets
+# newest to the file of the last write. Fails when there is no good slot.
+#
+# $1 : disk
+# $2 : where the record starts
+#
+readSourceRecord() {
+    local slot=0
+    local raw="/tmp/source-record.raw"
+    local file=""
+    local magic=""
+    local turn=0
+    local bytes=0
+    local sum=""
+    local last=0
+    newest=""
+    for slot in 0 1; do
+        file="/tmp/source-record.$slot"
+        rm -f $file
+        dd if=$1 of=$raw bs=512 skip=$((($2 + slot * sourceRecordSlot) / 512)) count=$((sourceRecordSlot / 512)) >/dev/null 2>&1 || continue
+        [[ $(head -c ${#sourceRecordMagic} $raw | tr -d '\0') == "$sourceRecordMagic" ]] || continue
+        read -r magic turn bytes sum < <(head -n 1 $raw | tr -d '\0')
+        [[ $turn =~ ^[0-9]+$ && $bytes =~ ^[0-9]+$ ]] || continue
+        tail -n +2 $raw | head -c $bytes > $raw.body
+        [[ $(sha256sum < $raw.body | cut -d' ' -f1) == "$sum" ]] || continue
+        gzip -dc < $raw.body > $file 2>/dev/null || { rm -f $file; continue; }
+        [[ $turn -gt $last ]] && last=$turn && newest="$file"
+    done
+    [[ -n $newest ]]
+}
+#
+# Puts the source back when an earlier capture was cut off: first the table, then
+# a hybrid MBR, then the size of each file system. It writes only when the disk
+# has exactly a table that the capture knew. The caller did its checks before: a
+# Windows with Fast Startup must not get a change.
+#
+# Returns 0 when the disk was put back. The caller then starts again, because its
+# checks saw the smaller partitions. That happens one time in a task.
+#
+# $1 : disk
+#
+restoreCutCapture() {
+    local disk="$1"
+    local newest=""
+    local at=""
+    local now=""
+    local file=""
+    local known=""
+    local entry=""
+    local hybrid=""
+    local moved=""
+    [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    [[ -n $cutCaptureDone ]] && return 1
+    cutCaptureDone=1
+    now=$(flock $disk sfdisk -d $disk 2>/dev/null)
+    echo "$now" > /tmp/source-record.now
+    at=$(sourceRecordPlace <<< "$now")
+    [[ -n $at ]] && readSourceRecord "$disk" "$at" || return 1
+    now=$(tableEntriesOnly <<< "$now")
+    [[ $now == "$(sourceRecordPart $newest original | tableEntriesOnly)" ]] && known=1
+    for file in /tmp/source-record.0 /tmp/source-record.1; do
+        [[ -s $file && $now == "$(sourceRecordPart $file next)" ]] && known=1
+    done
+    if [[ -z $known ]]; then
+        echo " * An earlier capture of $disk was cut off, but its partitions were changed after that. FOS leaves their sizes as they are."
+        clearSourceRecord "$disk" "$at"
+        return 1
+    fi
+    sourceRecordPart $newest original | awk -v d="$disk" -v p="$(partitionName "$disk" "")" '
+        $1 == "device:" {print "device: " d; next}
+        $2 == ":" {print p $0; next}
+        {print}' > /tmp/source-record.table
+    # The entries are the same, but a moved partition got new data: a deploy of only
+    # that partition, or a format
+    moved=$(movedPartsWithData "$disk" /tmp/source-record.now /tmp/source-record.table)
+    if [[ $moved == *both* ]]; then
+        entry=$(partitionName "$disk" "$(awk '$2 == "both" {print $1; exit}' <<< "$moved")")
+        handleError "An earlier capture of $disk was cut off while $entry was moved, and there is data at the old and at the new place of $entry. FOS cannot tell which is right, so it changed nothing.\n   Start a debug capture task and run this fog command once: fog\n   After this message, for the partitions as they were before that capture: sfdisk $disk < /tmp/source-record.table\n   Or, to keep the partitions as they are now: dd if=/dev/zero of=$disk bs=512 seek=$((at / 512)) count=$((sourceRecordSlot / 256))\n   Then capture again. (${FUNCNAME[0]})\n   Args Passed: $*"
+    fi
+    if [[ -n $moved ]]; then
+        echo " * An earlier capture of $disk was cut off, but there is new data on a partition after that. FOS leaves the partitions as they are."
+        clearSourceRecord "$disk" "$at"
+        return 1
+    fi
+    # A clear key BitLocker partition is never in the record, and stays as it is
+    if ( clearKeyParts=""; isReadOnlyDisk "$disk" ); then
+        echo " * An earlier capture of $disk was cut off, so a partition can be smaller than before. FOS cannot change it now, because Windows was shut down with Fast Startup. To get the size back, restart Windows, shut it down with: shutdown /s /t 0, then capture again."
+        return 1
+    fi
+    echo " * An earlier capture of $disk was cut off. FOS first puts the partitions back to their full size. Do not turn off this computer."
+    sourceTableFile="/tmp/original.partitions"
+    cp /tmp/source-record.table $sourceTableFile
+    sourceTableDisk="$disk"
+    sourceTableWritten=1
+    restoreSourceTableOnError
+    if ! sameSfdiskPartitions "$disk" "$sourceTableFile"; then
+        [[ $(flock $disk sfdisk -d $disk 2>/dev/null | tableEntriesOnly) == "$now" ]] || handleError "The original partition table of $disk is not back after a capture that was cut off (${FUNCNAME[0]})\n   Args Passed: $*"
+        # Nothing changed, so the capture can go on with the sizes as they are
+        sourceTableWritten=""
+        return 1
+    fi
+    hybrid=$(sourceRecordPart $newest hybrid)
+    if [[ -n $hybrid ]]; then
+        printf 'disk=%s\ntable=%s\n' "$disk" "$hybrid" > "$(hybridSourceRecordFile 1)"
+        putBackHybridSource "$(hybridSourceRecordFile 1)"
+    fi
+    runPartprobe "$disk"
+    shrunkParts=""
+    for entry in $(sourceRecordPart $newest shrunk); do
+        shrunkParts="$shrunkParts $(partitionName "$disk" "${entry%%:*}"):${entry##*:}"
+    done
+    growBackFailed=""
+    growSourceBackOnError
+    [[ -z $growBackFailed && ! -e $(hybridSourceRecordFile 1) ]] && clearSourceRecord "$disk" "$at"
+    rm -f "$(hybridSourceRecordFile 1)"
+    sourceTableWritten=""
+    return 0
+}
+#
+# Runs from handleError, last. When the source is back as it was, the record has
+# no use any more. If not, it stays, and the next capture tries again.
+#
+finishSourceRecordOnError() {
+    [[ -z $sourceRecordDisk || -n $growBackFailed || -e $(hybridSourceRecordFile 1) ]] && return 0
+    sameSfdiskPartitions "$sourceRecordDisk" "$sourceTableFile" && dropSourceRecord "$sourceRecordDisk"
     return 0
 }
 #
@@ -1284,6 +1705,7 @@ saveOriginalPartitions() {
                 # notice starts on its own line. A saveHybridMBR warning has
                 # already closed it ("Warning"), so close it only if open.
                 [[ ${dotsOpen:-0} -eq 1 ]] && echo "Done"
+                writeSourceRecord
                 echo " * The source MBR of $disk is protective for the capture. The original is put back at the end or on an error."
                 # No echo "Done" after this dots: the caller closes the line.
                 dots "Converting hybrid MBR to protective for the capture"

@@ -2708,7 +2708,7 @@ shrinkPartition() {
             [[ ! $ntfsstatus -eq 0 ]] && handleError "Resize test failed!\n    Info: $tmpoutput\n    (${FUNCNAME[0]})\n    Args Passed: $*"
             # For growSourceBackOnError. Also when the volume is small already: an
             # earlier capture that stopped can have left it so.
-            [[ $do_resizepart -eq 1 ]] && shrunkParts="$shrunkParts $part:$fstype"
+            [[ $do_resizepart -eq 1 ]] && noteShrunkPart "$part:$fstype"
             if [[ $do_resizefs -eq 1 ]]; then
                 debugPause
                 dots "Resizing filesystem"
@@ -2751,7 +2751,7 @@ shrinkPartition() {
             local sizeadd=$(calculate "${percent}/100*${size}")
             sizeextresize=$(calculate "${size}+${sizeadd}")
             [[ -z $sizeextresize || $sizeextresize -lt 1 ]] && handleError "Error calculating the new size of extfs ($part) (${FUNCNAME[0]})\n   Args Passed: $*"
-            shrunkParts="$shrunkParts $part:$fstype"
+            noteShrunkPart "$part:$fstype"
             dots "Shrinking $fstype volume ($part)"
             resize2fs $part -M >/tmp/resize2fs.txt 2>&1
             checkStatus $? "done" "Could not shrink $fstype volume ($part) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"
@@ -2786,7 +2786,7 @@ shrinkPartition() {
             local fsize_pct=$(calculate_float "${percent}/100")
             local mult_val=$(calculate_float "1-${fsize_pct}")
             local free_size=$(calculate "${mult_val}*${free_size_original}")
-            shrunkParts="$shrunkParts $part:$fstype"
+            noteShrunkPart "$part:$fstype"
             while ! btrfs filesystem resize -${free_size} /tmp/btrfs >>/tmp/btrfslog.txt 2>&1; do
                 [[ $(echo "${mult_val} <= 0" | bc -l) -gt 0 ]] && break || mult_val=$(calculate_float "${mult_val} - 0.05")
                 free_size=$(calculate "${mult_val}*${free_size_original}")
@@ -7959,6 +7959,7 @@ handleError() {
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'
     # The source of a resizable capture: after the message, because it is slow
     growSourceBackOnError
+    finishSourceRecordOnError
     # Last, so it is still on the screen while the computer waits (fogproject#4012).
     printClientAddresses
     if [[ -z $isdebug ]]; then
@@ -8193,7 +8194,11 @@ saveGRUB() {
     # Without a count the disk has no partitions, and there is nothing to save
     local dderror=""
     dderror=$(dd if=$disk of=$mbrfilename count=$count bs=512 2>&1 >/dev/null)
-    [[ $? -eq 0 || -z $count ]] && return 0
+    local ddstatus=$?
+    # The recovery record belongs to this disk, not to the image
+    local record=$(sourceRecordPlace <<< "$table")
+    [[ -z $count || -z $record || ! -s $mbrfilename ]] || clearSourceRecord "$mbrfilename" "$record" || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
+    [[ $ddstatus -eq 0 || -z $count ]] && return 0
     # dd names the side that failed. A source with a bad sector here does not
     # stop the capture, as before, but says so.
     [[ $dderror == *"$disk"* ]] || captureFileFailed "the boot loader" "$disk" "$mbrfilename"
@@ -9182,6 +9187,8 @@ restorePartitionTablesAndBootLoaders() {
         return
     fi
     validateImageSectorSize "$disk" "$disk_number" "$imagePath"
+    # The record of a capture that was cut off is about the old partitions
+    dropSourceRecord "$disk"
     clearPartitionTables "$disk"
     majorDebugEcho "Partition table should be empty now."
     majorDebugShowCurrentPartitionTable "$disk" "$disk_number"
@@ -10007,7 +10014,7 @@ shrinkLVMPartition() {
             local sizeextresize=$(calculate "${size}+${sizeadd}")
             [[ -z $sizeextresize || $sizeextresize -lt 1 ]] && handleError "Error calculating the minimum size of extfs ($lvdev) (${FUNCNAME[0]})\n   Args Passed: $*"
             # One entry for the partition: expandLVMPartition grows all its volumes
-            [[ "$shrunkParts " == *" $part:lvm "* ]] || shrunkParts="$shrunkParts $part:lvm"
+            noteShrunkPart "$part:lvm"
             dots "Shrinking $fstype volume ($lvdev)"
             resize2fs $lvdev -M >/tmp/resize2fs.txt 2>&1
             checkStatus $? "done" "Could not shrink $fstype volume ($lvdev) (${FUNCNAME[0]})\n   Info: $(cat /tmp/resize2fs.txt)\n   Args Passed: $*"

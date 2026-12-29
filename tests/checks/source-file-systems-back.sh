@@ -369,7 +369,11 @@ defaults
 fresh_disk gpt
 run_upload "$STUCK"
 rm -f "$SANDBOX/busy" "$SANDBOX/stuck"
+# Without the recovery record, as on a disk that has no room for it
+noRecord() { dd if=/dev/zero of="$DISK" bs=512 seek=2016 count=32 conv=notrunc 2>/dev/null; }
+noRecord
 run_upload "$STUCK"
+noRecord
 defaults
 run_upload
 why=""
@@ -377,6 +381,26 @@ why=""
 one_error "Exit code: 141"
 full 1 2 3
 note "a second try on the same disk fails too: the file systems are back" "$why"
+
+# With the record, the second try first puts the file systems back (fos#360)
+defaults
+fresh_disk gpt
+run_upload "$STUCK"
+defaults
+run_upload
+why=""
+[[ $OUT == *"An earlier capture of $DISK was cut off"* ]] || add "the earlier capture was not found"
+# Both NTFS grow before the capture shrinks the first one
+before="$(sed '/^NTFSRESIZE -fs /,$d' <<< "$CALLS")"
+[[ $before != "$CALLS" ]] || add "nothing was shrunk, so the case proves nothing"
+for n in 1 2; do
+    grep -qxF "NTFSRESIZE $DISK$n -fbP" <<< "$before" || add "partition $n did not grow before the first shrink"
+done
+# Not one_error: here the first expand comes before the report on purpose
+[[ $RC -eq 1 && $OUT == *"Exit code: 141"* ]] || add "exit $RC, the error is not shown"
+[[ $(grep -c '^REPORT' <<< "$CALLS") -eq 1 ]] || add "handleError ran $(grep -c '^REPORT' <<< "$CALLS") times"
+full 1 2 3
+note "a second try with the record: the file systems grow first, and are back at the end" "$why"
 
 # 6. Nothing to do
 defaults

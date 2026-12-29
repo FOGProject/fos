@@ -331,7 +331,8 @@ assert "resizable: the put-back removes the RAM record" "$(ls "$SANDBOX"/hybrid-
 # --- 4b. console output: the fog.upload sequence leaves no bare "Done" -----
 # fog.upload opens dots "Saving original partition table", calls
 # saveOriginalPartitions and closes the line with echo "Done". Every Done must
-# end a line that starts with " * ", and there are three such lines.
+# end a line that starts with " * ", and there are four such lines: the disk of this
+# test has no room for the recovery record (fos#360), and FOS says so.
 newcase
 mklba0 "$EE" "$(entry 00 af 206848 614400)" "$(entry 80 07 821248 1275871)" "$EMPTY"
 OUTTXT="$(
@@ -344,8 +345,10 @@ OUTTXT="$(
     echo "Done"
 )"
 
-assert "console: no bare Done line, three ' * ' lines" \
-    "$(grep -c '^Done$' <<< "$OUTTXT")/$(grep -c '^ \* ' <<< "$OUTTXT")/$(grep -c '^ \* .*Done$' <<< "$OUTTXT")" "0/3/2"
+assert "console: no bare Done line, four ' * ' lines" \
+    "$(grep -c '^Done$' <<< "$OUTTXT")/$(grep -c '^ \* ' <<< "$OUTTXT")/$(grep -c '^ \* .*Done$' <<< "$OUTTXT")" "0/4/2"
+assert "console: one of them is the missing room for the recovery record" \
+    "$(grep -c '^ \* There is no room' <<< "$OUTTXT")" "1"
 
 # The same sequence when saveHybridMBR warns about an unmatched entry. The real
 # handleWarning closes the open dots line with "Warning", so the branch must not

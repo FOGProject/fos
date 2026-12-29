@@ -667,7 +667,7 @@ for name in "gpt windows" "dos last" "gpt mps" "dos mps"; do
 done
 image "gpt windows"
 deploy $((400 * MIB)) "mc=yes"
-check "a disk that is large enough: the check comes before the health check and the join" "$RC ${CALLS%%|sgdisk*}" "0 HEALTH|JOIN"
+check "a disk that is large enough: the check comes before the health check and the join" "$RC ${CALLS%%|sgdisk*}" "0 HEALTH|JOIN|sfdisk -d sda"
 for format in 0 2 3 4 5 6; do
     image "dos last"
     for file in "$S/image/"d1p?.img; do
@@ -818,6 +818,9 @@ lvm() {
 # entries <file>: the ID of the disk, and each partition without its place
 entries() { sed -n 's/^label-id/&/p; s/^[^ ]*\([0-9]\) : .*size= *[0-9]*,/\1/p' "$1"; }
 # The commands of a deploy with this table
+# The first commands of a deploy. Before the erase it reads the table one time, to
+# find the record of a capture that was cut off (fos#360)
+tableWrites() { sed 's/|sfdisk -d sda|/|/; s/|sfdisk.*/|/' <<< "$CALLS"; }
 commands() { echo "HEALTH|sgdisk -Z sda|sgdisk -z sda|sgdisk -gl $1 sda|"; }
 for sector in 512 4096; do
     lvm 378 120 $sector
@@ -839,7 +842,7 @@ for sector in 512 4096; do
     check "   the check and the deploy agree near the need" "$bad" ""
     for mib in $need 300 399; do
         deploy $((mib * MIB)) "$SETUP"
-        check "   $mib MiB: deployed, with the smaller table" "$RC $(sed 's/|sfdisk.*/|/' <<< "$CALLS")" "0 $(commands tmp/d1.smaller.mbr)"
+        check "   $mib MiB: deployed, with the smaller table" "$RC $(tableWrites)" "0 $(commands tmp/d1.smaller.mbr)"
         "$SFDISK" -d --sector-size $sector "$DISK" 2>/dev/null > "$S/tmp/new"
         [[ $sector == 4096 ]] || check "   the ID of the disk, and the GUIDs, types, names and attributes" "$(entries "$S/tmp/new")" "$(entries "$S/image/d1.partitions")"
         check "   the LVM partition fills the disk" "$(awk -F'[=, ]+' -v most=$((mib * MIB / sector)) -v mib=$((MIB / sector)) '/^[^ ]*2 : / { end = $4 + $6; print $4 / mib, (end < most && end > most - 3 * mib) }' "$S/tmp/new")" "21 1"
@@ -851,7 +854,7 @@ for sector in 512 4096; do
     check "   the files of the image are as before" "$(cd "$S/image" && md5sum ./*)" "$image"
     for mib in 400 500; do
         deploy $((mib * MIB)) "$SETUP"
-        check "   $mib MiB: the same commands as before, with d1.mbr" "$RC $(sed 's/|sfdisk.*/|/' <<< "$CALLS")" "0 $(commands image/d1.mbr)"
+        check "   $mib MiB: the same commands as before, with d1.mbr" "$RC $(tableWrites)" "0 $(commands image/d1.mbr)"
     done
 done
 lvm 378 120 512
@@ -903,7 +906,7 @@ deploy $((361 * MIB)) "$SETUP"
 stopped "a partition behind the LVM partition keeps its place"
 check "   the need" "$(needed)" 362
 deploy $((362 * MIB)) "$SETUP"
-check "   a disk of the need: d1.mbr" "$RC $(sed 's/|sfdisk.*/|/' <<< "$CALLS")" "0 $(commands image/d1.mbr)"
+check "   a disk of the need: d1.mbr" "$RC $(tableWrites)" "0 $(commands image/d1.mbr)"
 
 echo "=== 7. The real partclone"
 if PATH="$HOSTPATH" type partclone.imager partclone.restore partclone.extfs mke2fs >/dev/null 2>&1; then
