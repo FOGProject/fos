@@ -1646,7 +1646,7 @@ jq --arg id "$CAPSULE_ID" '(.Devices[] | select(.DeviceId == $id)) as $d | .Devi
 run_fwu update
 why=""
 [[ $OUT == *"${CAPSULE_LINE}staged: "* ]] || why="the first capsule was not staged"
-[[ $OUT == *"   Second Capsule  1.2.3 -> 1.2.4  skipped: NVRAM delivery requires its own maintenance task"* ]] || why="${why:+$why; }no reason for the second device"
+[[ $OUT == *"   Second Capsule  1.2.3 -> 1.2.4  skipped: one maintenance task stages one capsule. Run a new task for this device after this one"* ]] || why="${why:+$why; }no reason for the second device"
 [[ $OUT == *"   Third Capsule  1.2.3  No updates"* ]] || why="${why:+$why; }no line for the third device"
 [[ $(tasklog) == *"text=Not every firmware update of this computer was done:"*"Second Capsule 1.2.3 -> 1.2.4: skipped: "* ]] || why="${why:+$why; }the task log does not name the second device"
 [[ $(grants) -eq 1 && $(wc -l < "$SANDBOX/nvram.log") -eq 1 ]] || why="${why:+$why; }more than one grant or capsule"
@@ -1675,6 +1675,11 @@ nvram_refuse 'a helper that changed after it was signed' 'is not signed by' 'pri
 nvram_refuse 'a helper that is no program' 'is not signed by' 'echo "<html>" > "$SANDBOX/served/fwupdx64.efi"'
 nvram_refuse 'a key that this computer does not trust' 'absent from firmware db and MOK' 'rm "$EFIVARS"/db-*'
 nvram_refuse 'a foreign BootNext' 'Restart this computer once and try again' 'printf "\7\0\0\0\1\0" > "$EFIVARS/BootNext-$NVGUID"'
+nvram_refuse 'the folder of this task is already there' "the folder EFI/fog-fwupd/$SCOPE of this task is already on the EFI system partition. Delete the folder, or cancel the task and make a new one" 'mkdir -p "$ESP/EFI/fog-fwupd/$SCOPE"; echo x > "$ESP/EFI/fog-fwupd/$SCOPE/fwupdx64.efi"'
+# A folder in place of the variable: it is there, and od cannot read it.
+nvram_refuse 'an EFI variable that is not readable' "FOS could not read the EFI variable Boot0005-$NVGUID" 'mkdir "$EFIVARS/Boot0005-$NVGUID"'
+[[ $(tasklog) == *"text=FOS could not read the EFI variable Boot0005-$NVGUID. Restart this computer and try again."* ]] && why="" || why="not in the task log"
+note 'NVRAM: an EFI variable that is not readable: the task log says to restart' "$why"
 nvram_refuse 'two ESPs' 'more than one EFI system partition' 'part sdb1 "$ESP_TYPE" "MSDOS5.0"'
 nvram_refuse 'a BitLocker volume' 'this host has a BitLocker volume' 'part sda3 "$BASIC_TYPE" "-FVE-FS-"'
 

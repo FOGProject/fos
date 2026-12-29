@@ -235,6 +235,7 @@ fwNvramLeftovers() {
         name=${file##*/}
         if ! contents=$(fwNvramHex "$file"); then
             fwNvramLeft="FOS could not read the EFI variable $name"
+            fwNvramSay "$fwNvramLeft. Restart this computer and try again."
         elif [[ $name == Boot* && $contents =~ ^.{20}$description.*$scope ]]; then
             name=${name:4:4}
             fwNvramSay "The boot entry Boot$name (FOG Firmware Maintenance) is still on this computer. $keep Then remove it as root in Linux: efibootmgr -b $name -B"

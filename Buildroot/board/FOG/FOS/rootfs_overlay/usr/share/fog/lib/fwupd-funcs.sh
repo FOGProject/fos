@@ -1080,7 +1080,7 @@ fwRunUpdates() {
         if [[ -n $secondPass ]]; then
             why="this pass checks the capsules staged before the reboot; run the task again"
         elif [[ -n $nvramStaged ]]; then
-            why="NVRAM delivery requires its own maintenance task"
+            why="one maintenance task stages one capsule. Run a new task for this device after this one"
         elif [[ $bitlocker == yes ]]; then
             why="this host has a BitLocker volume"
         elif [[ -n $espWhy ]]; then
@@ -1091,7 +1091,7 @@ fwRunUpdates() {
                 if [[ -e $sbEfiVarDir/BootNext-$fwNvramGlobal ]]; then
                     why="a one-time start (BootNext) is already set, and its update can still wait. Restart this computer once and try again"
                 elif [[ -e $esp/$fwNvramRelative ]]; then
-                    why="the task ESP directory already exists"
+                    why="the folder $fwNvramRelative of this task is already on the EFI system partition. Delete the folder, or cancel the task and make a new one"
                 elif [[ -n ${fwWriteGranted-} ]]; then
                     why="NVRAM delivery requires its own maintenance task"
                 else
