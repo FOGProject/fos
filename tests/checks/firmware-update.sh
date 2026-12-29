@@ -1469,6 +1469,21 @@ if run_fwu verify; then why="a rejected report was treated as complete"; else wh
 grep -q 'Post_Wipe' "$SANDBOX/curl.log" && why="the task checked out without readback"
 note 'a rejected verification report leaves the server attempt open' "$why"
 
+# The file that tells S99fog that the task is not complete (deploy-screen.sh).
+reset
+run_fwu verify; rc=$?
+why=""
+[[ $rc -eq 0 && ! -e $SANDBOX/tmp/fog.unfinished ]] || why="exit $rc, or S99fog is told that the task is open"
+note 'a check boot that ends its task keeps the usual last line' "$why"
+for fault in FAKE_FW_CODE=422 FAKE_FW_CODE=503 FAKE_SCAN_RC=1; do
+    reset
+    declare "$fault"
+    run_fwu verify; rc=$?
+    why=""
+    [[ $rc -eq 1 && -e $SANDBOX/tmp/fog.unfinished ]] || why="exit $rc, or S99fog is not told that the task is open"
+    note "a check boot without an accepted readback ($fault) does not end as complete" "$why"
+done
+
 # A whole temporary update, with one approved NVMe release.
 maintenance_update() {
     reset
@@ -1657,6 +1672,7 @@ NVTASK=42 NVHASH=$SCOPE
 run_fwu verify; rc=$?
 why=""
 [[ $rc -eq 0 && $(fwpostjson 1 | jq -r --arg id "$CAPSULE_ID" '.Devices[] | select(.DeviceId == $id) | .Version') == 1.2.4 ]] || why="exit $rc, or no readback with the new version"
+[[ ! -e $SANDBOX/tmp/fog.unfinished ]] || why="${why:+$why; }S99fog is told that the task is open"
 [[ $(installs) -eq 0 && $(grants) -eq 0 ]] || why="${why:+$why; }the check boot asked for a write"
 note 'NVRAM: the check boot removes all that the task wrote, and sends the new version' "$(join_why "$why" "$(nvram_unchanged)")"
 next_boot applied
@@ -1916,6 +1932,9 @@ for text in 'more than one EFI system partition (/dev/sda1 /dev/sdb1)' 'Remove o
 done
 [[ $rc -eq 1 && ! -e $SANDBOX/fwpost.1 ]] || why="${why:+$why; }exit $rc, or a readback was sent"
 note 'NVRAM: a check boot with a second ESP stops, and says why and what to do' "$why"
+why=""
+[[ -e $SANDBOX/tmp/fog.unfinished ]] || why="S99fog is not told that the task is open"
+note 'NVRAM: a check boot that cannot clean up does not end as complete' "$why"
 
 # The cases above ran the scripts of the init, not a shell without them.
 why=$(grep -E 'No such file or directory|command not found' "$SANDBOX/stderr.all" | sort | uniq -c | head -n 3)

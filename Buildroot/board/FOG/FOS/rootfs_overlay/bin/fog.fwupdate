@@ -57,10 +57,13 @@ if [[ ${fwmaintenance-} == verify ]]; then
         ! fwNvramVerify "${fwnvramtask-}" "${fwnvramhash-}"; then
         # The computer starts again after this. The task log keeps the line.
         fwNvramSay "EFI cleanup could not be verified. The maintenance task stays open. Remove other disks and USB sticks, and start this computer from the network again. To start the installed system instead, cancel the task in FOG."
+        # For the last line of S99fog, which does not get this exit status.
+        touch /tmp/fog.unfinished 2>/dev/null
         exit 1
     fi
-    fwMaintenanceReadback
-    exit $?
+    fwMaintenanceReadback && exit 0
+    touch /tmp/fog.unfinished 2>/dev/null
+    exit 1
 fi
 fwCheckIn "$@"
 fwRunUpdates
@@ -79,7 +82,6 @@ if [[ ${fwmaintenance-} == update && -n $fwReport ]]; then
 fi
 if [[ -n ${fwNvramUnresolved-} || ( -n ${fwEspBusy-} && -n ${fwNvramAssets-} ) ]]; then
     echo " * EFI recovery is required. The maintenance task stays open."
-    # For the last line of S99fog, which does not get this exit status.
     touch /tmp/fog.unfinished 2>/dev/null
     exit 1
 fi
