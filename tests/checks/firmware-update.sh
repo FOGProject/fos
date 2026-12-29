@@ -430,7 +430,7 @@ reset() {
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
     FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL="" FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY=""
     FAKE_NODE_RC="" FAKE_NODE_CODE="" KARG_FWCACHEURL="" KARG_FWCACHEPIN="" FAKE_GRANT="" FAKE_DECISIONS=""
-    FAKE_NVRAM_TASK="" FAKE_NO_SCOPE="" FAKE_MODIFY_BOOTORDER="" FAKE_STAGE_CUT="" FAKE_MOK="" NVTASK="" NVHASH=""
+    FAKE_NVRAM_TASK="" FAKE_NO_SCOPE="" FAKE_NO_CHECK="" FAKE_MODIFY_BOOTORDER="" FAKE_STAGE_CUT="" FAKE_MOK="" NVTASK="" NVHASH=""
 }
 # The capsule device's Summary, as fwupd gives it for capsule on disk.
 setcod() {
@@ -474,7 +474,7 @@ run_fwu() {
             export web="$maintenanceWeb" fwmaintenance="$maintenance"
             export fogtoken="$(printf 'd%.0s' {1..64})"
         fi
-        export TMPDIR="$SANDBOX/tmp" FAKE_NVRAM_TASK FAKE_NO_SCOPE FAKE_MODIFY_BOOTORDER FAKE_STAGE_CUT FAKE_MOK
+        export TMPDIR="$SANDBOX/tmp" FAKE_NVRAM_TASK FAKE_NO_SCOPE FAKE_NO_CHECK FAKE_MODIFY_BOOTORDER FAKE_STAGE_CUT FAKE_MOK
         [[ -z $NVTASK ]] || export fwnvramtask="$NVTASK"
         [[ -z $NVHASH ]] || export fwnvramhash="$NVHASH"
         bash "$SANDBOX/fog.fwupdate" < /dev/null 2>> "$SANDBOX/stderr.all"
@@ -1648,11 +1648,22 @@ nvram_refuse 'a server that does not offer it' 'the server did not advertise NVR
 nvram_refuse '32-bit firmware' 'requires x64 UEFI and enforcing Secure Boot' 'echo 32 > "$SANDBOX/efi/fw_platform_size"'
 nvram_refuse 'Secure Boot off' 'requires x64 UEFI and enforcing Secure Boot' 'printf "\6\0\0\0\0" > "$EFIVARS/SecureBoot-$NVGUID"'
 nvram_refuse 'a fwupd without the FOS patch' 'lacks scoped NVRAM staging' 'FAKE_NO_SCOPE=1'
+nvram_refuse 'a fwupd that cannot check without a write' 'lacks scoped NVRAM staging' 'FAKE_NO_CHECK=1'
+nvram_refuse 'a model whose BootNext has not been tested' 'BootNext has not been tested for this device' 'FAKE_MODIFY_BOOTORDER=1; echo M43KT99A > "$SANDBOX/dmi/bios_version"'
+nvram_refuse 'no BootOrder' 'this computer has no boot order' 'rm "$EFIVARS/BootOrder-$NVGUID"'
 nvram_refuse 'no helper on the server' 'could not be fetched' 'rm "$SANDBOX/served/fwupdx64.efi"'
 nvram_refuse 'a key that this computer does not trust' 'absent from firmware db and MOK' 'rm "$EFIVARS"/db-*'
 nvram_refuse 'a foreign BootNext' 'Restart this computer once and try again' 'printf "\7\0\0\0\1\0" > "$EFIVARS/BootNext-$NVGUID"'
 nvram_refuse 'two ESPs' 'more than one EFI system partition' 'part sdb1 "$ESP_TYPE" "MSDOS5.0"'
 nvram_refuse 'a BitLocker volume' 'this host has a BitLocker volume' 'part sda3 "$BASIC_TYPE" "-FVE-FS-"'
+
+nvram_host
+FAKE_MODIFY_BOOTORDER=1
+run_fwu update
+why=""
+[[ $OUT == *"${CAPSULE_LINE}staged: "* && $(grants) -eq 1 ]] || why="the capsule was not staged after one grant"
+[[ $(ls -A "$SANDBOX/tmp/fog-lvfs" 2>/dev/null) != *state.* ]] || why="${why:+$why; }the folder of the check is still there"
+note 'NVRAM: a model whose BootNext was tested passes the check and gets its capsule' "$why"
 
 nvram_host
 FAKE_GRANT=404 FAKE_FW_CODE=409

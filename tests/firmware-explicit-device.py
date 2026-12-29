@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the pinned fwupd source's explicit device selection and BootNext guard."""
+"""Exercise the pinned fwupd source's explicit device selection, BootNext guard and check-only run."""
 
 import os
 from pathlib import Path
@@ -53,7 +53,60 @@ static const guint *can_stage(const guint *efivars, GError **error) {
     return efivars;
 }
 
+/* The staging call of FOS, with a plan that the test accepts or refuses. */
+typedef GObject FuUefiDevice;
+typedef guint FuEfivars;
+typedef struct { guint unused; } FuUefiBootmgrFosPlan;
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(FuUefiBootmgrFosPlan, g_free)
+#define FU_DEVICE(x) (x)
+static gboolean plan_accepted = TRUE;
+static guint plans = 0, writes = 0;
+static FuEfivars *fu_context_get_efivars(gpointer context) { return NULL; }
+static gpointer fu_device_get_context(FuUefiDevice *device) { return NULL; }
+static FuUefiBootmgrFosPlan *fu_uefi_bootmgr_fos_plan_new(FuUefiDevice *device, FuEfivars *efivars,
+                                                          GBytes *capsule, GError **error) {
+    plans++;
+    if (plan_accepted)
+        return g_new0(FuUefiBootmgrFosPlan, 1);
+    fu_uefi_bootmgr_fos_refuse(error, "refused plan");
+    return NULL;
+}
+static gboolean fu_uefi_bootmgr_fos_write(FuUefiBootmgrFosPlan *plan, FuUefiDevice *device,
+                                          FuEfivars *efivars, GError **error) {
+    writes++;
+    return TRUE;
+}
+static void fu_uefi_bootmgr_fos_rollback(FuUefiBootmgrFosPlan *plan, FuEfivars *efivars, GError **error) {
+    writes++;
+}
+
+@STAGE@
+
+static void test_check_only(void) {
+    g_autoptr(GError) error = NULL;
+
+    g_setenv("FWUPD_FOS_CHECK_ONLY", "1", TRUE);
+    g_assert_true(fu_uefi_bootmgr_fos_stage(NULL, NULL, &error));
+    g_assert_no_error(error);
+    g_assert_cmpuint(plans, ==, 1);
+    g_assert_cmpuint(writes, ==, 0);
+    plan_accepted = FALSE;
+    g_assert_false(fu_uefi_bootmgr_fos_stage(NULL, NULL, &error));
+    g_assert_error(error, FWUPD_ERROR, 2);
+    g_assert_cmpuint(writes, ==, 0);
+    g_print("The check-only run built the plan, kept its refusal and wrote nothing.\n");
+
+    g_unsetenv("FWUPD_FOS_CHECK_ONLY");
+    plan_accepted = TRUE;
+    g_clear_error(&error);
+    g_assert_true(fu_uefi_bootmgr_fos_stage(NULL, NULL, &error));
+    g_assert_cmpuint(writes, ==, 1);
+    g_print("A run without check-only wrote once.\n");
+}
+
 int main(void) {
+    test_check_only();
+
     g_autoptr(GPtrArray) list = g_ptr_array_new_with_free_func(g_object_unref);
     FuDevice *target = g_object_new(G_TYPE_OBJECT, NULL);
     FuDevice *companion = g_object_new(G_TYPE_OBJECT, NULL);
@@ -119,7 +172,11 @@ def main(source: Path, work: Path) -> None:
         bootmgr,
     )
     code = FIXTURE.replace("@COMPOSITE@", "GPtrArray *\n" + composite)
-    code = code.replace("@EXPLICIT@", explicit).replace("@GUARD@", guard)
+    stage = match(r"^gboolean\nfu_uefi_bootmgr_fos_stage\([^{]*\n\{.*?^\}", bootmgr)
+    code = code.replace("@EXPLICIT@", explicit).replace("@GUARD@", guard).replace("@STAGE@", "static " + stage)
+    # Without this name in the report metadata, FOS never asks for a check-only run.
+    match(r'fu_plugin_add_report_metadata\(plugin, "FosNvramCheckOnly", "1"\);',
+          (source / "plugins/uefi-capsule/fu-uefi-capsule-plugin.c").read_text())
     work.mkdir(parents=True, exist_ok=True)
     c_file = work / "explicit-device.c"
     executable = work / "explicit-device"

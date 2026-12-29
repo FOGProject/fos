@@ -50,6 +50,8 @@ fwNvramPrepare() {
     local metadata
     metadata=$(timeout 60 fwupdtool get-report-metadata 2>/dev/null) || return 1
     grep -Eq '^[[:space:]]*FosNvramTransactionScope:[[:space:]]+1$' <<<"$metadata" || return 1
+    # Another build ignores FWUPD_FOS_CHECK_ONLY, and would stage before the grant.
+    grep -Eq '^[[:space:]]*FosNvramCheckOnly:[[:space:]]+1$' <<<"$metadata" || return 1
 
     fwNvramWhy="the FOG server's signed EFI helper or trust anchor could not be fetched"
     fwNvramAssets=$(mktemp -d "$lvfs/nvram.XXXXXXXX") || return 1
@@ -289,6 +291,35 @@ fwNvramCleanup() {
         return 1
     fi
     rmdir -- "$esp/EFI/fog-fwupd" 2>/dev/null || :
+}
+
+# Ask fwupd whether it stages CAB file $1 on device $2, before the only write
+# grant is used. FWUPD_FOS_CHECK_ONLY does every check of the staging and writes
+# nothing. The arguments are the same as in fwNvramStage. The history of this run
+# goes to a folder of its own: fwupd records it as an update that waits for a
+# reboot. On a refusal, sets fwNvramRefused to the reason and returns 1.
+fwNvramCheck() {
+    local state rc order log="$lvfs/check.log"
+    fwNvramRefused="this computer has no boot order (the EFI variable BootOrder is missing or not readable). Set a boot order in the BIOS setup and try again"
+    order=$(fwNvramHex "$sbEfiVarDir/BootOrder-$fwNvramGlobal" 2>/dev/null) || return 1
+    (( ${#order} >= 12 )) || return 1
+    fwNvramRefused="FOS could not make a temporary folder"
+    state=$(mktemp -d "$lvfs/state.XXXXXXXX") || return 1
+    unset FWUPD_FOS_BOOTNEXT_TESTED
+    fwNvramBootNextTested && export FWUPD_FOS_BOOTNEXT_TESTED=1
+    FWUPD_FOS_CHECK_ONLY=1 STATE_DIRECTORY=$state \
+        FWUPD_FOS_ONESHOT=$fwNvramTransaction FWUPD_FOS_DIRECT_DB=$fwNvramDirect \
+        FWUPD_EFIAPPDIR=$fwNvramAssets timeout 300 fwupdtool install "$1" "$2" \
+        --no-safety-check --no-reboot-check < /dev/null > "$log" 2>&1
+    rc=$?
+    unset FWUPD_FOS_BOOTNEXT_TESTED
+    rm -rf -- "$state"
+    [[ $rc != 0 ]] || return 0
+    fwNvramRefused=$(tail -n 1 "$log")
+    fwNvramRefused=${fwNvramRefused//[[:cntrl:]]/}
+    [[ $rc != 124 ]] || fwNvramRefused="fwupdtool did not finish the check in 5 minutes"
+    [[ -n $fwNvramRefused ]] || fwNvramRefused="fwupd gave no reason (exit $rc)"
+    return 1
 }
 
 fwNvramStage() {

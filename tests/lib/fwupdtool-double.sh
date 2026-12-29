@@ -18,7 +18,8 @@
 # patch does (Buildroot/package/fwupd/0001-*.patch): the folder on the ESP, and
 # the variables in $SANDBOX/efi/efivars. FAKE_MODIFY_BOOTORDER gives the device
 # fwupd's modify-bootorder flag, FAKE_STAGE_CUT stops after half of the writes,
-# and FAKE_NO_SCOPE is a fwupd without the patch.
+# FAKE_NO_SCOPE is a fwupd without the patch, and FAKE_NO_CHECK one that does not
+# know FWUPD_FOS_CHECK_ONLY (0004-*.patch) and stages.
 
 write_fwupdtool_double() {
     cat > "$1/fwupdtool" <<'EOF'
@@ -51,6 +52,10 @@ nvram_install() {
         refuse "without FWUPD_FOS_DIRECT_DB=1 the shim is required: shimx64.efi.signed cannot be found"
     path=$(printf '%s' "$FWUPD_FOS_ONESHOT" | sha256sum)
     path="EFI/fog-fwupd/${path%% *}"
+    if [[ ${FWUPD_FOS_CHECK_ONLY-} == 1 && -z $FAKE_NO_CHECK ]]; then
+        [[ -d ${STATE_DIRECTORY-} ]] || refuse "the check has no state directory of its own"
+        return 0
+    fi
     echo "stage direct=${FWUPD_FOS_DIRECT_DB-} grants=$(grep -c 'action=grant' "$SANDBOX/curl.log")" >> "$SANDBOX/nvram.log"
     mkdir -p "$FWUPD_UEFI_ESP_PATH/$path/fw"
     printf 'capsule' > "$FWUPD_UEFI_ESP_PATH/$path/fw/fwupd-6f9d591d-0000-5000-8000-d3c5f2400476.cap"
@@ -67,6 +72,7 @@ nvram_install() {
 case $1 in
     get-report-metadata)
         [[ -z $FAKE_NO_SCOPE ]] && echo "  FosNvramTransactionScope:     1"
+        [[ -z $FAKE_NO_CHECK ]] && echo "  FosNvramCheckOnly:            1"
         ;;
     get-devices)
         [[ -n $ORDER_LOG ]] && echo scan >> "$ORDER_LOG"
@@ -95,7 +101,7 @@ case $1 in
         [[ -n $ORDER_LOG ]] && echo "install $plugin" >> "$ORDER_LOG"
         if [[ -n ${FWUPD_FOS_ONESHOT-} ]]; then
             nvram_install
-            echo "$3 $version" >> "$SANDBOX/staged.list"
+            [[ ${FWUPD_FOS_CHECK_ONLY-} == 1 ]] || echo "$3 $version" >> "$SANDBOX/staged.list"
         elif [[ $plugin == uefi_capsule ]]; then
             [[ -n $FAKE_CAPSULE_RC ]] && { echo "failed to write capsule"; exit "$FAKE_CAPSULE_RC"; }
             if [[ ! -d ${FWUPD_UEFI_ESP_PATH:-} ]]; then

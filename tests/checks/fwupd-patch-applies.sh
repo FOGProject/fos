@@ -72,7 +72,7 @@ done
 if ! pkg-config --exists gobject-2.0; then
     bad "the GObject headers are missing (Debian: libglib2.0-dev), so the patched functions did not run"
 elif python3 "$HERE/../firmware-explicit-device.py" "$scratch/src" "$scratch/fixture" > "$scratch/log" 2>&1; then
-    ok "the patched functions stage the named device once and refuse a foreign BootNext"
+    ok "the patched functions stage the named device once, refuse a foreign BootNext, and write nothing in a check-only run"
 else
     bad "the patched functions do not do what FOS needs"
     cat "$scratch/log"

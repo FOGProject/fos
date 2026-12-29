@@ -1116,6 +1116,13 @@ fwRunUpdates() {
             fwResult[$id]="failed: $fwCabWhy"
             continue
         fi
+        # The server gives one write grant. A refusal must not use it.
+        if [[ $delivery == nvram ]] && ! fwNvramCheck "$lvfs/$cab" "$id"; then
+            fwResult[$id]="skipped: $fwNvramRefused"
+            echo " * $devname: ${fwResult[$id]}"
+            rm -f "$lvfs/$cab"
+            continue
+        fi
         # fwupd writes the capsule to the ESP and sets the OsIndications bit. Only
         # an install that finished with exit 0 counts as staged; anything else is
         # failed, and no reboot follows for it.
