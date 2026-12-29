@@ -1093,7 +1093,7 @@ fwRunUpdates() {
                 elif [[ -e $esp/$fwNvramRelative ]]; then
                     why="the folder $fwNvramRelative of this task is already on the EFI system partition. Delete the folder, or cancel the task and make a new one"
                 elif [[ -n ${fwWriteGranted-} ]]; then
-                    why="NVRAM delivery requires its own maintenance task"
+                    why="this task already wrote other firmware. Run a new task for this device after this one"
                 else
                     fwNvramLeftovers "$esp"
                     why=$fwNvramLeft
