@@ -287,15 +287,21 @@ blDoAD=""
 # realdoimage= on the boot line would otherwise start a deploy unasked.
 realdoimage=""
 res=""
+# Enter alone takes the first MAC address without the colons, the name that a
+# quick registration gives (fogproject#4315). $mac is base64 here.
+defaultHost=$(echo "$mac" | base64 -d 2>/dev/null)
+defaultHost=${defaultHost%%|*}
+defaultHost=${defaultHost//:/}
 while [[ $res != "#!ok" ]]; do
-    echo -n " * Enter hostname for this computer: "
-    read host
+    echo -n " * Enter hostname for this computer${defaultHost:+ [$defaultHost]}: "
+    read -r host
+    host=${host:-$defaultHost}
     if [[ ${#host} -gt 15 ]]; then
         host=${host:0:15}
         echo " | Truncated to 15 characters: $host"
         usleep 2000000
     fi
-    host=$(echo $host | base64)
+    host=$(printf '%s\n' "$host" | base64)
     callServer "${web}service/hostnameloop.php" "host=$host"
     res="$serverBody"
     # ${serverReason:-$res}: a failed call printed a blank line and asked for the
