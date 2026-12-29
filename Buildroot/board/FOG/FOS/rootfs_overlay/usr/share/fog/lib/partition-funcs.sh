@@ -1273,6 +1273,8 @@ restoreCutCapture() {
     local entry=""
     local hybrid=""
     local moved=""
+    local number=""
+    local was=""
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
     [[ -n $cutCaptureDone ]] && return 1
     cutCaptureDone=1
@@ -1296,8 +1298,8 @@ restoreCutCapture() {
     moved=$(movedPartsWithData "$disk" /tmp/source-record.now /tmp/source-record.original)
     if [[ -n $moved ]]; then
         echo " * An earlier capture of $disk was cut off, but there is new data on a partition after that. FOS leaves the partitions as they are."
-        while read -r entry at; do
-            echo "   Before that capture, $(partitionName "$disk" "$entry") started at sector $at."
+        while read -r number was; do
+            echo "   Before that capture, $(partitionName "$disk" "$number") started at sector $was."
         done <<< "$moved"
         clearSourceRecord "$disk" "$(sourceRecordPlace < /tmp/source-record.now)"
         return 1

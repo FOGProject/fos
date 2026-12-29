@@ -156,6 +156,17 @@ tests/checks/restore-moved-table.sh
                               # The shrunken file systems grow back after the
                               # report. An image file that cannot be written
                               # stops the capture: sgdisk -b exits 0 then
+tests/checks/capture-cut-off.sh
+                              # power lost in a resizable capture (ADR-0033,
+                              # fos#360): the recovery record before the first
+                              # partition, and the next capture that puts the
+                              # table and the file systems back. Also: a cut
+                              # in the write of the record, Fast Startup, a
+                              # table or a partition that somebody changed
+                              # after the cut, and a disk with no room for the
+                              # record. The disks are image files. Needs
+                              # sfdisk, flock and mke2fs, and sgdisk for one
+                              # case
 tests/checks/partition-table-read.sh
                               # the reads of the source's partition table
                               # (saveSfdiskPartitions, saveLocalTableCopy, their
