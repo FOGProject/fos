@@ -273,7 +273,19 @@ wrongHash=${wrongHash%% *}
 refused fwNvramVerify 42
 refused fwNvramVerify 42 "../$stagedHash"
 refused fwNvramVerify "" "$stagedHash"
+# Nothing of that hash exists: the entry of another task is a warning, and the
+# readback decides. All that the other task wrote stays.
+fwNvramVerify 42 "$wrongHash" > /dev/null
+[[ -f $fixtureBoot && -f $info && -f $dir/fwupdx64.efi ]]
+# A folder or an update variable of that hash without its entry is a stop.
+mkdir "$FWUPD_UEFI_ESP_PATH/EFI/fog-fwupd/$wrongHash"
 refused fwNvramVerify 42 "$wrongHash"
+grep 'warning The boot entry of this task is gone' "$scratch/reports" > /dev/null
+[[ ! -e $FWUPD_UEFI_ESP_PATH/EFI/fog-fwupd/$wrongHash ]]
+(fwNvramScopeHash=$wrongHash; printf '\7\0\0\0'; printf '\\EFI\\fog-fwupd\\%s\\fw\\' "$wrongHash" | sed 's/./&\x00/g') \
+    > "$sbEfiVarDir/fwupd-wrong-0-$fwNvramVendor"
+refused fwNvramVerify 42 "$wrongHash"
+[[ ! -e $sbEfiVarDir/fwupd-wrong-0-$fwNvramVendor ]]
 [[ -f $fixtureBoot && -f $info && -f $dir/fwupdx64.efi ]]
 grep 'warning The verification boot did not provide a valid NVRAM grant' "$scratch/reports" > /dev/null
 grep 'warning Boot0009 points to a different FOG EFI directory' "$scratch/reports" > /dev/null

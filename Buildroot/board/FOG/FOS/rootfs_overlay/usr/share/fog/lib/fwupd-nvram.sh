@@ -302,7 +302,7 @@ fwNvramStage() {
 }
 
 fwNvramVerify() {
-    local task=$1 hash=${2-} esp name index next rc=0
+    local task=$1 hash=${2-} esp name index next owned rc=0
     local -a esps
     if [[ ! $task =~ ^[1-9][0-9]{0,18}$ || ! $hash =~ ^[0-9a-f]{64}$ ]]; then
         fwNvramSay "The verification boot did not provide a valid NVRAM grant and EFI directory hash for this maintenance task."
@@ -318,7 +318,6 @@ fwNvramVerify() {
     if [[ -n $fwNvramForeign ]]; then
         name=${fwNvramForeign##*/}
         fwNvramSay "${name%%-*} points to a different FOG EFI directory than the NVRAM grant. FOS did not remove that entry."
-        [[ -n $fwNvramEntry ]] || rc=1
     fi
     if [[ -n $fwNvramEntry && -e $sbEfiVarDir/BootNext-$fwNvramGlobal ]]; then
         name=${fwNvramEntry##*/}
@@ -344,6 +343,16 @@ fwNvramVerify() {
         rmdir -- "$esp"
         fwNvramSay "The EFI system partition ${esps[0]} did not mount."
         return 1
+    fi
+    # Only the entry of another task, and nothing of this one: this task is clean,
+    # or its power was cut before the first write. The readback decides. With
+    # something of this task still there, the entry should be there too.
+    if [[ -n $fwNvramForeign && -z $fwNvramEntry ]]; then
+        owned=$(fwNvramUpdateVars) || owned=unreadable
+        if [[ -n $owned || -e $esp/$fwNvramRelative || -L $esp/$fwNvramRelative ]]; then
+            fwNvramSay "The boot entry of this task is gone, but its update variable or its folder is still there."
+            rc=1
+        fi
     fi
     fwNvramCleanup "$esp" || rc=1
     sync
