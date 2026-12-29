@@ -1,0 +1,53 @@
+From: Tom Elliott <mastacontrola@users.noreply.github.com>
+Subject: libext2fs: accept an indirect block that the callback has moved
+
+resize2fs can fail offline with "Illegal doubly indirect block found" when a
+file system grows past its reserved descriptor blocks. e2fsck then reports an
+invalid resize inode.
+
+The larger descriptor table needs room, so resize2fs moves some blocks. With
+no free block in the old area, a block goes past the old end of the file
+system. The block iterator then compares the new address with the old block
+count, and refuses it. A block that the callback has just moved is valid, so
+do not compare it.
+
+Upstream: https://github.com/tytso/e2fsprogs/issues/98 (open)
+---
+--- a/lib/ext2fs/block.c
++++ b/lib/ext2fs/block.c
+@@ -79,8 +79,9 @@
+ 		ctx->bcount += limit;
+ 		return ret;
+ 	}
+-	if (*ind_block >= ext2fs_blocks_count(ctx->fs->super) ||
+-	    *ind_block < ctx->fs->super->s_first_data_block) {
++	if (!(ret & BLOCK_CHANGED) &&
++	    (*ind_block >= ext2fs_blocks_count(ctx->fs->super) ||
++	     *ind_block < ctx->fs->super->s_first_data_block)) {
+ 		ctx->errcode = EXT2_ET_BAD_IND_BLOCK;
+ 		ret |= BLOCK_ERROR;
+ 		return ret;
+@@ -168,8 +169,9 @@
+ 		ctx->bcount += limit*limit;
+ 		return ret;
+ 	}
+-	if (*dind_block >= ext2fs_blocks_count(ctx->fs->super) ||
+-	    *dind_block < ctx->fs->super->s_first_data_block) {
++	if (!(ret & BLOCK_CHANGED) &&
++	    (*dind_block >= ext2fs_blocks_count(ctx->fs->super) ||
++	     *dind_block < ctx->fs->super->s_first_data_block)) {
+ 		ctx->errcode = EXT2_ET_BAD_DIND_BLOCK;
+ 		ret |= BLOCK_ERROR;
+ 		return ret;
+@@ -254,8 +256,9 @@
+ 		ctx->bcount += ((unsigned long long) limit)*limit*limit;
+ 		return ret;
+ 	}
+-	if (*tind_block >= ext2fs_blocks_count(ctx->fs->super) ||
+-	    *tind_block < ctx->fs->super->s_first_data_block) {
++	if (!(ret & BLOCK_CHANGED) &&
++	    (*tind_block >= ext2fs_blocks_count(ctx->fs->super) ||
++	     *tind_block < ctx->fs->super->s_first_data_block)) {
+ 		ctx->errcode = EXT2_ET_BAD_TIND_BLOCK;
+ 		ret |= BLOCK_ERROR;
+ 		return ret;
