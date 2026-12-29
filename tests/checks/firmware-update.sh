@@ -1409,6 +1409,7 @@ maintenanceWrite() (
     local response="$1"
     export fwmaintenance=update
     fwRecoveryProtocol=1
+    fwGrantAsked="${3-}"
     fogtoken=$(printf 'a%.0s' {1..64})
     web="$2"
     mac=02:00:00:00:00:01
@@ -1431,6 +1432,7 @@ maintenanceWrite() (
     }
     rm -f "$SANDBOX"/maintenance-{installed,args,form}
     fwInstall "$cab" "$(printf 'c%.0s' {1..40})" "$(printf 'b%.0s' {1..64})" '2.1' >/dev/null
+    printf '%s' "$fwGrantAsked" > "$SANDBOX/maintenance-asked"
 )
 maintenanceWrite 404 'https://fog.example/fog/'
 why=""
@@ -1450,6 +1452,19 @@ maintenanceWrite 204 'https://fog.example/fog/'
 why=""
 [[ -e $SANDBOX/maintenance-installed ]] || why="the valid grant did not reach fwupd"
 note 'temporary install uses native fwupd after a grant' "$why"
+# Each line: the reply, the flag of the earlier requests of the run, the flag after it.
+why=""
+while read -r reply before after; do
+    maintenanceWrite "$reply" 'https://fog.example/fog/' "${before#-}"
+    [[ $(cat "$SANDBOX/maintenance-asked") == "${after#-}" ]] || why="${why:+$why; }reply $reply after '$before' does not give '$after'"
+done <<'EOF'
+404 - -
+404 1 1
+204 - 1
+lost - 1
+500 - 1
+EOF
+note 'only a refused request, with no other one before it, leaves the task without a possible grant' "$why"
 
 reset
 run_fwu verify
