@@ -18,6 +18,30 @@ fwNvramAsset() {
         --max-time 30 --max-filesize 2097152 -o "$2" "${web}$1" && [[ -s $2 ]]
 }
 
+# Returns 0 when one Authenticode signature of PE file $1 is by the certificate
+# $2 (DER), or by a certificate that it issued, and names the hash of this very
+# file. The firmware does the same check, but only at the next start: a refused
+# helper then leaves the capsule unused after the write grant is gone.
+fwNvramSigned() {
+    local dir hash sig rc=1
+    dir=$(mktemp -d "$lvfs/sig.XXXXXXXX") || return 1
+    if hash=$(fwAuthenticodeHash "$1") && [[ -n $hash ]] && fwPeSignatures "$1" "$dir" &&
+        openssl x509 -inform DER -in "$2" -out "$dir/anchor.pem" > /dev/null 2>&1; then
+        for sig in "$dir"/sig*.p7; do
+            [[ -e $sig ]] || continue
+            # The signed content (SpcIndirectDataContent) ends with the file hash.
+            if openssl smime -verify -inform DER -in "$sig" -CAfile "$dir/anchor.pem" -no-CApath -no-CAstore \
+                -partial_chain -no_check_time -purpose any -out "$dir/content" > /dev/null 2>&1 &&
+                [[ $(tail -c 32 "$dir/content" | od -An -v -tx1 | tr -d '[:space:]') == "$hash" ]]; then
+                rc=0
+                break
+            fi
+        done
+    fi
+    rm -rf -- "$dir"
+    return "$rc"
+}
+
 # Only hardware that completed a physical, capsule-free BootNext test may use
 # fwupd's exception to its modify-bootorder refusal. Match all three DMI
 # attributes exactly; a BIOS change requires a new qualification.
@@ -57,6 +81,8 @@ fwNvramPrepare() {
     fwNvramAssets=$(mktemp -d "$lvfs/nvram.XXXXXXXX") || return 1
     fwNvramAsset service/ipxe/firmware/fwupdx64.efi "$fwNvramAssets/fwupdx64.efi.signed" &&
         fwNvramAsset service/secureboot/MOK.der "$fwNvramAssets/anchor.der" || return 1
+    fwNvramWhy="the EFI helper on the FOG server is not signed by the server's own key. Run the FOG installer again to sign it"
+    fwNvramSigned "$fwNvramAssets/fwupdx64.efi.signed" "$fwNvramAssets/anchor.der" || return 1
     fwNvramWhy="the FOG signing anchor is absent from firmware db and MOK"
     fwNvramDirect=0
     if sbCertInDb "$fwNvramAssets/anchor.der"; then

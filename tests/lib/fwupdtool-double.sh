@@ -70,6 +70,16 @@ nvram_install() {
     printf '\7\0\0\0\11\0' > "$vars/BootNext-$global"
 }
 case $1 in
+    firmware-export)
+        # The Authenticode hash of the small PE32+ image that mkhelper() in
+        # firmware-update.sh builds: no byte of the checksum, of the certificate
+        # entry or of the signatures counts.
+        [[ $3 == pefile && $4 == --no-search && $(head -c 2 "$2") == MZ ]] || exit 1
+        end=$(od -An -tu4 -j 232 -N 4 "$2" | tr -d ' ')
+        [[ $end -gt 0 ]] || end=$(wc -c < "$2")
+        hash=$({ head -c 152 "$2"; tail -c +157 "$2" | head -c 76; head -c "$end" "$2" | tail -c +241; } | sha256sum)
+        printf '<firmware gtype="FuPefileFirmware">\n  <authenticode_hash>%s</authenticode_hash>\n</firmware>\n' "${hash%% *}"
+        ;;
     get-report-metadata)
         [[ -z $FAKE_NO_SCOPE ]] && echo "  FosNvramTransactionScope:     1"
         [[ -z $FAKE_NO_CHECK ]] && echo "  FosNvramCheckOnly:            1"
