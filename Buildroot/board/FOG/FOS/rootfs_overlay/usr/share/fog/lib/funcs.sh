@@ -7821,7 +7821,10 @@ installDebugSshKeys() {
 #
 # $1 is "strict" or empty
 # $2 is extra post data for hostinfo.php, starting with "&" (optional)
+# $3 is the most seconds for each request, no limit when empty
 fetchHostInfo() {
+    local -a limits=()
+    [[ -z ${3-} ]] || limits=(--max-time "$3")
     # +x: see contentRefetch(). The key is the host's token.
     local +x key="" lastkey=""
     local keyrc=0
@@ -7833,7 +7836,7 @@ fetchHostInfo() {
     while [[ $try -lt $tries ]]; do
         try=$((try + 1))
         [[ $try -gt 1 ]] && usleep 2000000
-        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)"
+        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)" "${3-}"
         keyrc=$?
         key="$serverBody"
         if [[ $admission -eq 1 ]]; then
@@ -7879,7 +7882,7 @@ fetchHostInfo() {
             local flags=-Ls
             [[ $admission -eq 1 ]] && flags=-fLs
             # On stdin, so the tokens are in no argument list
-            fog.curl "$flags" -o /tmp/hinfo.txt --data-binary @- "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
+            fog.curl "$flags" "${limits[@]}" -o /tmp/hinfo.txt --data-binary @- "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
             rc=$?
             if [[ $admission -eq 1 ]]; then
                 hostInfoReplied $rc || exit $rc
@@ -8450,29 +8453,47 @@ taskStarted() {
     [[ $gone -lt 3 ]] || return 1
     return 2
 }
-# True when the go of taskStarted is for this task.
+# Prints what a wipe or a password reset does: the mode, the kind of wipe and the
+# account. The kernel line and the server can write one value in two ways.
+taskKind() {
+    local kind="${mode-}|${wipemode-}|${winuser-}"
+    kind="${kind//\\/}"
+    kind="${kind//"+_+"/ }"
+    printf '%s' "${kind/|fastwipe|/|fast|}"
+}
+# Prints the taskKind() of the settings in file $1, without the current ones
+taskKindIn() {
+    (unset mode wipemode winuser; . "$1" >/dev/null 2>&1; taskKind)
+}
+# Checks that the go of taskStarted is for this task. Returns 0 when it is, 1 when
+# the server has another task now, 2 when the server gives no task settings.
 #
-# With a task ID the server checks that itself. Without one (an older server, or
-# a boot that could not read its settings) it says go for any task of the host,
-# so also for a capture that replaced this wipe. FOS then reads the task settings
-# and compares the mode. It runs after the go: a task replaced later is too late
-# in every case. The key of a stopped boot blocks the request for a time, so FOS
-# tries again.
+# With a task ID the server checks the ID. The ID came with the settings that FOS
+# read at boot, so those must be for this kind of task too: the task can have
+# changed after the boot menu. Without an ID (an older server, or a boot that
+# could not read its settings) the server says go for any task of the host, so
+# also for a capture that replaced this wipe. FOS then reads the settings again.
+#
+# It runs after the go, so that no change between the two goes unseen. A key that
+# got lost blocks the request for 120 seconds, so FOS tries for longer than that.
 goIsForThisTask() {
-    local try now
+    local try now=""
     [[ ${taskinfo-} == 1 || -n $(reportTokenField) ]] || return 0
-    [[ -z ${fogtaskid-} ]] || return 0
-    for try in {1..12}; do
+    if [[ -n ${fogtaskid-} ]]; then
+        [[ $boottype == usb || $(taskKindIn /tmp/hinfo.continue) == "$(taskKind)" ]]
+        return
+    fi
+    for try in {1..26}; do
         [[ $try -eq 1 ]] || usleep 5000000
-        if fetchHostInfo strict "&taskinfo=1" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
-            now=$(hostInfoStatements split /dev/null /tmp/hinfo.txt | sed -n "s/^export mode='\(.*\)'$/\1/p" | tail -n 1)
+        if fetchHostInfo strict "&taskinfo=1" 30 && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+            now=$(taskKindIn <(hostInfoStatements split /dev/null /tmp/hinfo.txt))
             rm -f /tmp/hinfo.txt
-            [[ -n $now && $now == "$mode" ]]
+            [[ $now == "$(taskKind)" ]]
             return
         fi
         rm -f /tmp/hinfo.txt
     done
-    return 1
+    return 2
 }
 # Lets a task change the disk only when the server says go. Without an answer
 # somebody may have canceled the task, so FOS changes nothing (fogproject#4450).
@@ -8485,21 +8506,33 @@ goIsForThisTask() {
 # $1 is what FOS did not do
 startOrStop() {
     local status=0
+    local kind=0
     echo " * Asking the FOG server if this task may start. Without an answer this takes some minutes."
     taskStarted 12 || status=$?
-    [[ $status -ne 0 ]] || goIsForThisTask || status=2
+    [[ $status -ne 0 ]] || goIsForThisTask || kind=$?
+    [[ $kind -eq 0 ]] || status=$((kind + 2))
     [[ $status -ne 0 ]] || return 0
     # S99fog then does not say that the task is complete.
     touch /tmp/fog.unfinished 2>/dev/null
     contentCleanup
     rm -f /tmp/fogreport.vars
     removeFosSecrets
-    if [[ $status -eq 1 ]]; then
-        echo -e "\n * This task was canceled in FOG, so $1.\n"
-    else
-        echo -e "\n * The FOG server did not confirm this task, so $1."
-        echo -e " * If the task is still in FOG, it starts again at the next network boot.\n"
-    fi
+    case $status in
+        1)
+            echo -e "\n * This task was canceled in FOG, so $1.\n"
+            ;;
+        3)
+            echo -e "\n * FOG has another task for this computer now, so $1.\n"
+            ;;
+        4)
+            echo -e "\n * The FOG server did not give this computer its task settings, so $1."
+            echo -e " * Check that FOG_HOSTKEY_ALLOWED_SOURCES in the FOG Settings has the address of this computer.\n"
+            ;;
+        *)
+            echo -e "\n * The FOG server did not confirm this task, so $1."
+            echo -e " * If the task is still in FOG, it starts again at the next network boot.\n"
+            ;;
+    esac
     resultPause
     exit 1
 }

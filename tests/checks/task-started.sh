@@ -11,8 +11,8 @@
 #  4. fog.chntpw changes a password only after a go.
 #  5. A task that stops sends no error report: the server has only the MAC, and
 #     would fail the task that replaced this one.
-#  6. A go counts only for this task: without a task ID, FOS compares the mode of
-#     the task that the server has now.
+#  6. A go counts only for this task: without a task ID, FOS compares the
+#     mode, the kind of wipe and the account with the task the server has now.
 #  7. A task that stops leaves /tmp/fog.unfinished, and ends with status 1.
 #  8. fog.testdisk and fog.photorec check in, and run with every answer.
 #
@@ -37,15 +37,20 @@ note() {
         case $ANSWER in *,*) n=$((${n:-0} + 1)); a=$(cut -d, -f$n <<< "$ANSWER"); a=${a:-${ANSWER##*,}}
             case $a in go) serverBody="##@GO" ;; gone) serverBody="No active task"; serverTask=none ;; old) serverBody="text" ;; esac ;; esac; }'
     sed -n '/^taskStarted() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh"
-    for f in goIsForThisTask startOrStop hostInfoStatements; do
+    for f in taskKind taskKindIn goIsForThisTask startOrStop hostInfoStatements; do
         sed -n "/^$f() {/,/^}/p" "$OVERLAY/usr/share/fog/lib/funcs.sh"
     done | sed "s#/tmp/#$WORK/#g"
-    # NOW is the mode of the task that the server has: "lost" is no reply,
-    # "none" is a task with no mode (a capture). A list works as for ANSWER.
-    echo "fetchHostInfo() { echo INFO; k=\$((\${k:-0} + 1)); m=\$(cut -d, -f\$k <<< \"\$NOW\"); m=\${m:-\${NOW##*,}}
-        [[ \$m != lost ]] || return 1
-        { printf '[[ -z \$%s ]] && export %s=%s\n' mac mac \"'aa'\"
-          [[ \$m == none ]] || printf '[[ -z \$%s ]] && export %s=%s\n' mode mode \"'\$m'\"; } > $WORK/hinfo.txt; }"
+    # NOW is what the server has now: mode/wipemode/winuser, or "lost" for no
+    # reply. A list works as for ANSWER.
+    echo "W='$WORK'"
+    cat <<'EOF'
+settings() { local IFS=/ n v; set -- $1; for n in mac mode wipemode winuser; do
+    if [[ $n == mac ]]; then v=aa; else v=${1-}; shift; fi
+    [[ -z $v ]] || printf "[[ -z \$%s ]] && export %s='%s'\n" $n $n "$v"; done; }
+fetchHostInfo() { echo "INFO $3"; k=$((${k:-0} + 1)); m=$(cut -d, -f$k <<< "$NOW"); m=${m:-${NOW##*,}}
+    [[ $m != lost ]] || return 1; settings "$m" > "$W/hinfo.txt"; }
+settings "$BOOT" | sed 's/.*&& //' > "$W/hinfo.continue"
+EOF
     echo 'contentCleanup() { :; }; removeFosSecrets() { :; }; resultPause() { :; }'
 } > "$WORK/lib.sh"
 
@@ -86,8 +91,8 @@ run() {
     sed -e "s#/usr/share/fog/lib/funcs.sh#$WORK/funcs.sh#; s#/bin/fog.nonimgcomplete#$WORK/complete#; s#/usr/share/fog/lib/EOFCHNTPW#/dev/null#" \
         -e "s#/ntfs#$WORK/ntfs#g; s#/images#$WORK/images#g; s#/tmp/mount-output#$WORK/mount-output#g" "$OVERLAY/bin/$1" > "$WORK/run"
     command rm -f "$WORK/fog.unfinished"
-    ANSWER=$2 taskinfo=${TI-1} fogtaskid=${ID-7} NOW=${NOW-lost} mode=${MODE-wipe} TOKEN='' winuser=x wipemode=fast seconds=60 bash "$WORK/run" 3>&1 2>&1 |
-        grep -oE '^(CHANGE [a-z]*| \* This task was canceled| \* The FOG server did not confirm|REPORT|TOOL [a-z]*|COMPLETE|POST|INFO|SLEEP 60000000)' | uniq | tr '\n' ' '
+    ANSWER=$2 taskinfo=${TI-1} fogtaskid=${ID-7} NOW=${NOW-lost} BOOT=${BOOT-${MODE:-wipe}/${KIND:-fast}/${WHO:-x}} mode=${MODE:-wipe} TOKEN='' winuser=${WHO:-x} wipemode=${KIND:-fast} seconds=60 bash "$WORK/run" 3>&1 2>&1 |
+        grep -oE '^(CHANGE [a-z]*| \* This task was canceled| \* The FOG server did not (confirm|give)| \* FOG has another task|REPORT|TOOL [a-z]*|COMPLETE|POST|INFO|SLEEP 60000000)' | uniq | tr '\n' ' '
 }
 note "a wipe asks after the countdown" "$(run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
 note "a canceled wipe erases nothing" "$(run fog.wipe gone)" "SLEEP 60000000 POST  * This task was canceled "
@@ -95,13 +100,23 @@ note "a wipe without an answer erases nothing" "$(run fog.wipe down)" "SLEEP 600
 note "a wipe with another answer erases nothing" "$(run fog.wipe old)" "SLEEP 60000000 POST  * The FOG server did not confirm "
 note "a wipe waits for a server that comes back" "$(run fog.wipe down,down,down,down,down,down,down,down,down,down,down,go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
 note "a wipe that no task started runs without an answer" "$(TI='' run fog.wipe down)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
-other="SLEEP 60000000 POST INFO  * The FOG server did not confirm "
-note "without a task ID, the go of the same task counts" "$(ID='' NOW=wipe run fog.wipe go)" "SLEEP 60000000 POST INFO CHANGE wipe COMPLETE "
-note "the go of a capture that replaced the wipe does not count" "$(ID='' NOW=none run fog.wipe go)" "$other"
+other="SLEEP 60000000 POST INFO  * FOG has another task "
+same="SLEEP 60000000 POST INFO CHANGE wipe COMPLETE "
+note "without a task ID, the go of the same task counts" "$(ID='' NOW=wipe/fast/x run fog.wipe go)" "$same"
+note "fastwipe and fast are the same" "$(ID='' KIND=fastwipe NOW=wipe/fastwipe/x run fog.wipe go)" "$same"
+note "the go of a capture that replaced the wipe does not count" "$(ID='' NOW=/ run fog.wipe go)" "$other"
 note "the go of another kind of task does not count" "$(ID='' NOW=checkdisk run fog.wipe go)" "$other"
-note "without the task settings the go does not count" "$(ID='' NOW=lost run fog.wipe go)" "$other"
-note "FOS asks for the task settings again" "$(ID='' NOW=lost,lost,wipe run fog.wipe go)" "SLEEP 60000000 POST INFO CHANGE wipe COMPLETE "
+note "the go of another kind of wipe does not count" "$(ID='' NOW=wipe/full/x run fog.wipe go)" "$other"
+note "without the task settings the go does not count" "$(ID='' NOW=lost run fog.wipe go)" "SLEEP 60000000 POST INFO  * The FOG server did not give "
+note "FOS asks for the task settings again" "$(ID='' NOW=lost,lost,wipe/fast/x run fog.wipe go)" "$same"
 note "a wipe that no task started asks for no settings" "$(TI='' ID='' run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
+note "a task ID of another task does not count" "$(BOOT=/ run fog.wipe go)" "SLEEP 60000000 POST  * FOG has another task "
+note "a USB boot with a task ID compares nothing" "$(boottype=usb BOOT=/ run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
+reset() { MODE=winpassreset run fog.chntpw go; }
+note "without a task ID, the go of the same password reset counts" "$(ID='' NOW=winpassreset/fast/x reset)" "POST INFO CHANGE password COMPLETE "
+note "the go of another account does not count" "$(ID='' NOW=winpassreset/fast/y reset)" "POST INFO  * FOG has another task "
+note "an account with a space is the same" "$(ID='' WHO='a b' NOW='winpassreset/fast/a+_+b' reset)" "POST INFO CHANGE password COMPLETE "
+note "FOS asks for longer than a lost key blocks, with a limit" "$(ANSWER=go taskinfo=1 NOW=lost; . "$WORK/lib.sh"; startOrStop x | grep -cE '^(SLEEP 5000000|INFO 30)$')" 51
 for a in gone down; do
     run fog.wipe $a >/dev/null
     note "a wipe that stops ($a) is not called complete" "$([[ -e $WORK/fog.unfinished ]] && echo yes)" yes
@@ -109,6 +124,7 @@ for a in gone down; do
 done
 run fog.wipe go >/dev/null
 note "a wipe that ran leaves no mark" "$([[ -e $WORK/fog.unfinished ]] && echo yes)" ""
+note "FOS stops after 12 other answers" "$(ANSWER=old taskinfo=1; . "$WORK/lib.sh"; startOrStop x | grep -c '^POST')" 12
 note "FOS stops after 12 requests" "$(ANSWER=down taskinfo=1; . "$WORK/lib.sh"; startOrStop x | grep -c '^POST')" 12
 note "a password reset asks first" "$(run fog.chntpw go)" "POST CHANGE password COMPLETE "
 note "a canceled password reset changes nothing" "$(run fog.chntpw gone)" "POST  * This task was canceled "
