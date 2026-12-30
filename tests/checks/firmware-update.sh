@@ -700,7 +700,35 @@ registered_cases() {
     printf 'not a folder' > "${marker%/*}"
     run_fwu
     note 'registered: a note that cannot be saved ends the task with the reason' \
-        "$(registered_checkout failed '1.2.3 -> 1.2.4' 'staged, not checked')"
+        "$(registered_checkout warning '1.2.3 -> 1.2.4' 'staged, not checked')"
+
+    reset
+    registered_boot
+    jq '.Devices |= map(if .Plugin != "nvme" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    FAKE_AFTER=pending
+    run_fwu
+    note 'registered: an update that needs a restart, on a computer with no ESP, is a warning' \
+        "$(registered_checkout warning 'AGGA4104' 'staged, not checked')"
+
+    # The request for the settings failed at each boot: no task ID, no token.
+    # The marker waits, nothing is flashed, and the third start ends the task.
+    reset
+    registered_boot
+    host_windows
+    setcod
+    run_fwu
+    why=""
+    for c in 1 2; do
+        next_boot not
+        REGISTERED_TASK=""
+        run_fwu
+        [[ -s $marker && $(installs) -eq 0 ]] && ! completed || why="${why:+$why; }start $c without settings flashed, ended or lost the marker"
+    done
+    next_boot not
+    REGISTERED_TASK=""
+    run_fwu
+    [[ ! -e $marker && $(installs) -eq 0 ]] && completed || why="${why:+$why; }the third start flashed or did not end"
+    note 'registered: starts without the settings of the server keep the marker, three at most' "$why"
 
     reset
     registered_boot

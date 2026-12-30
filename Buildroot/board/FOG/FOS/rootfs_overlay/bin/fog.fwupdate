@@ -65,7 +65,8 @@ if [[ ${fwmaintenance-} == verify ]]; then
     fwLeaveOpen
 fi
 fwCheckIn "$@"
-fwRegisteredResult="" fwOutcome=""
+fwRegisteredResult="" fwOutcome="" fwUpdateTask=""
+[[ -n ${fwmaintenance-} ]] || fwUpdateTask=1
 if [[ -z ${fwmaintenance-} && ${fogtaskid-} =~ ^[1-9][0-9]*$ && -n $(reportTokenField) ]]; then
     fwRegisteredResult=1
 fi
@@ -128,7 +129,9 @@ fi
 if [[ -n $fwRegisteredResult ]]; then
     fwOutcome=complete
     if [[ -n $fwReport ]]; then
-        if [[ -n $fwConfirmed ]]; then
+        # An update that waits for the restart was written, so the task did
+        # not fail. The warning says that the result is not checked.
+        if [[ -n $fwConfirmed || -n ${fwUnchecked-} ]]; then
             fwOutcome=warning
         else
             fwOutcome=failed
