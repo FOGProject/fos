@@ -614,7 +614,9 @@ fwVerdict() {
         return
     fi
     IFS=$us read -r nowversion nowstate nowformat <<< "$state"
-    if fwSameVersion "$nowversion" "$2" "$nowformat"; then
+    if [[ -n ${fwRegisteredResult-} && $nowstate == 4 ]]; then
+        echo "pending reboot"
+    elif fwSameVersion "$nowversion" "$2" "$nowformat"; then
         echo "Done"
     elif [[ $nowstate == 4 ]]; then
         echo "pending reboot"
@@ -904,12 +906,28 @@ $1"
     exit 0
 }
 
+# Keep the marker until Core has acknowledged the result. A dropped checkout
+# or another PXE boot can then verify the same devices without flashing again.
+fwClearResultMarker() {
+    local esp=/tmp/esp marker line
+    [[ -n ${fwResultEsp-} ]] || return 0
+    marker=$esp/EFI/fog/fwupdate-staged
+    if ! mount -t vfat -o rw "$fwResultEsp" "$esp" > /dev/null 2>&1; then
+        echo " * Could not mount the EFI system partition to remove this task's marker."
+        return 0
+    fi
+    if [[ -f $marker ]] && IFS= read -r line < "$marker" && [[ $line == "#task $fogtaskid" ]]; then
+        rm -f -- "$marker" || echo " * Could not remove this task's firmware marker."
+    fi
+    umount "$esp" || echo " * Could not unmount the EFI system partition."
+}
+
 # The firmware work that bin/fog.fwupdate (a Firmware Update task) and
 # bin/fog.download (a deploy with fwfirst=1, fogproject#2457 phase 4) share. It
 # runs after the caller's check-in: the scan, the installs, the staging of
 # capsules, the second pass after a capsule reboot, the results table and the
 # unmount of the ESP. It never reboots and always returns 0, whatever the
-# per-device results are. It sets five globals for the caller:
+# per-device results are. It sets these globals for the caller:
 #
 #   fwRebootNow     a capsule is staged and its marker is on the ESP
 #   fwCapsuleStaged a capsule is staged, with or without the marker
@@ -919,6 +937,15 @@ $1"
 #                   (fogproject#3147); empty when nothing went wrong
 #   fwGrantAsked    the server gave a write grant, or can have given one
 #
+# For a registered Firmware Update task (fwRegisteredResult=1) also:
+#
+#   fwConfirmed     the updates that a scan proved, one line each
+#   fwUnchecked     an update needs a restart, and no later boot can check it
+#   fwPolicyReport  the devices that the approval policy left out
+#   fwAwaitingVerification  the result is not clear yet, so the task stays open
+#   fwResultEsp     the ESP that holds this task's marker, to remove it after
+#                   the server has the result
+#
 # A Firmware Update task prompts, then reboots on fwRebootNow (fwReboot). A
 # deploy reboots on fwCapsuleStaged before it images, and stops on fwEspBusy:
 # it must not write the disk under a mounted or staged ESP.
@@ -927,16 +954,18 @@ fwRunUpdates() {
     local marker=$esp/EFI/fog/fwupdate-staged
     local cod="(Updated via capsule-on-disk)"
     local nvram="(updated via NVRAM)" delivery
-    local id version plugin devname devversion summary cab why state nowversion nowformat keepMarker=""
+    local id version plugin devname devversion summary cab why state nowversion nowstate nowformat keepMarker=""
+    local markerTries="" markerSkip="" holdMarker="" lastCheck="" priorReport="" priorConfirmed="" priorPolicy="" stagedDevice="" markerBad=""
     local -a esps
     # Per device, by DeviceId: the name, the version before, the release chosen,
     # the result, and why an install did not give the new version. A capsule
     # device also keeps its release's URL and SHA-256 and its Summary until it is
     # staged, and fwMarked holds the target version of each device in the marker.
-    local -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked fwSkip
+    local -A fwName fwOld fwNew fwResult fwWhy fwUrl fwSha fwSummary fwMarked fwSkip fwMarkedOld fwMarkedName
     local -a fwIds=() capsules=() staged=()
     local updates="" secondPass="" bitlocker="" espWhy="" nvramStaged=""
     fwRebootNow="" fwCapsuleStaged="" fwEspBusy="" fwReport=""
+    fwConfirmed="" fwPolicyReport="" fwAwaitingVerification="" fwResultEsp="" fwUnchecked=""
 
     # The ESP. With exactly one, it is mounted read-write at /tmp/esp, and
     # FWUPD_UEFI_ESP_PATH names it for every fwupdtool call, the scans too. fwupd
@@ -963,15 +992,81 @@ fwRunUpdates() {
     esac
 
     # A marker on the ESP means this is the second pass after a capsule reboot.
-    # Each line must be a DeviceId (40 hex digits) and a version; anything else in
-    # the file is ignored.
-    if [[ ${fwmaintenance-} != update && -n $FWUPD_UEFI_ESP_PATH && -f $marker ]]; then
+    # Older tasks use DeviceId/version lines. For a registered result marker,
+    # the task header and encoded records preserve the exact versions and names.
+    #
+    # Only the marker of this task counts. A leftover (of a canceled task, of
+    # an older FOS, or an interrupted write) is removed, and the run is a first
+    # pass: nobody comes back for it, so waiting for it would block every later
+    # task and deploy of this computer. A capsule that did apply is no longer
+    # offered, so this does not flash it again.
+    if [[ ${fwmaintenance-} != update && -n $FWUPD_UEFI_ESP_PATH ]]; then
+        rm -f -- "$marker.new" 2>/dev/null
+        state=""
+        [[ ! -f $marker ]] || IFS= read -r state < "$marker"
+        if [[ $state == '#task '* && -n ${fwUpdateTask-} && -z ${fwRegisteredResult-} ]]; then
+            # A Firmware Update task whose boot got no task ID or no report
+            # token: a request to the server failed. The marker can be its own,
+            # so it stays for the next start.
+            holdMarker=1
+        elif [[ -e $marker && $state != "#task ${fogtaskid-}" &&
+            ( -n ${fwRegisteredResult-} || $state == '#task '* || ! -f $marker ) ]]; then
+            echo " * Removing the note of an earlier firmware update from the EFI system partition"
+            rm -rf -- "$marker" 2>/dev/null || echo ' * Could not remove \EFI\fog\fwupdate-staged from the ESP'
+            markerSkip=1
+        fi
+        if [[ -z $markerSkip && $state == '#task '* ]]; then
+            # The checks are counted on the ESP, so a result that never becomes
+            # clear ends the task and does not restart the computer forever.
+            markerTries=$(sed -n 's/^#tries \([0-9]\)$/\1/p' "$marker" 2>/dev/null)
+            markerTries=$((${markerTries:-0} + 1))
+            if [[ $markerTries -ge 3 ]] || ! { { grep -v '^#tries ' "$marker" && printf '#tries %s\n' "$markerTries"; } > "$marker.new" &&
+                mv -fT "$marker.new" "$marker"; } 2>/dev/null; then
+                rm -f -- "$marker.new" 2>/dev/null
+                lastCheck=1
+            fi
+        fi
+        if [[ -n $holdMarker ]]; then
+            if [[ -z $lastCheck ]]; then
+                echo " * The server sent no report token, so the firmware result waits for the next start."
+                fwAwaitingVerification=1
+            else
+                # No first pass here: this boot may not know the approvals.
+                echo " * The server sent no report token at three starts. The firmware result is not checked."
+                rm -f -- "$marker" 2>/dev/null
+            fi
+            umount "$esp" > /dev/null 2>&1 || fwEspBusy=1
+            return 0
+        fi
+    fi
+    if [[ ${fwmaintenance-} != update && -n $FWUPD_UEFI_ESP_PATH && -z $markerSkip && -f $marker ]]; then
         secondPass=1
         echo " * Checking the capsules staged before the reboot"
-        while read -r id version _; do
+        while read -r id version state; do
+            if [[ -n ${fwRegisteredResult-} ]]; then
+                case $id in
+                    '#report') priorReport=$(printf '%s' "$version" | base64 -d 2>/dev/null) || markerBad=1; continue ;;
+                    '#confirmed') priorConfirmed=$(printf '%s' "$version" | base64 -d 2>/dev/null) || markerBad=1; continue ;;
+                    '#policy') priorPolicy=$(printf '%s' "$version" | base64 -d 2>/dev/null) || markerBad=1; continue ;;
+                esac
+            fi
             [[ $id =~ ^[0-9a-f]{40}$ && -n $version ]] || continue
+            if [[ -n ${fwRegisteredResult-} ]]; then
+                version=$(printf '%s' "$version" | base64 -d 2>/dev/null) || markerBad=1
+                stagedDevice=$(printf '%s' "$state" | base64 -d 2>/dev/null) || markerBad=1
+                [[ -n $version && $stagedDevice == *$'\t'* ]] || markerBad=1
+                fwMarkedOld[$id]=${stagedDevice%%$'\t'*}
+                fwMarkedName[$id]=${stagedDevice#*$'\t'}
+            fi
             fwMarked[$id]=$version
         done < "$marker"
+        if [[ -n ${fwRegisteredResult-} && ( -n $markerBad || ${#fwMarked[@]} -eq 0 ) ]]; then
+            # Nothing is flashed again on a damaged note: the task ends with
+            # this reason, and the next task looks for updates from the start.
+            echo " * The note of the firmware update on the EFI system partition is damaged."
+            fwMarked=()
+            priorReport+="${priorReport:+$'\n'}FOS could not read its note of the firmware update after the restart, so the result is not known. Run the task again to check it."
+        fi
     fi
 
     [[ ${fwmaintenance-} != update ]] || fwMaintenanceStatus=metadata-unavailable
@@ -1008,7 +1103,7 @@ fwRunUpdates() {
         fi
     fi
 
-    if [[ -n $updates ]]; then
+    if [[ -n $updates && ( -z $secondPass || -z ${fwRegisteredResult-} ) ]]; then
         # The approval mode and the decision list (fogproject#2457, phase 3). With
         # required and a list that does not decode, no release is picked.
         [[ ${fwmaintenance-} == update ]] || fwLoadApproval
@@ -1168,7 +1263,7 @@ fwRunUpdates() {
     if [[ ${#staged[@]} -gt 0 && ${fwmaintenance-} == update ]]; then
         fwCapsuleStaged=1
         fwRebootNow=1
-    elif [[ ${#staged[@]} -gt 0 ]]; then
+    elif [[ ${#staged[@]} -gt 0 && -z ${fwRegisteredResult-} ]]; then
         fwCapsuleStaged=1
         dots "Writing the capsule marker"
         if mkdir -p "${marker%/*}" 2>/dev/null && for id in "${staged[@]}"; do printf '%s %s\n' "$id" "${fwNew[$id]}"; done > "$marker" 2>/dev/null; then
@@ -1197,34 +1292,59 @@ fwRunUpdates() {
     # for 0.2.1). The number has no known format then, so it proves nothing, and
     # the marker stays as it does with no scan.
     if [[ -n $secondPass ]]; then
+        if [[ -n ${fwRegisteredResult-} ]]; then
+            fwReport=${priorReport:+$priorReport$'\n'}
+            fwConfirmed=${priorConfirmed:+$priorConfirmed$'\n'}
+            fwPolicyReport=${priorPolicy:+$priorPolicy$'\n'}
+        fi
         for id in "${!fwMarked[@]}"; do
             if [[ -z ${fwName[$id]+x} ]]; then
                 fwIds+=("$id")
                 fwName[$id]=$(jq -r --arg id "$id" 'first(.Devices[] | select(.DeviceId == $id) | .Name // empty) // $id | gsub("[[:cntrl:]]"; "")' "$fwScanFile" 2>/dev/null)
                 [[ -z ${fwName[$id]} ]] && fwName[$id]=$id
             fi
+            if [[ -n ${fwRegisteredResult-} ]]; then
+                fwOld[$id]=${fwMarkedOld[$id]:-unknown}
+                fwNew[$id]=${fwMarked[$id]}
+                fwName[$id]=${fwMarkedName[$id]:-${fwName[$id]}}
+            fi
             if ! state=$(fwScanState "$id"); then
+                [[ -z ${fwRegisteredResult-} ]] || keepMarker=1
                 fwNew[$id]=${fwMarked[$id]}
                 fwResult[$id]="not confirmed: no scan after the reboot"
                 continue
             fi
-            IFS=$us read -r nowversion _ nowformat <<< "$state"
-            if fwSameVersion "$nowversion" "${fwMarked[$id]}" "$nowformat"; then
-                fwOld[$id]=$nowversion
-                fwNew[$id]=""
+            IFS=$us read -r nowversion nowstate nowformat <<< "$state"
+            if [[ -n ${fwRegisteredResult-} && $nowstate == 4 ]]; then
+                fwResult[$id]="not confirmed: firmware still reports a pending reboot"
+                keepMarker=1
+            elif fwSameVersion "$nowversion" "${fwMarked[$id]}" "$nowformat"; then
+                if [[ -z ${fwRegisteredResult-} ]]; then
+                    fwOld[$id]=$nowversion
+                    fwNew[$id]=""
+                fi
                 fwResult[$id]="Done"
             elif [[ $nowformat == number && ${fwMarked[$id]} == *.* ]]; then
                 fwNew[$id]=${fwMarked[$id]}
-                fwOld[$id]=$nowversion
+                [[ -n ${fwRegisteredResult-} ]] || fwOld[$id]=$nowversion
                 fwResult[$id]="not confirmed: no metadata after the reboot, run the task again"
                 keepMarker=1
             else
-                fwOld[$id]=${nowversion:-no version}
+                [[ -n ${fwRegisteredResult-} ]] || fwOld[$id]=${nowversion:-no version}
                 fwNew[$id]=${fwMarked[$id]}
                 fwResult[$id]="failed: the firmware did not apply the capsule"
+                if [[ -n ${fwRegisteredResult-} ]]; then
+                    fwResult[$id]+=" (observed ${nowversion:-no version})"
+                fi
             fi
         done
-        if [[ -n $fwScanFile && -z $keepMarker ]]; then
+        if [[ -n ${fwRegisteredResult-} ]]; then
+            if [[ -n $keepMarker && -z $lastCheck ]]; then
+                fwAwaitingVerification=1
+            else
+                fwResultEsp=${esps[0]}
+            fi
+        elif [[ -n $fwScanFile && -z $keepMarker ]]; then
             rm -f "$marker" 2>/dev/null || echo ' * Could not remove \EFI\fog\fwupdate-staged from the ESP'
         fi
     fi
@@ -1249,6 +1369,17 @@ fwRunUpdates() {
             # A skip counts when a release was chosen and not installed. No
             # approved release, or a dbx update, is not a problem to report.
             case ${fwResult[$id]} in
+                Done)
+                    fwConfirmed+="${fwName[$id]} ${fwOld[$id]} -> ${fwNew[$id]}: verified"$'\n'
+                    ;;
+                "pending reboot")
+                    if [[ -n ${fwRegisteredResult-} ]]; then
+                        staged+=("$id")
+                    fi
+                    ;;
+                "skipped: no approved release"|"skipped: every release is excluded")
+                    fwPolicyReport+="${fwName[$id]}: ${fwResult[$id]}"$'\n'
+                    ;;
                 "skipped: uefi_dbx "*) ;;
                 "skipped: "*)
                     [[ -n ${fwNew[$id]} ]] && fwReport+="${fwName[$id]} ${fwOld[$id]} -> ${fwNew[$id]}: ${fwResult[$id]}"$'\n'
@@ -1258,6 +1389,31 @@ fwRunUpdates() {
                     ;;
             esac
         done
+    fi
+
+    if [[ -n ${fwRegisteredResult-} && ${#staged[@]} -gt 0 ]]; then
+        if [[ -n $FWUPD_UEFI_ESP_PATH ]] && mkdir -p "${marker%/*}" &&
+            {
+                printf '#task %s\n' "$fogtaskid"
+                printf '#report %s\n' "$(printf '%s' "$fwReport" | base64 -w0)"
+                printf '#confirmed %s\n' "$(printf '%s' "$fwConfirmed" | base64 -w0)"
+                printf '#policy %s\n' "$(printf '%s' "$fwPolicyReport" | base64 -w0)"
+                for id in "${staged[@]}"; do
+                    printf '%s %s %s\n' "$id" "$(printf '%s' "${fwNew[$id]}" | base64 -w0)" \
+                        "$(printf '%s\t%s' "${fwOld[$id]}" "${fwName[$id]}" | base64 -w0)"
+                done
+            } > "$marker.new" && mv -fT "$marker.new" "$marker"; then
+            fwRebootNow=1
+        else
+            # The capsule applies at the next start all the same. Without the
+            # note no later boot can check it, so the task ends now.
+            rm -f -- "$marker.new" 2>/dev/null
+            echo " * No later start can check the updates that need a restart."
+            fwUnchecked=1
+            for id in "${staged[@]}"; do
+                fwReport+="${fwName[$id]} ${fwOld[$id]} -> ${fwNew[$id]}: staged, not checked: it needs a restart, and FOS could not save a note on an EFI system partition. Run the task again after the restart to check it."$'\n'
+            done
+        fi
     fi
 
     if [[ -n ${fwNvramAssets-} ]]; then
@@ -1271,6 +1427,9 @@ fwRunUpdates() {
     if [[ -n $FWUPD_UEFI_ESP_PATH ]] && ! umount "$esp" > /dev/null 2>&1; then
         echo " * Could not unmount the EFI system partition"
         fwEspBusy=1
+        if [[ -n ${fwRegisteredResult-} && -n $fwResultEsp && -z $lastCheck ]]; then
+            fwAwaitingVerification=1
+        fi
     fi
     return 0
 }

@@ -443,7 +443,7 @@ reset() {
     FAKE_AFTER=done FAKE_SCAN_RC="" FAKE_RESCAN_RC="" FAKE_INSTALL_TIMEOUT="" FAKE_JCAT_NOGNUTLS="" FAKE_JCAT_NOKEYS="" NOJCAT="" DEBUG_RUN=""
     FAKE_CAPSULE_RC="" FAKE_MOUNT_FAIL="" FAKE_FW_CODE="" KARG_FWAPPROVAL="" FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY=""
     FAKE_NODE_RC="" FAKE_NODE_CODE="" KARG_FWCACHEURL="" KARG_FWCACHEPIN="" FAKE_GRANT="" FAKE_DECISIONS=""
-    FAKE_WIPE_N="" FAKE_NVRAM_TASK="" FAKE_NO_SCOPE="" FAKE_NO_CHECK="" FAKE_MODIFY_BOOTORDER="" FAKE_STAGE_CUT="" FAKE_MOK="" NVTASK="" NVHASH=""
+    FAKE_WIPE_N="" FAKE_NVRAM_TASK="" FAKE_NO_SCOPE="" FAKE_NO_CHECK="" FAKE_MODIFY_BOOTORDER="" FAKE_STAGE_CUT="" FAKE_MOK="" NVTASK="" NVHASH="" REGISTERED_TASK=""
 }
 # The capsule device's Summary, as fwupd gives it for capsule on disk.
 setcod() {
@@ -488,6 +488,7 @@ run_fwu() {
             export fogtoken="$(printf 'd%.0s' {1..64})"
         fi
         export TMPDIR="$SANDBOX/tmp" FAKE_WIPE_N FAKE_NVRAM_TASK FAKE_NO_SCOPE FAKE_NO_CHECK FAKE_MODIFY_BOOTORDER FAKE_STAGE_CUT FAKE_MOK
+        [[ -z $REGISTERED_TASK ]] || export fogtaskid="$REGISTERED_TASK"
         [[ -z $NVTASK ]] || export fwnvramtask="$NVTASK"
         [[ -z $NVHASH ]] || export fwnvramhash="$NVHASH"
         bash "$SANDBOX/fog.fwupdate" < /dev/null 2>> "$SANDBOX/stderr.all"
@@ -540,6 +541,260 @@ nothing_installed() {
     echo "$why"
 }
 join_why() { local w="" x; for x in "$@"; do [[ -n $x ]] && w="${w:+$w; }$x"; done; echo "$w"; }
+
+# Registered task results travel through the real checkout. Use a fresh
+# report token on the verification boot and keep the original task ID.
+registered_boot() {
+    REGISTERED_TASK=${1:-42}
+    local tokenChar=${2:-a}
+    printf "export fogreporttoken='%s'\n" "$(printf '%64s' '' | tr ' ' "$tokenChar")" > "$SANDBOX/tmp/fogreport.vars"
+}
+registered_checkout() {
+    local form encoded text
+    form=$(grep 'service/Post_Wipe.php ' "$SANDBOX/curl.log" | tail -1)
+    if [[ $form != *"&taskid=42&firmware_result=$1&firmware_text="* || $form != *"&fogreporttoken="* ]]; then
+        echo "missing task-bound $1 result"
+        return
+    fi
+    if [[ $1 == failed && $form != *'&unwritten=refused&'* ]]; then
+        echo "missing refusal field"
+    fi
+    encoded=${form#*&firmware_text=}
+    encoded=${encoded%%&*}
+    text=$(printf '%b' "${encoded//%/\\x}")
+    if [[ $text != *"${2-}"* || $text != *"${3-}"* ]]; then
+        echo "wrong diagnostic: $text"
+    fi
+}
+registered_cases() {
+    local why marker="$SANDBOX/devs/sda1.fs/EFI/fog/fwupdate-staged"
+    reset
+    registered_boot
+    jq 'del(.Devices[].Releases)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    run_fwu
+    why=""
+    [[ $(installs) -eq 0 ]] || why="a no-op called the installer"
+    note 'registered no-op completes without an install' "$(join_why "$why" "$(registered_checkout complete)")"
+
+    reset
+    registered_boot
+    printf "export fwapproval='required'\nexport fwdecisions='W10='\n" > "$SANDBOX/tmp/hinfo.continue"
+    run_fwu
+    why=""
+    [[ $(installs) -eq 0 ]] || why="unapproved releases reached the installer"
+    note 'registered policy-only scan completes with an explanation' "$(join_why "$why" "$(registered_checkout complete 'no approved release')")"
+
+    reset
+    registered_boot
+    FAKE_SCAN_RC=1
+    run_fwu
+    why=""
+    [[ $(installs) -eq 0 ]] || why="failed discovery called the installer"
+    note 'registered failure to discover updates writes nothing and fails' "$(join_why "$why" "$(registered_checkout failed "No firmware updates")")"
+
+    reset
+    registered_boot
+    jq '.Devices |= map(if .Plugin != "nvme" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    printf 'corrupted fixture CAB' > "$SANDBOX/cache/$NVME_CAB"
+    run_fwu
+    why=""
+    [[ $(installs) -eq 0 ]] || why="invalid CAB reached the installer"
+    note 'registered CAB integrity failure reaches Failed with the target' \
+        "$(join_why "$why" "$(registered_checkout failed 'AGGA4104' 'SHA-256')")"
+
+    reset
+    registered_boot
+    host_windows '-FVE-FS-'
+    setcod
+    jq '.Devices |= map(if .Plugin != "uefi_capsule" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    run_fwu
+    why=""
+    [[ $(installs) -eq 0 && ! -e $marker && ! -s $SANDBOX/reboot.calls ]] || why="BitLocker path installed, staged or rebooted"
+    note 'registered BitLocker refusal fails with the selected BIOS target' "$(join_why "$why" "$(registered_checkout failed '1.2.4' 'BitLocker')")"
+
+    reset
+    registered_boot
+    host_windows '-FVE-FS-'
+    setcod
+    run_fwu
+    note 'registered confirmed devices plus a BitLocker refusal complete with warning' "$(registered_checkout warning BitLocker verified)"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    run_fwu
+    why=""
+    [[ -s $marker && -s $SANDBOX/reboot.calls ]] && ! completed || why="first boot did not stage and remain active"
+    next_boot not
+    run_fwu
+    [[ -s $marker && $(installs) -eq 0 ]] && ! completed || why="${why:+$why; }a boot without the report token used the marker"
+    next_boot not
+    registered_boot 42 b
+    run_fwu
+    [[ $(installs) -eq 0 && ! -e $marker ]] || why="${why:+$why; }verification reinstalled or left the marker"
+    note 'registered mixed result survives the reboot and stays with the original task' \
+        "$(join_why "$why" "$(registered_checkout warning 'did not apply the capsule' verified)")"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    mkdir -p "$marker"
+    run_fwu
+    why=""
+    [[ -f $marker && $(capsule_installs) -eq 1 && -s $SANDBOX/reboot.calls ]] && ! completed || why="a damaged marker blocked the update"
+    note 'registered: a marker that is not a file is replaced, and the update runs' "$why"
+
+    # A note that nobody comes back for must not block the computer: a canceled
+    # task, an older FOS (no #task line), and a write that was interrupted.
+    local c
+    for c in canceled old interrupted; do
+        reset
+        registered_boot
+        host_windows
+        setcod
+        jq '.Devices |= map(if .Plugin != "uefi_capsule" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+        mkdir -p "${marker%/*}"
+        case $c in
+            canceled) printf '#task 41\n#report \n#confirmed \n#policy \n' > "$marker" ;;
+            old) printf '%s 1.2.4\n' "$CAPSULE_ID" > "$marker" ;;
+            interrupted) printf '#task 42\n' > "$marker.new" ;;
+        esac
+        run_fwu
+        why=""
+        [[ $(capsule_installs) -eq 1 && -s $SANDBOX/reboot.calls && $(head -1 "$marker") == '#task 42' && ! -e $marker.new ]] && ! completed || why="the leftover note blocked the update"
+        next_boot applied
+        registered_boot 42 b
+        run_fwu
+        note "registered: a leftover note ($c) does not block the next task" "$(join_why "$why" "$(registered_checkout complete verified)")"
+    done
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    jq '.Devices |= map(if .Plugin != "uefi_capsule" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    run_fwu
+    why=""
+    FAKE_SCAN_RC=1
+    for c in 1 2; do
+        next_boot not
+        registered_boot
+        run_fwu
+        ! completed || why="${why:+$why; }check $c ended the task"
+    done
+    next_boot not
+    registered_boot
+    run_fwu
+    [[ ! -e $marker ]] || why="${why:+$why; }the note stayed"
+    note 'registered: a result that never becomes clear ends the task at the third check' \
+        "$(join_why "$why" "$(registered_checkout failed '1.2.3 -> 1.2.4' 'not confirmed')")"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    jq '.Devices |= map(if .Plugin != "uefi_capsule" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    mkdir -p "${marker%/*/*}"
+    printf 'not a folder' > "${marker%/*}"
+    run_fwu
+    note 'registered: a note that cannot be saved ends the task with the reason' \
+        "$(registered_checkout warning '1.2.3 -> 1.2.4' 'staged, not checked')"
+
+    reset
+    registered_boot
+    jq '.Devices |= map(if .Plugin != "nvme" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    FAKE_AFTER=pending
+    run_fwu
+    note 'registered: an update that needs a restart, on a computer with no ESP, is a warning' \
+        "$(registered_checkout warning 'AGGA4104' 'staged, not checked')"
+
+    # The request for the settings failed at each boot: no task ID, no token.
+    # The marker waits, nothing is flashed, and the third start ends the task.
+    reset
+    registered_boot
+    host_windows
+    setcod
+    run_fwu
+    why=""
+    for c in 1 2; do
+        next_boot not
+        REGISTERED_TASK=""
+        run_fwu
+        [[ -s $marker && $(installs) -eq 0 ]] && ! completed || why="${why:+$why; }start $c without settings flashed, ended or lost the marker"
+    done
+    next_boot not
+    REGISTERED_TASK=""
+    run_fwu
+    [[ ! -e $marker && $(installs) -eq 0 ]] && completed || why="${why:+$why; }the third start flashed or did not end"
+    note 'registered: starts without the settings of the server keep the marker, three at most' "$why"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    mkdir -p "${marker%/*}"
+    printf '#task 42\n#report %%%%\n' > "$marker"
+    run_fwu
+    why=""
+    [[ $(installs) -eq 0 && ! -e $marker ]] || why="a damaged note flashed again or stayed"
+    note 'registered: a damaged note of this task ends it as failed, with no second flash' \
+        "$(join_why "$why" "$(registered_checkout failed 'could not read its note')")"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    jq '.Devices |= map(if .Plugin != "uefi_capsule" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    run_fwu
+    next_boot not
+    registered_boot
+    FAKE_SCAN_RC=1
+    run_fwu
+    why=""
+    [[ -s $marker && $(installs) -eq 0 ]] && ! completed || why="unverified capsule ended the task or lost its marker"
+    next_boot not
+    registered_boot
+    FAKE_SCAN_RC=""
+    run_fwu
+    note 'registered unresolved scan stays active and confirmed non-application then fails' \
+        "$(join_why "$why" "$(registered_checkout failed '1.2.3 -> 1.2.4' 'did not apply the capsule')")"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    run_fwu
+    next_boot applied
+    registered_boot 42 b
+    FAKE_WIPE_N=2
+    run_fwu
+    why=""
+    [[ $(grep -c 'Post_Wipe.php ' "$SANDBOX/curl.log") -eq 3 &&
+        $(grep 'Post_Wipe.php ' "$SANDBOX/curl.log" | sort -u | wc -l) -eq 1 &&
+        $(installs) -eq 0 && ! -e $marker ]] || why="checkout retried with a different result, reinstalled or left its marker"
+    note 'registered verified capsule repeats identical checkout after a server error' \
+        "$(join_why "$why" "$(registered_checkout complete verified)")"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    printf 'corrupted fixture CAB' > "$SANDBOX/cache/$NVME_CAB"
+    run_fwu
+    next_boot applied
+    registered_boot 42 b
+    run_fwu
+    note 'registered capsule success retains a different component failure from the first boot' \
+        "$(registered_checkout warning 'AGGA4104' 'System Firmware 1.2.3 -> 1.2.4: verified')"
+}
+
+if [[ ${1-} == --registered-only ]]; then
+    registered_cases
+    echo "$PASS passed, $FAIL failed"
+    exit "$((FAIL != 0))"
+fi
 
 # 1. bin/fog dispatches mode=fwupdate to an executable fog.fwupdate.
 why=""
@@ -2014,6 +2269,8 @@ note 'NVRAM: a check boot with a second ESP stops, and says why and what to do' 
 why=""
 [[ -e $SANDBOX/tmp/fog.unfinished ]] || why="S99fog is not told that the task is open"
 note 'NVRAM: a check boot that cannot clean up does not end as complete' "$why"
+
+registered_cases
 
 # The cases above ran the scripts of the init, not a shell without them.
 why=$(grep -E 'No such file or directory|command not found' "$SANDBOX/stderr.all" | sort | uniq -c | head -n 3)

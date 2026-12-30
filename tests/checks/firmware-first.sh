@@ -427,6 +427,20 @@ grep -q "&fogreporttoken=$reboot_token" "$SANDBOX/fwpost.1" || why=$(join_why "$
 grep -q -e "&fogreporttoken=$first_token" -e '&firmware_verification=final' "$SANDBOX"/fwpost.* && why=$(join_why "$why" "the legacy path sent a stale token or a final report")
 note "fwfirst=1, marker present: new token on the advisory report, no second reboot, then deploy" "$why"
 
+# 7b. The note of a canceled Firmware Update task, or a write that was
+# interrupted, does not stop a deploy: it is removed and the deploy goes on.
+for left in fwupdate-staged fwupdate-staged.new; do
+    reset nocap
+    host_windows
+    FWFIRST=1
+    mkdir -p "$SANDBOX/devs/sda1.fs/EFI/fog"
+    printf '#task 41\n#report \n' > "$SANDBOX/devs/sda1.fs/EFI/fog/$left"
+    run fog.download
+    why=$(in_order checkin scan post install scan post umount checkimgvar deploy)
+    esp_file "EFI/fog/$left" && why=$(join_why "$why" "the leftover note is still on the ESP")
+    note "fwfirst=1, a leftover note ($left) of another task: removed, then the deploy" "$why"
+done
+
 # A required verification prepares on each boot and keeps the final scan and
 # imaging admission after the capsule reboot. Tokens stand in for hostinfo.
 reset nocap

@@ -32,13 +32,9 @@
 #   - a Summary without the capsule-on-disk text.
 #
 # A staged capsule needs a reboot that returns to the task. FOS writes the
-# marker \EFI\fog\fwupdate-staged on the ESP, one "<DeviceId> <version>" line
-# per staged device, posts the scan, and reboots without fog.nonimgcomplete, so
-# the task stays open. The host PXE boots into the task again and this script
-# runs a second pass: it judges each marked device from the scan (the target
-# version is Done, anything else failed), removes the marker, installs anything
-# else new, posts and completes. The second pass stages no capsule, so a device
-# is never staged twice and the second pass never reboots.
+# marker \EFI\fog\fwupdate-staged on the ESP and reboots without checkout.
+# A registered task keeps its ID and earlier results in the marker. It resumes
+# to read back the staged devices before it sends its result to Core.
 . /usr/share/fog/lib/funcs.sh
 . /usr/share/fog/lib/fwupd-funcs.sh
 # The task stays open. S99fog does not get the exit status, so the file tells
@@ -69,6 +65,11 @@ if [[ ${fwmaintenance-} == verify ]]; then
     fwLeaveOpen
 fi
 fwCheckIn "$@"
+fwRegisteredResult="" fwOutcome="" fwUpdateTask=""
+[[ -n ${fwmaintenance-} ]] || fwUpdateTask=1
+if [[ -z ${fwmaintenance-} && ${fogtaskid-} =~ ^[1-9][0-9]*$ && -n $(reportTokenField) ]]; then
+    fwRegisteredResult=1
+fi
 fwRunUpdates
 # The task log has to say when a temporary update wrote nothing, and why. This
 # goes first, while the task is active. reportToServer expands backslashes, so
@@ -85,6 +86,10 @@ if [[ ${fwmaintenance-} == update && -n $fwReport ]]; then
 fi
 if [[ -n ${fwNvramUnresolved-} || ( -n ${fwEspBusy-} && -n ${fwNvramAssets-} ) ]]; then
     echo " * EFI recovery is required. The maintenance task stays open."
+    fwLeaveOpen
+fi
+if [[ -n ${fwAwaitingVerification-} ]]; then
+    echo " * Firmware verification is pending. The task stays open."
     fwLeaveOpen
 fi
 echo
@@ -106,6 +111,7 @@ if [[ -n $fwRebootNow ]]; then
     fi
     fwReboot "Boot from PXE again so FOG can verify the firmware update."
     [[ ${fwmaintenance-} != update ]] || exit 0
+    [[ -z ${fwRegisteredResult-} ]] || fwLeaveOpen
 fi
 if [[ ${fwmaintenance-} == update ]]; then
     fwMaintenanceReadback && exit 0
@@ -120,7 +126,22 @@ if [[ ${fwmaintenance-} == update ]]; then
         fwLeaveOpen
     fi
 fi
+if [[ -n $fwRegisteredResult ]]; then
+    fwOutcome=complete
+    if [[ -n $fwReport ]]; then
+        # An update that waits for the restart was written, so the task did
+        # not fail. The warning says that the result is not checked.
+        if [[ -n $fwConfirmed || -n ${fwUnchecked-} ]]; then
+            fwOutcome=warning
+        else
+            fwOutcome=failed
+            fwUnwritten=refused
+        fi
+    fi
+    fwOutcomeText="${fwReport:+$fwReport$'\n'}$fwConfirmed$fwPolicyReport"
+fi
 . /bin/fog.nonimgcomplete
+[[ -z $fwRegisteredResult ]] || fwClearResultMarker
 # The deploy before this update left its own answer in /tmp/shutdown.fog. The
 # final action is this task's now.
 [[ $fwafter == 1 && $serverShutdown == [01] ]] && echo "$serverShutdown" > /tmp/shutdown.fog
