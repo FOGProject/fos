@@ -88,7 +88,7 @@ while IFS= read -r hit; do
     check "$(basename "$file") sends the field on its own check-in" "$ok" "yes"
 done < <(grep -H -E 'service/(Pre_Stage1|mc_checkin)\.php' "$BIN"/* "$OVERLAY"/usr/share/fog/lib/*.sh \
     | grep -v '^[^:]*/fog\.checkin:' | grep -v -E '^[^:]*:[[:space:]]*#' | grep 'callServer')
-check "the sweep found the seven other check-ins (five tasks, fwCheckIn and fwStageCheckIn)" "$direct" "7"
+check "the sweep found the eight other check-ins (five tasks, fwCheckIn, fwStageCheckIn and taskStarted)" "$direct" "8"
 
 # The field itself: sbStateField() cut out of funcs.sh by its braces, with the
 # absolute path of secureboot-funcs.sh pointed at this overlay, run on this

@@ -8,6 +8,7 @@ hd=""
 parts=""
 part=""
 getAllHardDisks logical
+taskStarted || :
 dots "Creating File System Mount point"
 [[ ! -d /images ]] && mkdir -p /images >/dev/null 2>&1
 if [[ ! -d /images ]]; then

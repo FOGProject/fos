@@ -7,6 +7,7 @@ disk=""
 hd=""
 getAllHardDisks logical
 [[ -z $disks ]] && handleError "No hard disks found! ($0)\n   Args Passed: $*"
+taskStarted || :
 # TestDisk is a menu for a person at the keyboard, as PhotoRec is. It gets the
 # whole disk, because it looks for lost partitions (fogproject#4438).
 for disk in $disks; do

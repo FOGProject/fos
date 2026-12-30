@@ -8399,6 +8399,64 @@ resultPause() {
             ;;
     esac
 }
+# Tells the server that this task runs, and asks if the task is still there
+# (fogproject#4443). The task then shows as "in progress".
+#
+# Returns 1 only when this boot had a task and the server says three times in a
+# row that it is gone, so somebody canceled it. A caller that changes the disk
+# stops then (stopCanceled). A task boot has taskinfo=1 on the kernel line, or a
+# report token (USB). A boot menu entry that has no task runs as before.
+#
+# Three requests in a row with no answer return 0, so a server that is down does
+# not stop the task. One lost answer does not count for a canceled task: FOS
+# asks again. 12 other answers return 0 too.
+#
+# $fogtaskid comes from hostinfo.php of a newer server. With it the server also
+# answers "gone" when another task replaced this one.
+taskStarted() {
+    local try gone=0 silent=0
+    dots "Attempting to checkin"
+    sysuuid=$(dmidecode -s system-uuid)
+    sysuuid=${sysuuid,,}
+    for try in {1..12}; do
+        [[ $try -eq 1 ]] || usleep 5000000
+        # 30 seconds at most: a server that takes the request and never answers
+        # must not hold the task.
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)${fogtaskid:+&taskid=$fogtaskid}" 30
+        if [[ $serverBody == "##@GO" ]]; then
+            echo "Done"
+            debugPause
+            return 0
+        fi
+        if [[ $serverTask == none && -n $serverBody ]]; then
+            gone=$((gone + 1))
+            silent=0
+        elif [[ -z $serverBody ]]; then
+            silent=$((silent + 1))
+        else
+            gone=0
+            silent=0
+        fi
+        [[ $gone -lt 3 && $silent -lt 3 ]] || break
+    done
+    echo "Failed"
+    echo " * The server answered: ${serverReason:-$serverBody}"
+    debugPause
+    [[ $gone -ge 3 ]] || return 0
+    [[ ${taskinfo-} != 1 && -z $(reportTokenField) ]]
+}
+# Ends a task that somebody canceled in FOG. Not handleError: its report has no
+# task ID, so the server would fail the task that replaced this one.
+#
+# $1 is what FOS did not do
+stopCanceled() {
+    contentCleanup
+    rm -f /tmp/fogreport.vars
+    removeFosSecrets
+    echo -e "\n * This task was canceled in FOG, so $1.\n"
+    resultPause
+    exit 1
+}
 # Check an ext2/3/4 volume.
 #
 # $1 is the partition
