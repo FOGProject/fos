@@ -8031,6 +8031,36 @@ removeFosSecrets() {
 resetTerminal() {
     { stty sane; stty sane </dev/console; } >/dev/null 2>&1 || :
 }
+# A failed menu capture must leave the source OS stopped. A retry goes back
+# through the Capture Image menu so the server can check the previous task.
+captureFailureHold() {
+    local answer
+    [[ -n ${1-} ]] && printf '%s\n' "$1"
+    printf '\nCapture stopped. The local operating system will stay stopped.\n'
+    printf 'Type retry to power off and then start from network boot.\n'
+    printf 'Type cancel to power off and end this attempt.\n'
+    while true; do
+        if ! IFS= read -r answer; then
+            sleep 1
+            continue
+        fi
+        case $answer in
+            retry|cancel)
+                if [[ $answer == retry ]]; then
+                    printf 'Check the previous task in FOG if its result is uncertain. Start from network boot and choose Capture Image again.\n'
+                fi
+                if poweroff; then
+                    # BusyBox poweroff can return before init turns power off.
+                    while true; do sleep 60; done
+                fi
+                printf 'Power-off failed. The computer will stay here.\n'
+                ;;
+            *) printf 'Type retry or cancel.\n' ;;
+        esac
+    done </dev/console
+    # A missing console must not return to the reboot path.
+    while true; do sleep 60; done
+}
 # Prints an error with visible information
 #
 # $1 is the string to inform what went wrong
@@ -8074,6 +8104,9 @@ handleError() {
     finishSourceRecordOnError
     # Last, so it is still on the screen while the computer waits (fogproject#4012).
     printClientAddresses
+    if [[ -n ${clientcapture-} ]]; then
+        captureFailureHold
+    fi
     if [[ -z $isdebug ]]; then
         echo "##############################################################################"
         echo "#                                                                            #"

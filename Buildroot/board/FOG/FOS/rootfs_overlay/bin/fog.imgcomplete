@@ -13,6 +13,12 @@ case $type in
     [Uu][Pp])
         php_post="Post_Stage2.php"
         poststring="sysuuid=${sysuuid}&mac=$mac&type=$type&osid=$osid"
+        if [[ -n ${clientcapture-} ]]; then
+            if [[ ! $clientcapture =~ ^[1-9][0-9]*$ || ${fogtaskid-} != "$clientcapture" ]]; then
+                handleError "The capture task ID does not match this boot. FOG cannot confirm this capture."
+            fi
+            poststring+="&taskid=$clientcapture"
+        fi
         # What the capture stored (fogproject#4025)
         [[ -n $(captureFactsField) ]] && sendfacts=1
         ;;
@@ -39,7 +45,13 @@ while [[ $res != "##" ]]; do
         callServer "${web}service/$php_post" "$poststring"
     fi
     res="$serverBody"
+    if [[ $type == up && -n ${clientcapture-} && $serverStatus != 2[0-9][0-9] ]]; then
+        res=""
+    fi
     if [[ $res == "##" ]]; then
+        if [[ $type == up && -n ${clientcapture-} ]]; then
+            touch /tmp/fog.capture-complete || handleError "FOG confirmed the capture, but FOS could not record the result of checkout."
+        fi
         # The server's current shutdown flag for this task, which S99fog reads
         # at the end (fogproject#2286). No header (an old server) writes
         # nothing, so the kernel command line's shutdown= stands.

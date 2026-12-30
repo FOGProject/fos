@@ -36,12 +36,25 @@ else
     [[ $mdraid != false ]] && assembleFirmwareRaid
 fi
 [[ -n $keymap ]] && loadkeys $keymap
+if [[ -n ${clientcapture-} ]]; then
+    if [[ $type != up || ! $clientcapture =~ ^[1-9][0-9]*$ || ${fogtaskid-} != "$clientcapture" ]]; then
+        captureFailureHold "FOG did not identify an active capture task for this boot."
+    fi
+fi
 case $isdebug in
     [Yy][Ee][Ss]|[Yy])
         fog.debug
         ;;
     *)
-        fog
+        if [[ -n ${clientcapture-} ]]; then
+            # Only a server-confirmed capture may reach the final boot action.
+            rm -f /tmp/fog.capture-complete
+            if ! fog || [[ ! -e /tmp/fog.capture-complete ]]; then
+                captureFailureHold "FOG could not confirm that the capture completed."
+            fi
+        else
+            fog
+        fi
         # A firmware update that the server queued behind the deploy runs now,
         # before the final action (fogproject#3147).
         continueIntoFirmware

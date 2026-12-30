@@ -1,0 +1,96 @@
+#!/bin/bash
+# Run the init caller with synthetic console input and no host power commands.
+set -eu
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+OVERLAY="$ROOT/Buildroot/board/FOG/FOS/rootfs_overlay"
+SANDBOX="$(mktemp -d)" || exit 1
+trap 'rm -rf "$SANDBOX"' EXIT
+
+sed -n '/^captureFailureHold() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh" |
+    sed "s@/dev/console@$SANDBOX/console@" > "$SANDBOX/funcs"
+cat >> "$SANDBOX/funcs" <<'STUBS'
+loadTaskInfo() { :; }
+mdadm() { :; }
+continueIntoFirmware() { echo firmware; }
+resolveShutdown() { :; }
+fog() {
+    if [[ $outcome == completed ]]; then
+        touch "$SANDBOX/fog.capture-complete"
+    fi
+    [[ $outcome != failed ]]
+}
+poweroff() { echo poweroff; [[ ${powerWorks:-1} == 1 ]]; }
+reboot() { echo reboot; }
+# Stop a hold loop when the fake console closes or poweroff has returned.
+sleep() { exit 42; }
+STUBS
+sed -e '/^\[\[ ! -h /d' \
+    -e "s@/usr/share/fog/lib/funcs.sh@$SANDBOX/funcs@" \
+    -e "s@/tmp/@$SANDBOX/@g" "$OVERLAY/etc/init.d/S99fog" > "$SANDBOX/init"
+
+run() {
+    local result=0
+    printf '%s' "$4" > "$SANDBOX/console"
+    SANDBOX="$SANDBOX" type=up fogtaskid="${5-41}" isdebug= mdraid=false keymap= shutdown=0 \
+        clientcapture="$1" outcome="$2" powerWorks="$3" \
+        bash "$SANDBOX/init" > "$SANDBOX/output" 2>&1 || result=$?
+    return "$result"
+}
+
+contains() {
+    grep -Fxq "$1" "$SANDBOX/output" || {
+        cat "$SANDBOX/output" >&2
+        echo "Expected: $1" >&2
+        exit 1
+    }
+}
+
+noReboot() {
+    if grep -Eq '^(reboot|firmware)$' "$SANDBOX/output"; then
+        cat "$SANDBOX/output" >&2
+        exit 1
+    fi
+}
+
+run '' failed 1 ''
+contains reboot
+run 41 completed 1 ''
+contains reboot
+
+for id in '' 42; do
+    result=0
+    run 41 completed 1 '' "$id" || result=$?
+    [[ $result == 42 ]]
+    contains "FOG did not identify an active capture task for this boot."
+    noReboot
+done
+
+# The previous run wrote a completion marker. A new run must discard it.
+result=0
+run 41 unconfirmed 1 '' || result=$?
+[[ $result == 42 ]]
+contains "FOG could not confirm that the capture completed."
+noReboot
+
+result=0
+run 41 failed 1 $'wrong\nretry\n' || result=$?
+[[ $result == 42 ]]
+contains 'Type retry or cancel.'
+contains 'Check the previous task in FOG if its result is uncertain. Start from network boot and choose Capture Image again.'
+contains poweroff
+noReboot
+
+result=0
+run 41 failed 0 $'cancel\n' || result=$?
+[[ $result == 42 ]]
+contains poweroff
+contains 'Power-off failed. The computer will stay here.'
+noReboot
+
+result=0
+run 41 failed 1 $'cancel\n' || result=$?
+[[ $result == 42 ]]
+contains poweroff
+noReboot
+
+echo 'PASS client capture hold'
