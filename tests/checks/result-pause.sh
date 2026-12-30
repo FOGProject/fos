@@ -53,7 +53,7 @@ handleError() { echo "handleError $1"; exit 1; }
 callServer() { serverBody='##@GO'; }
 getAllHardDisks() { disks="/dev/good /dev/bad /dev/broken"; }
 reportToServer() { echo "REPORT $1 $2"; }
-resultPause() { echo PAUSE; }
+resultPause() { echo PAUSE; }; taskStarted() { :; }
 blockdev() { [[ $2 == */bad ]] && echo 24000000000000 || echo 500000000000; }
 badblocks() {
     echo "BLOCK $2 $4" >&2

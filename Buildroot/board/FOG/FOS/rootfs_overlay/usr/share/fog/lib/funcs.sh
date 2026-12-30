@@ -8399,6 +8399,38 @@ resultPause() {
             ;;
     esac
 }
+# Tells the server that this task runs, and asks if the task is still there
+# (fogproject#4443). The task then shows as "in progress".
+#
+# Returns 1 only when this boot had a task and the server says three times that
+# it is gone, so somebody canceled it. A caller that changes the disk stops
+# then. A task boot has taskinfo=1 on the kernel line, or a report token (USB).
+# Everything else returns 0: with no answer, with an old server, or with a boot
+# menu entry that has no task, the tool runs as before.
+#
+# $fogtaskid comes from hostinfo.php of a newer server. With it the server also
+# answers "gone" when another task replaced this one.
+taskStarted() {
+    local try gone=0
+    dots "Attempting to checkin"
+    sysuuid=$(dmidecode -s system-uuid)
+    sysuuid=${sysuuid,,}
+    for try in 1 2 3; do
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)${fogtaskid:+&taskid=$fogtaskid}"
+        if [[ $serverBody == "##@GO" ]]; then
+            echo "Done"
+            debugPause
+            return 0
+        fi
+        [[ $serverTask == none && -n $serverBody ]] && gone=$((gone + 1))
+        [[ $try -lt 3 ]] && usleep 5000000
+    done
+    echo "Failed"
+    echo " * The server answered: ${serverReason:-$serverBody}"
+    debugPause
+    [[ $gone -eq 3 ]] || return 0
+    [[ ${taskinfo-} != 1 && -z $(reportTokenField) ]]
+}
 # Check an ext2/3/4 volume.
 #
 # $1 is the partition

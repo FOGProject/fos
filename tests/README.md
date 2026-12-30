@@ -896,6 +896,11 @@ tests/checks/partclone-json-progress.sh
                               # and ends nothing, and that its line for older
                               # servers is byte for byte what the deleted C
                               # patch wrote (fixtures/partclone-json/)
+tests/checks/task-started.sh
+                              # a disk wipe asks the server directly before it
+                              # erases, and stops when its task was canceled.
+                              # Password reset does the same; Test Disk and File
+                              # Recovery check in (fogproject#4443)
 tests/checks/wipe.sh          # wipeDisk() issues the right erase primitive per
                               # device class (NVMe/SSD/HDD) and mode
                               # (fast/normal/full), never issues an `nvme format`
