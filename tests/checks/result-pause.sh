@@ -36,12 +36,11 @@ waits() {
 note "a normal task waits 10 seconds and goes on" "$(waits "")" "read -t 10 status 0 "
 note "a debug task waits for a person" "$(waits yes | cut -d' ' -f1-2)" "read -p"
 
-# 2. A read that takes its text from a pipe or a file is no wait: it has no -t
-# and no -p. The comments do not count.
+# 2. A read in a while loop, or with a <<<, takes text and is no wait.
 own=""
 for f in diskdiag firmware fwdbx fwupdate netdiscovery perftest surfacetest; do
     code=$(grep -v '^ *#' "$OVERLAY/bin/fog.$f")
-    grep -Eq '(^|[^[:alnum:]_])read +(-[a-zA-Z]+ +)*-[a-zA-Z]*[tp]|Press \[Enter\]' <<< "$code" && own+="$f: own wait "
+    grep -E '(^|[^[:alnum:]_.-])read( |$)|Press \[Enter\]' <<< "$code" | grep -Evq 'while .*read|<<<' && own+="$f: own wait "
     [[ $(grep -cE '^ *resultPause$' <<< "$code") -eq 1 ]] || own+="$f: no resultPause "
 done
 note "each task uses resultPause, and has no wait of its own" "$own" ""
@@ -69,6 +68,7 @@ sed -e "s#/usr/share/fog/lib/funcs.sh#$WORK/funcs.sh#; s#/bin/fog.nonimgcomplete
     "$OVERLAY/bin/fog.surfacetest" > "$WORK/surfacetest"
 out=$(web=x mac=m bash "$WORK/surfacetest" < /dev/null 2>&1)
 note "each disk is tested, then the task completes" "$(grep -c '^PAUSE$' <<< "$out") $(tail -1 <<< "$out")" "3 COMPLETE"
+note "the bad blocks are on the screen" "$(grep -E '^(7|12|13)$' <<< "$out" | tr '\n' ' ')" "12 13 7 "
 note "a large disk gets larger blocks" "$(grep '^BLOCK' <<< "$out" | tr '\n' ' ')" "BLOCK 4096 /dev/good BLOCK 8192 /dev/bad BLOCK 4096 /dev/broken "
 note "the task log gets the two disks with a problem" "$(grep '^REPORT' <<< "$out")" \
 "REPORT warning Disk Surface Test: bad blocks found on /dev/bad: 2.
