@@ -192,7 +192,7 @@ check "no error, power-off" "$(ending 1)" "Powering off system as task is comple
 check "an open firmware task, reboot" "$(ending 0)" "Rebooting system. The task is not complete.|REBOOT -f"
 check "an open firmware task, power-off" "$(ending 1)" "Powering off system. The task is not complete.|POWEROFF"
 rm -f "$S/tmp/fog.unfinished"
-check "only fog.fwupdate writes that file" "$(cd "$OVERLAY" && grep -rl 'fog\.unfinished' . | sort | tr '\n' ' ')" "./bin/fog.fwupdate ./etc/init.d/S99fog "
+check "only fog.fwupdate and startOrStop write that file" "$(cd "$OVERLAY" && grep -rl 'fog\.unfinished' . | sort | tr '\n' ' ')" "./bin/fog.fwupdate ./etc/init.d/S99fog ./usr/share/fog/lib/funcs.sh "
 task 'handleError "It broke"'
 check "handleError still exits with 1" $? 1
 check "an error, reboot" "$(ending 0)" "Rebooting system after an error|REBOOT -f"

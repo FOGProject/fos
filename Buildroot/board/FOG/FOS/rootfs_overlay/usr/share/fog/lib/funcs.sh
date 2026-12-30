@@ -7821,7 +7821,10 @@ installDebugSshKeys() {
 #
 # $1 is "strict" or empty
 # $2 is extra post data for hostinfo.php, starting with "&" (optional)
+# $3 is the most seconds for each request, no limit when empty
 fetchHostInfo() {
+    local -a limits=()
+    [[ -z ${3-} ]] || limits=(--max-time "$3")
     # +x: see contentRefetch(). The key is the host's token.
     local +x key="" lastkey=""
     local keyrc=0
@@ -7833,7 +7836,7 @@ fetchHostInfo() {
     while [[ $try -lt $tries ]]; do
         try=$((try + 1))
         [[ $try -gt 1 ]] && usleep 2000000
-        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)"
+        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)" "${3-}"
         keyrc=$?
         key="$serverBody"
         if [[ $admission -eq 1 ]]; then
@@ -7879,7 +7882,7 @@ fetchHostInfo() {
             local flags=-Ls
             [[ $admission -eq 1 ]] && flags=-fLs
             # On stdin, so the tokens are in no argument list
-            fog.curl "$flags" -o /tmp/hinfo.txt --data-binary @- "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
+            fog.curl "$flags" "${limits[@]}" -o /tmp/hinfo.txt --data-binary @- "${web}service/hostinfo.php" -A '' < <(printf '%s' "$post")
             rc=$?
             if [[ $admission -eq 1 ]]; then
                 hostInfoReplied $rc || exit $rc
@@ -8402,19 +8405,23 @@ resultPause() {
 # Tells the server that this task runs, and asks if the task is still there
 # (fogproject#4443). The task then shows as "in progress".
 #
-# Returns 1 only when this boot had a task and the server says three times in a
-# row that it is gone, so somebody canceled it. A caller that changes the disk
-# stops then (stopCanceled). A task boot has taskinfo=1 on the kernel line, or a
-# report token (USB). A boot menu entry that has no task runs as before.
+# Returns
+#   0 the server says go. Also when this boot had no task: a boot menu entry runs
+#     as before. A task boot has taskinfo=1 on the kernel line, or a report
+#     token (USB).
+#   1 the server says three times in a row that the task is gone, so somebody
+#     canceled it.
+#   2 the server did not say go: it gave no answer, or 12 other answers. FOS
+#     cannot know if the task was canceled.
 #
-# Three requests in a row with no answer return 0, so a server that is down does
-# not stop the task. One lost answer does not count for a canceled task: FOS
-# asks again. 12 other answers return 0 too.
+# $1 is how many requests in a row may get no answer, 3 when empty. One lost
+# answer does not count for a canceled task: FOS asks again.
 #
 # $fogtaskid comes from hostinfo.php of a newer server. With it the server also
 # answers "gone" when another task replaced this one.
 taskStarted() {
     local try gone=0 silent=0
+    local maxSilent="${1:-3}"
     dots "Attempting to checkin"
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
@@ -8437,23 +8444,100 @@ taskStarted() {
             gone=0
             silent=0
         fi
-        [[ $gone -lt 3 && $silent -lt 3 ]] || break
+        [[ $gone -lt 3 && $silent -lt $maxSilent ]] || break
     done
     echo "Failed"
     echo " * The server answered: ${serverReason:-$serverBody}"
     debugPause
-    [[ $gone -ge 3 ]] || return 0
-    [[ ${taskinfo-} != 1 && -z $(reportTokenField) ]]
+    [[ ${taskinfo-} == 1 || -n $(reportTokenField) ]] || return 0
+    [[ $gone -lt 3 ]] || return 1
+    return 2
 }
-# Ends a task that somebody canceled in FOG. Not handleError: its report has no
-# task ID, so the server would fail the task that replaced this one.
+# Prints what a wipe or a password reset does: the mode, the kind of wipe and the
+# account. The kernel line and the server can write one value in two ways.
+taskKind() {
+    local kind="${mode-}|${wipemode-}|${winuser-}"
+    kind="${kind//\\/}"
+    kind="${kind//"+_+"/ }"
+    printf '%s' "${kind/|fastwipe|/|fast|}"
+}
+# Prints the taskKind() of the settings in file $1, without the current ones
+taskKindIn() {
+    (unset mode wipemode winuser; . "$1" >/dev/null 2>&1; taskKind)
+}
+# Checks that the go of taskStarted is for this task. Returns 0 when it is, 1 when
+# the server has another task now, 2 when the server gives no task settings.
+#
+# With a task ID the server checks the ID. The ID came with the settings that FOS
+# read at boot, so those must be for this kind of task too: the task can have
+# changed after the boot menu. Without an ID (an older server, or a boot that
+# could not read its settings) the server says go for any task of the host, so
+# also for a capture that replaced this wipe. FOS then reads the settings again.
+#
+# It runs after the go, so that no change between the two goes unseen. A key that
+# got lost blocks the request for 120 seconds, so FOS tries for longer than that.
+goIsForThisTask() {
+    local try now=""
+    [[ ${taskinfo-} == 1 || -n $(reportTokenField) ]] || return 0
+    if [[ -n ${fogtaskid-} ]]; then
+        [[ $boottype == usb || $(taskKindIn /tmp/hinfo.continue) == "$(taskKind)" ]]
+        return
+    fi
+    for try in {1..26}; do
+        [[ $try -eq 1 ]] || usleep 5000000
+        if fetchHostInfo strict "&taskinfo=1" 30 && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+            now=$(taskKindIn <(hostInfoStatements split /dev/null /tmp/hinfo.txt))
+            rm -f /tmp/hinfo.txt
+            [[ $now == "$(taskKind)" ]]
+            return
+        fi
+        rm -f /tmp/hinfo.txt
+    done
+    return 2
+}
+# Lets a task change the disk only when the server says go. Without an answer
+# somebody may have canceled the task, so FOS changes nothing (fogproject#4450).
+# It asks for at least 55 seconds, so a short network problem stops no task.
+#
+# Not handleError: its report has no task ID, so the server would fail the task
+# that replaced this one. A task with no answer stays in FOG, and starts again
+# at the next network boot.
 #
 # $1 is what FOS did not do
-stopCanceled() {
+startOrStop() {
+    local status=0
+    local kind=0
+    # Somebody typed the command in the shell of another debug task. No task in
+    # FOG asked for it, so there is nothing to confirm.
+    [[ ${isdebug-} == [Yy]?([Ee][Ss]) && ${mode-} != wipe && ${mode-} != winpassreset ]] && return 0
+    echo " * Asking the FOG server if this task may start. Without an answer this takes some minutes."
+    taskStarted 12 || status=$?
+    [[ $status -ne 0 ]] || goIsForThisTask || kind=$?
+    [[ $kind -eq 0 ]] || status=$((kind + 2))
+    [[ $status -ne 0 ]] || return 0
+    # S99fog then does not say that the task is complete.
+    touch /tmp/fog.unfinished 2>/dev/null
     contentCleanup
     rm -f /tmp/fogreport.vars
     removeFosSecrets
-    echo -e "\n * This task was canceled in FOG, so $1.\n"
+    case $status in
+        1)
+            echo -e "\n * This task was canceled in FOG, so $1.\n"
+            ;;
+        3)
+            echo -e "\n * FOG has another task for this computer now, so $1.\n"
+            ;;
+        4)
+            echo -e "\n * The FOG server did not give this computer its task settings, so $1."
+            echo " * If FOG_HOSTKEY_ALLOWED_SOURCES is set in the FOG Settings, it must include the address of this computer."
+            echo " * If it is empty, leave it empty."
+            echo -e " * The task stays in FOG, and starts again at the next network boot.\n"
+            ;;
+        *)
+            echo -e "\n * The FOG server did not confirm this task, so $1."
+            echo -e " * If the task is still in FOG, it starts again at the next network boot.\n"
+            ;;
+    esac
     resultPause
     exit 1
 }

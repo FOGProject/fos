@@ -38,6 +38,7 @@ note() {
 # contentRefetch         a deploy only: fog.download and stageContentImage
 # continueIntoFirmware   after a completed deploy only
 # continueIntoTask       after a registration, into a deploy
+# goIsForThisTask        a wipe or a password reset only
 # readTaskInfo           sends contentup=1 for a capture: loadTaskInfo at the boot
 #                        and contentUpAskAgain before a second one
 LIST="bin/fog - fetchHostInfo
@@ -51,6 +52,7 @@ usr/share/fog/lib/funcs.sh contentUpAskAgain readTaskInfo
 usr/share/fog/lib/funcs.sh continueIntoFirmware fetchHostInfo
 usr/share/fog/lib/funcs.sh continueIntoTask fetchHostInfo
 usr/share/fog/lib/funcs.sh fetchHostInfo hostinfo.php
+usr/share/fog/lib/funcs.sh goIsForThisTask fetchHostInfo
 usr/share/fog/lib/funcs.sh loadTaskInfo readTaskInfo
 usr/share/fog/lib/funcs.sh readTaskInfo fetchHostInfo
 usr/share/fog/lib/funcs.sh stageContentImage contentRefetch
