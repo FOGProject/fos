@@ -404,6 +404,29 @@ fill_case() {
     fi
 }
 
+# An extended partition with no logical partition keeps its captured size. The
+# partition that grows must leave that room, or the table ends past the disk.
+cat > "$SANDBOX/emptyext" <<EOF
+label: dos
+label-id: 0x1234abcd
+device: /dev/sdb
+unit: sectors
+sector-size: 512
+
+/dev/sdb1 : start=        2048, size=      204800, type=7, bootable
+/dev/sdb2 : start=      206848, size=   100000301, type=7
+/dev/sdb3 : start=   100208640, size=    40000000, type=f
+EOF
+for target in 140209300 160000000 280000000 1000000000; do
+    run_fill "$SANDBOX/emptyext" "$target" 512 "1"
+    if [[ $RC -eq 0 && $(psize /dev/sdb2) -ge 100000301 && $(psize /dev/sdb3) -ge 39997952 \
+        && $(pend /dev/sdb2) -le $(pstart /dev/sdb3) && $(pend /dev/sdb3) -le $target ]]; then
+        pass "dos: empty extended partition, disk of $target sectors: the full partition keeps at least its size and the table fits"
+    else
+        fail "dos: empty extended partition, disk of $target sectors" "rc=$RC $(printf '%s' "$OUT" | tr '\n' '|')"
+    fi
+done
+
 # 8. Unusable computed table -> abort before writing anything.
 fill_case "fillSfdiskWithPartitions aborts on an unusable layout" "$SANDBOX/d.bad" 100000 "1:2:3" abort
 # 9. Valid computed table -> proceed to the sfdisk write.

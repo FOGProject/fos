@@ -471,7 +471,8 @@ function move_partition(partition_names, partitions, args, pName, new_start, new
 # disk_end is locally scoped
 # old_lastlba is locally scoped
 # new_lastlba is locally scoped
-function fill_disk(partition_names, partitions, args, n, fixed_partitions, original_variable, original_fixed, new_variable, pName, p_type, p_number, p_size, p_minsize, partition_starts, ordered_starts, old_sorted_in, disk_end, old_lastlba, new_lastlba) {
+# logicals is locally scoped
+function fill_disk(partition_names, partitions, args, n, fixed_partitions, original_variable, original_fixed, new_variable, pName, p_type, p_number, p_size, p_minsize, partition_starts, ordered_starts, old_sorted_in, disk_end, old_lastlba, new_lastlba, logicals) {
     # The "find the next partition" scan below infers a partition's original
     # size from where its neighbor starts, so the partition_names traversals
     # need a defined order -- ascending partition number, the order the dump
@@ -490,6 +491,10 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
     if (firstlba && lastlba) {
         original_fixed += firstlba;
         full_size = int(lastlba);
+    }
+    logicals = 0;
+    for (pName in partition_names) {
+        logicals += (label != "gpt" && int(partitions[pName, "number"]) > 4);
     }
     # Iterate partitions and setup any unfound
     # fixed partitions.
@@ -517,6 +522,12 @@ function fill_disk(partition_names, partitions, args, n, fixed_partitions, origi
                     full_size = p_start + p_size;
                 }
                 original_fixed += int(MIN_START);
+                # An extended partition with no logical partition in it keeps
+                # its captured size (place_partitions()), so that size is not
+                # free for the others.
+                if (logicals == 0) {
+                    original_fixed += p_size;
+                }
                 continue;
             }
             if (p_number > 4) {
@@ -724,7 +735,7 @@ function below_minimum(partition_names, partitions, pName) {
 # disk_end is the exclusive upper bound for the end of a partition.
 # old_lastlba is the last-lba of the original table.
 # The rest is locally scoped
-function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old_lastlba, pName, quantum, p_size, p_minsize, excess, room, most, take, backup_start, containers, logicals, ext_start) {
+function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old_lastlba, pName, quantum, p_size, p_minsize, excess, room, most, take, backup_start, containers, ext_start) {
     quantum = int(SECTOR_SIZE);
     # The backup GPT is 16 KiB of entries and the header.
     backup_start = int(diskSize);
@@ -733,10 +744,7 @@ function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old
     }
     PROCINFO["sorted_in"] = "by_partition_number";
     for (pName in partition_names) {
-        if (label != "gpt") {
-            containers += is_extended(partitions[pName, "type"]);
-            logicals += (int(partitions[pName, "number"]) > 4);
-        }
+        containers += (label != "gpt" && is_extended(partitions[pName, "type"]));
         p_size = int(partitions[pName, "want"]);
         p_minsize = int(partitions[pName, "minsize"]);
         if (p_size < p_minsize) {
@@ -746,10 +754,6 @@ function fit_minimums(partition_names, partitions, ordered_starts, disk_end, old
             }
         }
         partitions[pName, "size"] = p_size;
-    }
-    # place_partitions() leaves no room for an extended partition that is empty.
-    if (containers && !logicals) {
-        return 0;
     }
     # No clamp here: 2^52 sectors is past the end of any disk.
     excess = place_partitions(partition_names, partitions, ordered_starts, 2 ^ 52) - disk_end;
@@ -919,6 +923,12 @@ function place_partitions(partition_names, partitions, ordered_starts, disk_end,
         # size; there is nothing to derive an extent from.
         if (ext_end > int(partitions[ext_name, "start"])) {
             partitions[ext_name, "size"] = ext_end - int(partitions[ext_name, "start"]);
+        } else {
+            # An empty one can be the last on the disk.
+            ext_end = int(partitions[ext_name, "start"]) + int(partitions[ext_name, "size"]);
+            if (ext_end > prior_start + prior_size) {
+                return ext_end;
+            }
         }
     }
     return prior_start + prior_size;

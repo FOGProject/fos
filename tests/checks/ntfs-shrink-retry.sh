@@ -26,7 +26,7 @@
 #      or past the volume size. It is NOT recorded as fixed size: a full volume
 #      can still grow, so a deploy to a larger disk expands it (fogproject#4451).
 #      The same goes for a target past the device size, and for a volume with no
-#      free cluster. A volume that fails the check is still fixed size.
+#      free cluster. A volume below 4 GiB keeps its size. One that fails the check is still fixed size.
 #   4. A dry run that passes first time takes the original target, so the
 #      unaffected majority of captures sees no change.
 #   5. A dry run that fails at "Could not adjust the bad sector list"
@@ -76,6 +76,7 @@ mode="$1"
 case "$mode" in
     -fivP)
         if [[ -n $FAKE_INFO_ERROR ]]; then
+            printf 'Current volume size: %s bytes (67720 MB)\n' "$VOLUME_BYTES"
             echo "$FAKE_INFO_ERROR"
             exit 1
         fi
@@ -222,6 +223,25 @@ else
     fail "nearly full" "fixed='$FIXED' resized='$RESIZED'
 $OUT"
 fi
+# A recovery partition: small, and with 500 MB of slack always "too small".
+WASV=$VOLUME_BYTES
+VOLUME_BYTES=$(( 450 * 1024 * 1024 )) MIN_BYTES=$(( 300 * 1024 * 1024 ))
+run_shrink 0
+if [[ $OUT != *ABORT* && $OUT == *RETURNED* && $FIXED == *:3* && -z $(realruns) && -z $RESIZED ]]; then
+    pass "a small recovery partition: recorded fixed size"
+else
+    fail "small partition" "fixed='$FIXED' resized='$RESIZED'
+$OUT"
+fi
+export FAKE_INFO_ERROR="ERROR: Volume is full. To shrink it, delete unused files."
+run_shrink 0
+if [[ $OUT == *RETURNED* && $FIXED == *:3* ]]; then
+    pass "a small partition with no free cluster: recorded fixed size"
+else
+    fail "small and full" "fixed='$FIXED'
+$OUT"
+fi
+VOLUME_BYTES=$WASV
 MIN_BYTES=$WAS
 export FAKE_INFO_ERROR="ERROR: Volume is full. To shrink it, delete unused files."
 run_shrink 0

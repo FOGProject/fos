@@ -2506,6 +2506,13 @@ movePartitionInTable() {
     fi
     return 0
 }
+# True when an NTFS volume that cannot shrink may grow on a deploy. A volume below
+# 4 GiB is a recovery or system partition. With 500 MB of slack nearly every one
+# is "too small", also when it is not full, so it keeps its size. Uses
+# ntfsVolumeBytes of ntfsShrinkTarget.
+fullNtfsCanGrow() {
+    [[ $ntfsVolumeBytes -ge $((4 * 1024 * 1024 * 1024)) ]]
+}
 # Finds the size that an NTFS volume can shrink to and tests it with a dry run.
 # It writes nothing to the volume and never calls handleError: shrinkPartition
 # stops the capture on a failure, and a layer falls back to the full size.
@@ -2514,6 +2521,7 @@ movePartitionInTable() {
 #   ntfsShrinkResult  endedsuccessfully, volumesizeisalreadyOK,
 #                     biggerthanthedevicesize, outofroom or badclust
 #   ntfsShrinkOutput  the text of the last ntfsresize
+#   ntfsVolumeBytes   the present size of the volume, empty when not known
 # Returns 1 when the volume check failed, 2 when ntfsresize named no size, 3 when
 # there is no target size, and 4 when the dry run failed.
 #
@@ -2524,12 +2532,15 @@ ntfsShrinkTarget() {
     local name="${2:-$1}"
     ntfsShrinkKiB=0
     ntfsShrinkResult=""
-    ntfsresize -fivP $part >/tmp/tmpoutput.txt 2>&1 || return 1
+    ntfsVolumeBytes=""
+    local checked=0
+    ntfsresize -fivP $part >/tmp/tmpoutput.txt 2>&1 || checked=1
+    # It is the ceiling for the retry loop below: a target at or past it is no
+    # shrink at all.
+    ntfsVolumeBytes=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/^Current volume size:\s\+\([0-9]\+\) bytes.*$/\1/pi')
+    [[ $checked -eq 0 ]] || return 1
     ntfsShrinkOutput=$(cat /tmp/tmpoutput.txt | tr -d \\0)
     local size=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/.*you might resize at\s\+\([0-9]\+\).*$/\1/pi')
-    # The volume's present size, in bytes. It is the ceiling for the
-    # retry loop below: a target at or past it is no shrink at all.
-    local ntfs_volume_bytes=$(cat /tmp/tmpoutput.txt | tr -d \\0 | sed -n 's/^Current volume size:\s\+\([0-9]\+\) bytes.*$/\1/pi')
     [[ -z $size ]] && return 2
     local min_slack_bytes=$((500 * 1024 * 1024))
 
@@ -2588,7 +2599,7 @@ ntfsShrinkTarget() {
         grown_from=$ntfsShrinkKiB
         slack_bytes=$(calculate "${slack_bytes}*2")
         ntfsShrinkKiB=$(calculate "(${size}+${slack_bytes})/1024")
-        if [[ -z $ntfs_volume_bytes || $(calculate "${ntfsShrinkKiB}*1024") -ge $ntfs_volume_bytes ]]; then
+        if [[ -z $ntfsVolumeBytes || $(calculate "${ntfsShrinkKiB}*1024") -ge $ntfsVolumeBytes ]]; then
             # No target below the current size fits, so the partition
             # keeps its size: same outcome as "bigger than the device
             # size", chosen here instead of asking ntfsresize.
@@ -2665,7 +2676,7 @@ shrinkPartition() {
                 1)
                     # A volume with no free cluster passes the check, and then
                     # ntfsresize exits 1. It is healthy, so it can still grow.
-                    if grep -q 'Volume is full' /tmp/tmpoutput.txt; then
+                    if grep -q 'Volume is full' /tmp/tmpoutput.txt && fullNtfsCanGrow; then
                         echo " * Not resizing filesystem $part (no free space; a deploy can still expand it)"
                         debugPause
                         return
@@ -2705,7 +2716,12 @@ shrinkPartition() {
                     # Too full to get smaller. That says nothing about getting
                     # larger, so it is not a fixed size partition: a deploy to a
                     # larger disk expands it (fogproject#4451).
-                    echo " * Not resizing filesystem $part (part too small to shrink; a deploy can still expand it)"
+                    if fullNtfsCanGrow; then
+                        echo " * Not resizing filesystem $part (part too small to shrink; a deploy can still expand it)"
+                    else
+                        echo " * Not resizing filesystem $part (part too small)"
+                        echo "$(cat ${imagePath}/d1.fixed_size_partitions | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
+                    fi
                     ntfsstatus=0
                     ;;
                 volumesizeisalreadyOK)
