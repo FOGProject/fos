@@ -1,9 +1,9 @@
 #!/bin/bash
-# fog.fwupdate sets fwUnwritten when a temporary update was refused. The server
+# fog.fwupdate sets fwUnwritten when an update was refused. The server
 # then ends the task as failed, not as complete. An older server ignores it.
 if [[ -n ${fwUnwritten-} ]]; then
     echo " * This computer was not updated."
-else
+elif [[ -z ${fwOutcome-} ]]; then
     echo " * Task Complete"
 fi
 [[ ! -z $1 ]] && mactosend="$1" || mactosend="$mac"
@@ -11,6 +11,10 @@ count=0
 res=""
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
+firmwareCheckout=""
+if [[ -n ${fwOutcome-} ]]; then
+    firmwareCheckout="&taskid=$fogtaskid&firmware_result=$fwOutcome&firmware_text=$(urlEncode "$fwOutcomeText")$(reportTokenField)"
+fi
 dots "Updating Database"
 while [[ $res != "##" ]]; do
     # Called directly, NOT in $( ), because it sets serverBody/serverReason and
@@ -18,7 +22,7 @@ while [[ $res != "##" ]]; do
     # not even the empty "Error returned:" its sibling managed -- so eleven
     # attempts could go by with no clue why. Same reporting as fog.imgcomplete
     # now; see fogproject GH-1380.
-    callServer "${web}service/Post_Wipe.php" "sysuuid=${sysuuid}&mac=$mactosend$(firmwareMaintenanceProof)${fwUnwritten:+&unwritten=$fwUnwritten}"
+    callServer "${web}service/Post_Wipe.php" "sysuuid=${sysuuid}&mac=$mactosend$(firmwareMaintenanceProof)${fwUnwritten:+&unwritten=$fwUnwritten}$firmwareCheckout"
     res="$serverBody"
     [[ $res == "##" ]] && break
     echo "Failed"
@@ -27,6 +31,10 @@ while [[ $res != "##" ]]; do
     echo
     debugPause
     if [[ $count -ge 10 ]]; then
+        if [[ -n ${fwOutcome-} ]]; then
+            echo " * The server did not acknowledge the firmware result."
+            fwLeaveOpen
+        fi
         handleError "Could not complete tasking. ($0)\n   Args Passed: $*"
     fi
     let count+=1
