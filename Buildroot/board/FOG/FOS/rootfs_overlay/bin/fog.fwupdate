@@ -7,7 +7,7 @@
 #
 # The work itself is fwRunUpdates in fwupd-funcs.sh, which a deploy with
 # fwfirst=1 also runs (bin/fog.download, phase 4). This script is the check-in,
-# that call, the 300 s prompt and the completion.
+# that call, the results on the screen and the completion.
 #
 # The trust chain (one LVFS signature on the metadata, then each CAB's
 # SHA-256) is checked in fwupd-funcs.sh; see ADR-0025. fwupd's own exit codes
