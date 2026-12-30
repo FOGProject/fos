@@ -84,7 +84,8 @@ its result to the server after the second pass (fogproject#4245). Only the task
 that wrote a marker uses it. Any other task or deploy removes it and looks for
 updates from the start, so a canceled task cannot block the computer. When the
 result is not clear, the task stays open and checks again at the next boot. The
-third check ends it as failed. The marker holds the count.
+third check ends it as failed. The marker holds the count. Three starts without
+a report token end it as complete, because FOS cannot send a result then.
 
 The task skips a capsule, with a reason line, when:
 
