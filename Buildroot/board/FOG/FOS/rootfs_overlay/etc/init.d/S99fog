@@ -20,6 +20,12 @@
 . /usr/share/fog/lib/funcs.sh
 loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
+if [[ $mode == biosprofile ]]; then
+    # A standalone BIOS observation neither needs a storage device nor has
+    # post-init imaging work or a requested shutdown/restart.
+    /bin/fog.biosprofile
+    exit $?
+fi
 if [[ $mdraid == true ]]; then
     mdadm --auto-detect
     mdadm --assemble --scan

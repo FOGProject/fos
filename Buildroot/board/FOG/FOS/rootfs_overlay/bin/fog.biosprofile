@@ -1,0 +1,39 @@
+#!/bin/bash
+# Registered BIOS Profile Read and Compare. The server compares the new
+# observation against its pinned revision and owns the terminal task state.
+. /usr/share/fog/lib/funcs.sh
+
+[[ ${fogtaskid-} =~ ^[1-9][0-9]*$ ]] || exit 1
+reportField=$(reportTokenField)
+[[ -n $reportField ]] || exit 1
+request="mac=$(urlEncode "$mac")&taskid=$fogtaskid$reportField"
+
+callServer "${web}service/Pre_Stage1.php" "$request" 30
+if [[ $serverBody != "##@GO" ]]; then
+    echo "BIOS profile task could not check in." >&2
+    exit 1
+fi
+
+callServer "${web}service/bios-profile.php" "operation=start&$request" 30
+revision=$(jq -er --argjson task "$fogtaskid" '
+    select(.task == $task) | .revision | select(type == "number" and . >= 0 and floor == .)
+' <<< "$serverBody") || {
+    echo "The server did not authorize this BIOS profile attempt." >&2
+    exit 1
+}
+
+if observation=$(fog.biossettings --profile-json); then
+    :
+else
+    observation='{"schema":1,"unsupported":true}'
+fi
+observationField=$(printf '%s' "$observation" | jq -sRr @uri) || exit 1
+callServer "${web}service/bios-profile.php" "operation=result&$request&revision=$revision&observation=$observationField" 60
+if ! jq -e --argjson revision "$revision" '
+    .revision == $revision and
+    (.status == "observed" or .status == "compared" or .status == "unsupported" or .status == "target-changed")
+' >/dev/null <<< "$serverBody"; then
+    echo "The server did not accept the BIOS profile result." >&2
+    exit 1
+fi
+jq -r '"BIOS profile result: \(.status)", (.settings | to_entries[] | "  \(.key): \(.value.mode), \(.value.status)")' <<< "$serverBody"
