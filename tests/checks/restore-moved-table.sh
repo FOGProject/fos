@@ -524,7 +524,7 @@ for LABEL in gpt dos; do
     defaults
     run_upload "$NO_ROOM"
     why=""
-    [[ $RC -eq 0 && $OUT == *"Not resizing filesystem /dev/sda1 (part too small)"* ]] || add "exit $RC"
+    [[ $RC -eq 0 && $OUT == *"Not resizing filesystem /dev/sda1 (part too small to shrink; a deploy can still expand it)"* ]] || add "exit $RC"
     [[ -z $(grep -E '^(WRITE|FDISK)' <<< "$CALLS") ]] || add "writes: $(tr '\n' ';' <<< "$CALLS")"
     [[ -s $SANDBOX/images/d1.minimum.partitions ]] || add "no minimum table"
     original
