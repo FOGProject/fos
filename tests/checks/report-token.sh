@@ -300,6 +300,7 @@ getHardDisk() { :; }
 doInventory() { :; }
 dots() { :; }
 debugPause() { :; }
+resultPause() { :; }
 callServer() { printf '%s %s\n' "$1" "$2" >> "$SANDBOX/inventory.calls"; serverBody="##"; return 0; }
 EOF
 sed -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs-inv.sh#" "$REPO_BIN/fog.inventory" > "$SANDBOX/fog.inventory"

@@ -185,6 +185,5 @@ else
 fi
 debugPause
 echo
-echo " * Press [Enter] key to continue"
-read -t 300 -p ""
+resultPause
 . /bin/fog.nonimgcomplete

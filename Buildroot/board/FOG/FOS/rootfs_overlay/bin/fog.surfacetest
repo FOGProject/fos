@@ -35,8 +35,23 @@ debugPause
 for disk in $disks; do
     dots " * Disk Surface test for $disk"
     usleep 2000000
-    badblocks -sv $disk
-    echo " * Press [Enter] key to continue"
-    read  -p "$*"
+    # Bad blocks are the result of this test, so the task log gets them too. The
+    # screen goes on by itself (fogproject#4438).
+    # badblocks takes less than 2^32 blocks. With its default of 1 KiB it
+    # refuses a disk of 4 TiB or more, so a larger disk gets larger blocks.
+    size=$(blockdev --getsize64 "$disk")
+    block=4096
+    while (( ${size:-0} / block >= 4294967295 )); do
+        block=$((block * 2))
+    done
+    # Counted, not stored: /tmp is RAM, and a dead disk gives a long list.
+    { found=$({ badblocks -b $block -sv $disk; echo $? > /tmp/badblocks.status; } | tee /dev/fd/3 | wc -l); } 3>&1
+    status=$(cat /tmp/badblocks.status)
+    if [[ $status -ne 0 ]]; then
+        reportToServer warning "Disk Surface Test: the test of $disk did not finish (badblocks exit status $status). Bad blocks found before that: $found."
+    elif [[ $found -gt 0 ]]; then
+        reportToServer warning "Disk Surface Test: bad blocks found on $disk: $found."
+    fi
+    resultPause
 done
 . /bin/fog.nonimgcomplete

@@ -362,6 +362,5 @@ for d in "${espDirs[@]}"; do
 done
 rm -rf "$work"
 echo
-echo " * Press [Enter] key to continue"
-read -t 300 -p ""
+resultPause
 . /bin/fog.nonimgcomplete

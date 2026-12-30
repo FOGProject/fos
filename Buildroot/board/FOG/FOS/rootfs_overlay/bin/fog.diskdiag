@@ -74,6 +74,5 @@ echo "   |            Disk Diagnostics             |"
 echo "   +-----------------------------------------+"
 printf '%s' "$summary"
 echo
-echo " * Press [Enter] key to continue"
-read -t 300 -p ""
+resultPause
 . /bin/fog.nonimgcomplete

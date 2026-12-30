@@ -8385,6 +8385,20 @@ debugPause() {
             ;;
     esac
 }
+# Leaves the results of a task on the screen before the task ends. A debug task
+# waits for a person. Any other one goes on by itself after 10 seconds, so a room
+# of computers needs nobody at the keyboard (fogproject#4438).
+resultPause() {
+    case $isdebug in
+        [Yy][Ee][Ss]|[Yy])
+            debugPause
+            ;;
+        *)
+            echo " * Press [Enter] key to continue, or wait 10 seconds"
+            read -t 10 -p "" || :
+            ;;
+    esac
+}
 # Check an ext2/3/4 volume.
 #
 # $1 is the partition

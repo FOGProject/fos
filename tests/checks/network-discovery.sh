@@ -52,6 +52,7 @@ cat >> "$SANDBOX/funcs.sh" <<'EOF'
 clearScreen() { :; }
 displayBanner() { :; }
 debugPause() { :; }
+resultPause() { :; }
 dots() { printf '%s... ' "$*"; }
 EOF
 sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
