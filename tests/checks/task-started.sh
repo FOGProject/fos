@@ -11,7 +11,10 @@
 #  4. fog.chntpw changes a password only after a go.
 #  5. A task that stops sends no error report: the server has only the MAC, and
 #     would fail the task that replaced this one.
-#  6. fog.testdisk and fog.photorec check in, and run with every answer.
+#  6. A go counts only for this task: without a task ID, FOS compares the mode of
+#     the task that the server has now.
+#  7. A task that stops leaves /tmp/fog.unfinished, and ends with status 1.
+#  8. fog.testdisk and fog.photorec check in, and run with every answer.
 #
 # Usage: bash tests/checks/task-started.sh
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,8 +37,16 @@ note() {
         case $ANSWER in *,*) n=$((${n:-0} + 1)); a=$(cut -d, -f$n <<< "$ANSWER"); a=${a:-${ANSWER##*,}}
             case $a in go) serverBody="##@GO" ;; gone) serverBody="No active task"; serverTask=none ;; old) serverBody="text" ;; esac ;; esac; }'
     sed -n '/^taskStarted() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh"
-    sed -n '/^startOrStop() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh"
-    echo 'contentCleanup() { :; }; removeFosSecrets() { :; }; resultPause() { :; }; rm() { :; }'
+    for f in goIsForThisTask startOrStop hostInfoStatements; do
+        sed -n "/^$f() {/,/^}/p" "$OVERLAY/usr/share/fog/lib/funcs.sh"
+    done | sed "s#/tmp/#$WORK/#g"
+    # NOW is the mode of the task that the server has: "lost" is no reply,
+    # "none" is a task with no mode (a capture). A list works as for ANSWER.
+    echo "fetchHostInfo() { echo INFO; k=\$((\${k:-0} + 1)); m=\$(cut -d, -f\$k <<< \"\$NOW\"); m=\${m:-\${NOW##*,}}
+        [[ \$m != lost ]] || return 1
+        { printf '[[ -z \$%s ]] && export %s=%s\n' mac mac \"'aa'\"
+          [[ \$m == none ]] || printf '[[ -z \$%s ]] && export %s=%s\n' mode mode \"'\$m'\"; } > $WORK/hinfo.txt; }"
+    echo 'contentCleanup() { :; }; removeFosSecrets() { :; }; resultPause() { :; }'
 } > "$WORK/lib.sh"
 
 # 1. answer, taskinfo, token -> return value
@@ -74,8 +85,9 @@ echo 'echo COMPLETE' > "$WORK/complete"
 run() {
     sed -e "s#/usr/share/fog/lib/funcs.sh#$WORK/funcs.sh#; s#/bin/fog.nonimgcomplete#$WORK/complete#; s#/usr/share/fog/lib/EOFCHNTPW#/dev/null#" \
         -e "s#/ntfs#$WORK/ntfs#g; s#/images#$WORK/images#g; s#/tmp/mount-output#$WORK/mount-output#g" "$OVERLAY/bin/$1" > "$WORK/run"
-    ANSWER=$2 taskinfo=${TI-1} TOKEN='' winuser=x wipemode=fast seconds=60 bash "$WORK/run" 3>&1 2>&1 |
-        grep -oE '^(CHANGE [a-z]*| \* This task was canceled| \* The FOG server did not confirm|REPORT|TOOL [a-z]*|COMPLETE|POST|SLEEP 60000000)' | uniq | tr '\n' ' '
+    command rm -f "$WORK/fog.unfinished"
+    ANSWER=$2 taskinfo=${TI-1} fogtaskid=${ID-7} NOW=${NOW-lost} mode=${MODE-wipe} TOKEN='' winuser=x wipemode=fast seconds=60 bash "$WORK/run" 3>&1 2>&1 |
+        grep -oE '^(CHANGE [a-z]*| \* This task was canceled| \* The FOG server did not confirm|REPORT|TOOL [a-z]*|COMPLETE|POST|INFO|SLEEP 60000000)' | uniq | tr '\n' ' '
 }
 note "a wipe asks after the countdown" "$(run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
 note "a canceled wipe erases nothing" "$(run fog.wipe gone)" "SLEEP 60000000 POST  * This task was canceled "
@@ -83,12 +95,30 @@ note "a wipe without an answer erases nothing" "$(run fog.wipe down)" "SLEEP 600
 note "a wipe with another answer erases nothing" "$(run fog.wipe old)" "SLEEP 60000000 POST  * The FOG server did not confirm "
 note "a wipe waits for a server that comes back" "$(run fog.wipe down,down,down,down,down,down,down,down,down,down,down,go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
 note "a wipe that no task started runs without an answer" "$(TI='' run fog.wipe down)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
+other="SLEEP 60000000 POST INFO  * The FOG server did not confirm "
+note "without a task ID, the go of the same task counts" "$(ID='' NOW=wipe run fog.wipe go)" "SLEEP 60000000 POST INFO CHANGE wipe COMPLETE "
+note "the go of a capture that replaced the wipe does not count" "$(ID='' NOW=none run fog.wipe go)" "$other"
+note "the go of another kind of task does not count" "$(ID='' NOW=checkdisk run fog.wipe go)" "$other"
+note "without the task settings the go does not count" "$(ID='' NOW=lost run fog.wipe go)" "$other"
+note "FOS asks for the task settings again" "$(ID='' NOW=lost,lost,wipe run fog.wipe go)" "SLEEP 60000000 POST INFO CHANGE wipe COMPLETE "
+note "a wipe that no task started asks for no settings" "$(TI='' ID='' run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
+for a in gone down; do
+    run fog.wipe $a >/dev/null
+    note "a wipe that stops ($a) is not called complete" "$([[ -e $WORK/fog.unfinished ]] && echo yes)" yes
+    note "a wipe that stops ($a) ends with status 1" "$(ANSWER=$a taskinfo=1 bash "$WORK/run" >/dev/null 2>&1; echo $?)" 1
+done
+run fog.wipe go >/dev/null
+note "a wipe that ran leaves no mark" "$([[ -e $WORK/fog.unfinished ]] && echo yes)" ""
+note "FOS stops after 12 requests" "$(ANSWER=down taskinfo=1; . "$WORK/lib.sh"; startOrStop x | grep -c '^POST')" 12
 note "a password reset asks first" "$(run fog.chntpw go)" "POST CHANGE password COMPLETE "
 note "a canceled password reset changes nothing" "$(run fog.chntpw gone)" "POST  * This task was canceled "
 note "a password reset without an answer changes nothing" "$(run fog.chntpw down)" "POST  * The FOG server did not confirm "
+note "a password reset with another answer changes nothing" "$(run fog.chntpw old)" "POST  * The FOG server did not confirm "
+note "a password reset that no task started runs without an answer" "$(TI='' run fog.chntpw down)" "POST CHANGE password COMPLETE "
 note "Test Disk checks in" "$(run fog.testdisk go)" "POST TOOL testdisk COMPLETE "
 note "File Recovery checks in" "$(run fog.photorec go)" "POST TOOL photorec COMPLETE "
 note "File Recovery runs with every answer" "$(run fog.photorec gone)" "POST TOOL photorec COMPLETE "
 note "Test Disk runs with every answer" "$(run fog.testdisk gone)" "POST TOOL testdisk COMPLETE "
 note "Test Disk runs without an answer" "$(run fog.testdisk down)" "POST TOOL testdisk COMPLETE "
+note "File Recovery runs without an answer" "$(run fog.photorec down)" "POST TOOL photorec COMPLETE "
 exit $fails

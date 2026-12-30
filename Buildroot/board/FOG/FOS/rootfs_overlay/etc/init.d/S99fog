@@ -51,7 +51,8 @@ case $isdebug in
         resolveShutdown
         # handleError leaves the file: its exit status does not reach this script
         endReason=" as task is complete"
-        # Only a temporary firmware update that leaves its task open writes this.
+        # A temporary firmware update that leaves its task open writes this, and
+        # a wipe or a password reset that did not run (startOrStop).
         [[ -e /tmp/fog.unfinished ]] && endReason=". The task is not complete."
         [[ -e /tmp/fog.error ]] && endReason=" after an error"
         if [[ $shutdown -eq 1 ]]; then

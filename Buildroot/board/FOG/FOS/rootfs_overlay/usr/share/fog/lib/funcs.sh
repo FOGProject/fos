@@ -8450,6 +8450,30 @@ taskStarted() {
     [[ $gone -lt 3 ]] || return 1
     return 2
 }
+# True when the go of taskStarted is for this task.
+#
+# With a task ID the server checks that itself. Without one (an older server, or
+# a boot that could not read its settings) it says go for any task of the host,
+# so also for a capture that replaced this wipe. FOS then reads the task settings
+# and compares the mode. It runs after the go: a task replaced later is too late
+# in every case. The key of a stopped boot blocks the request for a time, so FOS
+# tries again.
+goIsForThisTask() {
+    local try now
+    [[ ${taskinfo-} == 1 || -n $(reportTokenField) ]] || return 0
+    [[ -z ${fogtaskid-} ]] || return 0
+    for try in {1..12}; do
+        [[ $try -eq 1 ]] || usleep 5000000
+        if fetchHostInfo strict "&taskinfo=1" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+            now=$(hostInfoStatements split /dev/null /tmp/hinfo.txt | sed -n "s/^export mode='\(.*\)'$/\1/p" | tail -n 1)
+            rm -f /tmp/hinfo.txt
+            [[ -n $now && $now == "$mode" ]]
+            return
+        fi
+        rm -f /tmp/hinfo.txt
+    done
+    return 1
+}
 # Lets a task change the disk only when the server says go. Without an answer
 # somebody may have canceled the task, so FOS changes nothing (fogproject#4450).
 # It asks for at least 55 seconds, so a short network problem stops no task.
@@ -8461,8 +8485,12 @@ taskStarted() {
 # $1 is what FOS did not do
 startOrStop() {
     local status=0
+    echo " * Asking the FOG server if this task may start. Without an answer this takes some minutes."
     taskStarted 12 || status=$?
+    [[ $status -ne 0 ]] || goIsForThisTask || status=2
     [[ $status -ne 0 ]] || return 0
+    # S99fog then does not say that the task is complete.
+    touch /tmp/fog.unfinished 2>/dev/null
     contentCleanup
     rm -f /tmp/fogreport.vars
     removeFosSecrets
