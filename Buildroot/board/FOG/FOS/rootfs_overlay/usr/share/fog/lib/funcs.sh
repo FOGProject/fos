@@ -8402,19 +8402,23 @@ resultPause() {
 # Tells the server that this task runs, and asks if the task is still there
 # (fogproject#4443). The task then shows as "in progress".
 #
-# Returns 1 only when this boot had a task and the server says three times in a
-# row that it is gone, so somebody canceled it. A caller that changes the disk
-# stops then (stopCanceled). A task boot has taskinfo=1 on the kernel line, or a
-# report token (USB). A boot menu entry that has no task runs as before.
+# Returns
+#   0 the server says go. Also when this boot had no task: a boot menu entry runs
+#     as before. A task boot has taskinfo=1 on the kernel line, or a report
+#     token (USB).
+#   1 the server says three times in a row that the task is gone, so somebody
+#     canceled it.
+#   2 the server did not say go: it gave no answer, or 12 other answers. FOS
+#     cannot know if the task was canceled.
 #
-# Three requests in a row with no answer return 0, so a server that is down does
-# not stop the task. One lost answer does not count for a canceled task: FOS
-# asks again. 12 other answers return 0 too.
+# $1 is how many requests in a row may get no answer, 3 when empty. One lost
+# answer does not count for a canceled task: FOS asks again.
 #
 # $fogtaskid comes from hostinfo.php of a newer server. With it the server also
 # answers "gone" when another task replaced this one.
 taskStarted() {
     local try gone=0 silent=0
+    local maxSilent="${1:-3}"
     dots "Attempting to checkin"
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
@@ -8437,23 +8441,37 @@ taskStarted() {
             gone=0
             silent=0
         fi
-        [[ $gone -lt 3 && $silent -lt 3 ]] || break
+        [[ $gone -lt 3 && $silent -lt $maxSilent ]] || break
     done
     echo "Failed"
     echo " * The server answered: ${serverReason:-$serverBody}"
     debugPause
-    [[ $gone -ge 3 ]] || return 0
-    [[ ${taskinfo-} != 1 && -z $(reportTokenField) ]]
+    [[ ${taskinfo-} == 1 || -n $(reportTokenField) ]] || return 0
+    [[ $gone -lt 3 ]] || return 1
+    return 2
 }
-# Ends a task that somebody canceled in FOG. Not handleError: its report has no
-# task ID, so the server would fail the task that replaced this one.
+# Lets a task change the disk only when the server says go. Without an answer
+# somebody may have canceled the task, so FOS changes nothing (fogproject#4450).
+# It asks for at least 55 seconds, so a short network problem stops no task.
+#
+# Not handleError: its report has no task ID, so the server would fail the task
+# that replaced this one. A task with no answer stays in FOG, and starts again
+# at the next network boot.
 #
 # $1 is what FOS did not do
-stopCanceled() {
+startOrStop() {
+    local status=0
+    taskStarted 12 || status=$?
+    [[ $status -ne 0 ]] || return 0
     contentCleanup
     rm -f /tmp/fogreport.vars
     removeFosSecrets
-    echo -e "\n * This task was canceled in FOG, so $1.\n"
+    if [[ $status -eq 1 ]]; then
+        echo -e "\n * This task was canceled in FOG, so $1.\n"
+    else
+        echo -e "\n * The FOG server did not confirm this task, so $1."
+        echo -e " * If the task is still in FOG, it starts again at the next network boot.\n"
+    fi
     resultPause
     exit 1
 }

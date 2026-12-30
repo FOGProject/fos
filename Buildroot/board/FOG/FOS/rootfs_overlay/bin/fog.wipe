@@ -18,7 +18,7 @@ usleep $((seconds * 1000000))
 [[ $wipemode == "fastwipe" ]] && wipemode="fast"
 
 [[ $wipemode != "fast" ]] && usleep 10000000
-taskStarted || stopCanceled "nothing on $hd was erased"
+startOrStop "nothing on $hd was erased"
 if ! wipeDisk "$hd" "$wipemode"; then
     handleError "The wipe of $hd did NOT complete. ($0)\n   Mode: $wipemode\n   Do not treat this disk as erased; see the messages above for what ran."
 fi

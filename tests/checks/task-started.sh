@@ -1,15 +1,15 @@
 #!/bin/bash
 #
 # A disk wipe and a password reset ask the server directly before they change
-# the disk, and stop when the task was canceled (fogproject#4443).
+# the disk, and change nothing without its go (fogproject#4443, #4450).
 #
-#  1. taskStarted: 1 only for a task boot whose task the server calls gone three
-#     times in a row. One lost answer changes nothing. No answer, an old server
-#     and a boot with no task return 0, and each request has a time limit.
+#  1. taskStarted: 1 for a task boot whose task the server calls gone three times
+#     in a row, 2 for one with no go. One lost answer changes nothing. A boot
+#     with no task returns 0, and each request has a time limit.
 #  2. It posts the task id when the server gave one.
-#  3. fog.wipe asks after the countdown, and erases nothing for a canceled task.
-#  4. fog.chntpw changes nothing for a canceled task.
-#  5. A canceled task sends no error report: the server has only the MAC, and
+#  3. fog.wipe asks after the countdown, and erases only after a go.
+#  4. fog.chntpw changes a password only after a go.
+#  5. A task that stops sends no error report: the server has only the MAC, and
 #     would fail the task that replaced this one.
 #  6. fog.testdisk and fog.photorec check in, and run with every answer.
 #
@@ -34,7 +34,7 @@ note() {
         case $ANSWER in *,*) n=$((${n:-0} + 1)); a=$(cut -d, -f$n <<< "$ANSWER"); a=${a:-${ANSWER##*,}}
             case $a in go) serverBody="##@GO" ;; gone) serverBody="No active task"; serverTask=none ;; old) serverBody="text" ;; esac ;; esac; }'
     sed -n '/^taskStarted() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh"
-    sed -n '/^stopCanceled() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh"
+    sed -n '/^startOrStop() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh"
     echo 'contentCleanup() { :; }; removeFosSecrets() { :; }; resultPause() { :; }; rm() { :; }'
 } > "$WORK/lib.sh"
 
@@ -44,13 +44,15 @@ note "a running task goes on" "$(check go 1 x)" 0
 note "a canceled task stops" "$(check gone 1 '')" 1
 note "a canceled task of a USB boot stops" "$(check gone '' '&fogreporttoken=x')" 1
 note "a boot with no task goes on" "$(check gone '' '')" 0
-note "a server that does not answer does not stop the task" "$(check down 1 x)" 0
-note "an old server does not stop the task" "$(check old 1 x)" 0
+note "a server that does not answer gives no go" "$(check down 1 x)" 2
+note "another answer gives no go" "$(check old 1 x)" 2
+note "a USB boot without an answer gets no go" "$(check down '' '&fogreporttoken=x')" 2
+note "a boot with no task goes on without an answer" "$(check down '' '')" 0
 note "two answers of gone do not stop the task" "$(check gone,gone,go 1 x)" 0
 note "a lost answer does not let a canceled task run" "$(check down,gone,gone,gone 1 x)" 1
 note "a lost answer between two others does not either" "$(check gone,down,gone,down,gone 1 x)" 1
 note "another answer starts the count again" "$(check gone,gone,old,gone,go 1 x)" 0
-note "no answer after gone, gone: the task goes on" "$(check gone,gone,down,down,down 1 x)" 0
+note "no answer after gone, gone: no go" "$(check gone,gone,down,down,down 1 x)" 2
 note "each request has a time limit" "$(ANSWER=down; . "$WORK/lib.sh"; taskStarted | grep -c 'LIMIT 30')" 3
 # 2.
 post() { (ANSWER=go; mac=aa; . "$WORK/lib.sh"; taskStarted | awk '/^POST/ { print $2 }'); }
@@ -72,15 +74,21 @@ echo 'echo COMPLETE' > "$WORK/complete"
 run() {
     sed -e "s#/usr/share/fog/lib/funcs.sh#$WORK/funcs.sh#; s#/bin/fog.nonimgcomplete#$WORK/complete#; s#/usr/share/fog/lib/EOFCHNTPW#/dev/null#" \
         -e "s#/ntfs#$WORK/ntfs#g; s#/images#$WORK/images#g; s#/tmp/mount-output#$WORK/mount-output#g" "$OVERLAY/bin/$1" > "$WORK/run"
-    ANSWER=$2 taskinfo=1 TOKEN='' winuser=x wipemode=fast seconds=60 bash "$WORK/run" 3>&1 2>&1 |
-        grep -oE '^(CHANGE [a-z]*| \* This task was canceled|REPORT|TOOL [a-z]*|COMPLETE|POST|SLEEP 60000000)' | uniq | tr '\n' ' '
+    ANSWER=$2 taskinfo=${TI-1} TOKEN='' winuser=x wipemode=fast seconds=60 bash "$WORK/run" 3>&1 2>&1 |
+        grep -oE '^(CHANGE [a-z]*| \* This task was canceled| \* The FOG server did not confirm|REPORT|TOOL [a-z]*|COMPLETE|POST|SLEEP 60000000)' | uniq | tr '\n' ' '
 }
 note "a wipe asks after the countdown" "$(run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
 note "a canceled wipe erases nothing" "$(run fog.wipe gone)" "SLEEP 60000000 POST  * This task was canceled "
+note "a wipe without an answer erases nothing" "$(run fog.wipe down)" "SLEEP 60000000 POST  * The FOG server did not confirm "
+note "a wipe with another answer erases nothing" "$(run fog.wipe old)" "SLEEP 60000000 POST  * The FOG server did not confirm "
+note "a wipe waits for a server that comes back" "$(run fog.wipe down,down,down,down,down,down,down,down,down,down,down,go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
+note "a wipe that no task started runs without an answer" "$(TI='' run fog.wipe down)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
 note "a password reset asks first" "$(run fog.chntpw go)" "POST CHANGE password COMPLETE "
 note "a canceled password reset changes nothing" "$(run fog.chntpw gone)" "POST  * This task was canceled "
+note "a password reset without an answer changes nothing" "$(run fog.chntpw down)" "POST  * The FOG server did not confirm "
 note "Test Disk checks in" "$(run fog.testdisk go)" "POST TOOL testdisk COMPLETE "
 note "File Recovery checks in" "$(run fog.photorec go)" "POST TOOL photorec COMPLETE "
 note "File Recovery runs with every answer" "$(run fog.photorec gone)" "POST TOOL photorec COMPLETE "
 note "Test Disk runs with every answer" "$(run fog.testdisk gone)" "POST TOOL testdisk COMPLETE "
+note "Test Disk runs without an answer" "$(run fog.testdisk down)" "POST TOOL testdisk COMPLETE "
 exit $fails
