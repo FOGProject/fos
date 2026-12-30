@@ -2663,6 +2663,13 @@ shrinkPartition() {
             ntfsShrinkTarget "$part"
             case $? in
                 1)
+                    # A volume with no free cluster passes the check, and then
+                    # ntfsresize exits 1. It is healthy, so it can still grow.
+                    if grep -q 'Volume is full' /tmp/tmpoutput.txt; then
+                        echo " * Not resizing filesystem $part (no free space; a deploy can still expand it)"
+                        debugPause
+                        return
+                    fi
                     echo " * Not shrinking ($part) trying fixed size"
                     debugPause
                     echo "$(cat "$imagePath/d1.fixed_size_partitions" | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
@@ -2695,8 +2702,10 @@ shrinkPartition() {
                     ntfsstatus=0
                     ;;
                 biggerthanthedevicesize|outofroom)
-                    echo " * Not resizing filesystem $part (part too small)"
-                    echo "$(cat ${imagePath}/d1.fixed_size_partitions | tr -d \\0):${part_number}" > "$imagePath/d1.fixed_size_partitions"
+                    # Too full to get smaller. That says nothing about getting
+                    # larger, so it is not a fixed size partition: a deploy to a
+                    # larger disk expands it (fogproject#4451).
+                    echo " * Not resizing filesystem $part (part too small to shrink; a deploy can still expand it)"
                     ntfsstatus=0
                     ;;
                 volumesizeisalreadyOK)

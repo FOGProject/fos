@@ -21,9 +21,12 @@
 #      and the real resize (and the partition resize) use the size that passed.
 #   2. Any other dry-run failure still aborts on the first try. Retrying past a
 #      genuine error would only waste a consistency check per pass.
-#   3. When no target below the current volume size fits, the partition is
-#      recorded as fixed size and left alone. No abort, no resize, and
-#      ntfsresize is never asked for a target at or past the volume size.
+#   3. When no target below the current volume size fits, the partition is left
+#      alone. No abort, no resize, and ntfsresize is never asked for a target at
+#      or past the volume size. It is NOT recorded as fixed size: a full volume
+#      can still grow, so a deploy to a larger disk expands it (fogproject#4451).
+#      The same goes for a target past the device size, and for a volume with no
+#      free cluster. A volume that fails the check is still fixed size.
 #   4. A dry run that passes first time takes the original target, so the
 #      unaffected majority of captures sees no change.
 #   5. A dry run that fails at "Could not adjust the bad sector list"
@@ -72,6 +75,10 @@ cat > "$STUBBIN/ntfsresize" <<'STUB'
 mode="$1"
 case "$mode" in
     -fivP)
+        if [[ -n $FAKE_INFO_ERROR ]]; then
+            echo "$FAKE_INFO_ERROR"
+            exit 1
+        fi
         printf 'Current volume size: %s bytes (67720 MB)\n' "$VOLUME_BYTES"
         printf 'Space in use       : 10832 MB (16.0%%)\n'
         printf 'You might resize at %s bytes or 10777 MB (freeing 56943 MB).\n' "$MIN_BYTES"
@@ -93,6 +100,10 @@ case "$mode" in
         fi
         if [[ -n $FAKE_OTHER_ERROR ]]; then
             echo "ERROR: Cluster accounting failed at 12345 (0x3039): missing cluster in \$Bitmap"
+            exit 1
+        fi
+        if [[ $bytes -gt $VOLUME_BYTES ]]; then
+            echo "ERROR: New size can't be bigger than the device size."
             exit 1
         fi
         if [[ $bytes -ge $FAKE_FITS_BYTES ]]; then
@@ -188,18 +199,47 @@ $OUT"
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Nothing below the volume's present size fits: the partition is recorded
-#    as fixed size and left alone, and ntfsresize is never asked for a target
+# 3. Nothing below the volume's present size fits: the partition counts
+#    as able to grow and left alone, and ntfsresize is never asked for a target
 #    at or past the volume size (that would be no shrink at all).
 run_shrink $(( VOLUME_BYTES + 1 ))
 biggest=$(dryruns | sort -n | tail -1)
-if [[ $OUT != *ABORT* && $OUT == *RETURNED* && $FIXED == *:3* && -z $(realruns) \
+if [[ $OUT != *ABORT* && $OUT == *RETURNED* && -z $FIXED && -z $(realruns) \
       && -z $RESIZED && $biggest -lt $VOLUME_BYTES ]]; then
-    pass "never fits: recorded fixed size after $(dryruns | wc -l) tries, largest ask $biggest < volume $VOLUME_BYTES"
+    pass "never fits: left alone, not fixed size, after $(dryruns | wc -l) tries, largest ask $biggest < volume $VOLUME_BYTES"
 else
     fail "never fits" "fixed='$FIXED' real='$(realruns | tr '\n' ' ')' resized='$RESIZED' biggest=$biggest
 $OUT"
 fi
+
+# The volume is nearly full, so the first target is past the device size.
+WAS=$MIN_BYTES
+MIN_BYTES=$(( VOLUME_BYTES - 1000000 ))
+run_shrink 0
+if [[ $OUT != *ABORT* && $OUT == *RETURNED* && $OUT == *"can still expand it"* && -z $FIXED && -z $(realruns) && -z $RESIZED ]]; then
+    pass "nearly full: left alone, not fixed size"
+else
+    fail "nearly full" "fixed='$FIXED' resized='$RESIZED'
+$OUT"
+fi
+MIN_BYTES=$WAS
+export FAKE_INFO_ERROR="ERROR: Volume is full. To shrink it, delete unused files."
+run_shrink 0
+if [[ $OUT != *ABORT* && $OUT == *RETURNED* && $OUT == *"can still expand it"* && -z $FIXED && -z $CALLS && -z $RESIZED ]]; then
+    pass "no free cluster: left alone, not fixed size"
+else
+    fail "no free cluster" "fixed='$FIXED' calls='$CALLS'
+$OUT"
+fi
+FAKE_INFO_ERROR="ERROR: Volume is scheduled for check."
+run_shrink 0
+if [[ $OUT != *ABORT* && $OUT == *RETURNED* && $FIXED == *:3* && -z $CALLS && -z $RESIZED ]]; then
+    pass "a volume that fails the check: recorded fixed size"
+else
+    fail "failed check" "fixed='$FIXED' calls='$CALLS'
+$OUT"
+fi
+unset FAKE_INFO_ERROR
 
 # ---------------------------------------------------------------------------
 # 4. Passes first time: one dry run at the original target (minimum plus the
