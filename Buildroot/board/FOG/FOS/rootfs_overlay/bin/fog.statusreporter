@@ -68,6 +68,12 @@
 mac="$1"
 web="$2"
 fogtoken="$3"
+healthAttempt="${4:-}"
+[[ $healthAttempt =~ ^[0-9a-f]{32}$ ]] || healthAttempt=""
+phasefile="/tmp/fog-transfer-phase"
+sequence=0
+lastPhase=""
+sentPhase=""
 
 jsonfile="/tmp/partclone.json"
 reportfile="/tmp/fogreport.vars"
@@ -231,12 +237,17 @@ apiBody() {
     local json
     [[ $mac =~ ^[0-9A-Fa-f:|]+$ ]] || return 0
     token=$(reportToken)
-    [[ -n $token && -n $numbers ]] || return 0
-    json=",$numbers"
-    [[ -n $linkmbps ]] && json+=",\"link_mbps\":$linkmbps"
-    # The size of the partition, as the line's seventh field carries it.
-    # The server records it in the image on a capture only.
-    ((partbytes > 0)) && json+=",\"partition_bytes\":$partbytes"
+    [[ -n $token && ( -n $numbers || -n $healthAttempt ) ]] || return 0
+    json=""
+    if [[ -n $numbers ]]; then
+        json=",$numbers"
+        [[ -n $linkmbps ]] && json+=",\"link_mbps\":$linkmbps"
+        # The server records the partition size on a capture only.
+        ((partbytes > 0)) && json+=",\"partition_bytes\":$partbytes"
+    fi
+    if [[ -n $healthAttempt ]]; then
+        json+=",\"transfer\":{\"attempt\":\"$healthAttempt\",\"segment\":$segment,\"sequence\":$sequence,\"ended\":$ended}"
+    fi
     printf '{"mac":"%s","fogreporttoken":"%s"%s}' "$mac" "$token" "$json"
 }
 
@@ -300,17 +311,58 @@ postStatus() {
     lastpost=$SECONDS
 }
 
+# Phase-only events suppress an earlier segment while a receiver or
+# Partclone prepares. They never establish progress or refresh telemetry.
+postTransfer() {
+    local phase marker re='^([1-9][0-9]*) (running|ended)$'
+    local segment ended=false elapsed
+    local +x body
+    [[ -f $phasefile ]] || return 0
+    marker=$(<"$phasefile")
+    [[ $marker =~ $re ]] || return 0
+    segment="${BASH_REMATCH[1]}"
+    phase="${BASH_REMATCH[2]}"
+    if [[ $marker != "$lastPhase" ]]; then
+        lastsent=""
+        lastPhase="$marker"
+    fi
+    status=""
+    numbers=""
+    if [[ $phase == ended ]]; then
+        ended=true
+    else
+        readStatus
+        # The foreground can finish or open a partition while jq reads.
+        [[ $marker == "$(<"$phasefile")" ]] || return 0
+    fi
+    elapsed=$((SECONDS - lastpost))
+    if ((elapsed >= minpostsecs)) &&
+        [[ $marker != "$sentPhase" || ( -n $numbers && ( $numbers != "$lastsent" || $elapsed -ge $keepalivesecs ) ) ]]; then
+        sequence=$((sequence + 1))
+        lastpost=$SECONDS
+        body=$(apiBody)
+        if [[ -n $body ]] && postApi "$body"; then
+            sentPhase="$marker"
+            lastsent="$numbers"
+        fi
+    fi
+}
+
 while :; do
-    readStatus
-    if [[ -n $status ]]; then
-        elapsed=$((SECONDS - lastpost))
-        # Changed and the floor has passed, or nothing has changed for long
-        # enough that a silent client and a stalled one would look the same in
-        # the server's log.
-        if [[ $status != "$lastsent" && $elapsed -ge $minpostsecs ]]; then
-            postStatus "$status"
-        elif [[ $elapsed -ge $keepalivesecs ]]; then
-            postStatus "$status"
+    if [[ -n $healthAttempt ]]; then
+        postTransfer
+    else
+        readStatus
+        if [[ -n $status ]]; then
+            elapsed=$((SECONDS - lastpost))
+            # Changed and the floor has passed, or nothing has changed for long
+            # enough that a silent client and a stalled one would look the same in
+            # the server's log.
+            if [[ $status != "$lastsent" && $elapsed -ge $minpostsecs ]]; then
+                postStatus "$status"
+            elif [[ $elapsed -ge $keepalivesecs ]]; then
+                postStatus "$status"
+            fi
         fi
     fi
     usleep $((pollsecs * 1000000))
