@@ -7,7 +7,7 @@ disk=""
 hd=""
 getHardDisk
 [[ -z $winuser ]] && handleError "Invalid User Account ($0)\n   Args Passed: $*"
-taskStarted || handleError "This task was canceled in FOG, so no password was changed. ($0)"
+taskStarted || stopCanceled "no password was changed"
 blCont=0
 blStop=0
 [[ ! -d /ntfs ]] && mkdir -p /ntfs >/dev/null 2>&1
