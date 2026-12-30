@@ -49,6 +49,7 @@ mdMembers() { local p; for p in $FAKE_MDM; do [[ ${p%%=*} == "${1##*/}" ]] && tr
 clearScreen() { :; }
 displayBanner() { :; }
 debugPause() { :; }
+resultPause() { :; }
 dots() { printf '%s... ' "$*"; }
 EOF
 sed -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs.sh#" \

@@ -567,6 +567,11 @@ tests/checks/lldpd-no-boot.sh
                               # dir> (for example fssourcex64/output/target) the
                               # built rootfs has usr/sbin/lldpd and lldpcli and
                               # no lldpd init script
+tests/checks/result-pause.sh
+                              # a task that shows results goes on by itself
+                              # after 10 seconds, a debug task waits; the Disk
+                              # Surface Test reports bad blocks to the task log
+                              # (fogproject#4438)
 tests/checks/run-all-runner.sh
                               # tests/run-all.sh itself, on a copy in a mktemp
                               # tree with four throwaway checks: two 2 s

@@ -57,6 +57,7 @@ cat >> "$SANDBOX/funcs.sh" <<'EOF'
 clearScreen() { :; }
 displayBanner() { :; }
 debugPause() { :; }
+resultPause() { :; }
 dots() { printf '%s... ' "$*"; }
 EOF
 # The /tmp rule goes first: the sandbox itself lives under /tmp.

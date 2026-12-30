@@ -45,6 +45,5 @@ if [[ ${fwmaintenance-} == availability ]]; then
 fi
 firmwareScanPost
 echo
-echo " * Press [Enter] key to continue"
-read -t 300 -p ""
+resultPause
 . /bin/fog.nonimgcomplete

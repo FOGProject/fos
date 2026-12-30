@@ -35,8 +35,16 @@ debugPause
 for disk in $disks; do
     dots " * Disk Surface test for $disk"
     usleep 2000000
-    badblocks -sv $disk
-    echo " * Press [Enter] key to continue"
-    read  -p "$*"
+    # Bad blocks are the result of this test, so the task log gets them too. The
+    # screen goes on by itself (fogproject#4438).
+    badblocks -sv $disk | tee /tmp/badblocks.found
+    status=${PIPESTATUS[0]}
+    found=$(wc -l < /tmp/badblocks.found)
+    if [[ $status -ne 0 ]]; then
+        reportToServer warning "Disk Surface Test: the test of $disk did not finish (badblocks exit status $status). Bad blocks found before that: $found."
+    elif [[ $found -gt 0 ]]; then
+        reportToServer warning "Disk Surface Test: bad blocks found on $disk: $found."
+    fi
+    resultPause
 done
 . /bin/fog.nonimgcomplete

@@ -90,8 +90,7 @@ fi
 echo
 # Nobody waits here when the update follows a deploy in the same boot.
 if [[ $fwafter != 1 && ( ${confirmreboot:-} != 1 || -z $fwRebootNow ) ]]; then
-    echo " * Press [Enter] key to continue"
-    read -t 300 -p ""
+    resultPause
 fi
 # fwRunUpdates sets fwRebootNow when it staged a capsule. The reboot comes after
 # the prompt, as it always did, and without fog.nonimgcomplete.

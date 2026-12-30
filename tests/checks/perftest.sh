@@ -124,6 +124,7 @@ perfpost() {
     (
         dots() { :; }
         debugPause() { :; }
+        resultPause() { :; }
         callServer() { printf '%s %s' "$1" "$2" > "$tmp/perftest.post"; serverBody="##"; }
         eval "$rtfield"
         web="http://fog.example/fog/" mac="02:00:00:00:0E:11" hd=/dev/sda diskmbps=500
