@@ -112,6 +112,9 @@ note "FOS asks for the task settings again" "$(ID='' NOW=lost,lost,wipe/fast/x r
 note "a wipe that no task started asks for no settings" "$(TI='' ID='' run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
 note "a task ID of another task does not count" "$(BOOT=/ run fog.wipe go)" "SLEEP 60000000 POST  * FOG has another task "
 note "a USB boot with a task ID compares nothing" "$(boottype=usb BOOT=/ run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
+note "a wipe typed in another debug task runs" "$(isdebug=yes MODE=onlydebug run fog.wipe gone)" "SLEEP 60000000 CHANGE wipe COMPLETE "
+note "a debug wipe task asks" "$(isdebug=yes run fog.wipe gone)" "SLEEP 60000000 POST  * This task was canceled "
+note "a task that is not a debug task asks, whatever its mode" "$(MODE=onlydebug run fog.wipe gone)" "SLEEP 60000000 POST  * This task was canceled "
 reset() { MODE=winpassreset run fog.chntpw go; }
 note "without a task ID, the go of the same password reset counts" "$(ID='' NOW=winpassreset/fast/x reset)" "POST INFO CHANGE password COMPLETE "
 note "the go of another account does not count" "$(ID='' NOW=winpassreset/fast/y reset)" "POST INFO  * FOG has another task "

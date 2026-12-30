@@ -8507,6 +8507,9 @@ goIsForThisTask() {
 startOrStop() {
     local status=0
     local kind=0
+    # Somebody typed the command in the shell of another debug task. No task in
+    # FOG asked for it, so there is nothing to confirm.
+    [[ ${isdebug-} == [Yy]?([Ee][Ss]) && ${mode-} != wipe && ${mode-} != winpassreset ]] && return 0
     echo " * Asking the FOG server if this task may start. Without an answer this takes some minutes."
     taskStarted 12 || status=$?
     [[ $status -ne 0 ]] || goIsForThisTask || kind=$?
@@ -8526,7 +8529,9 @@ startOrStop() {
             ;;
         4)
             echo -e "\n * The FOG server did not give this computer its task settings, so $1."
-            echo -e " * Check that FOG_HOSTKEY_ALLOWED_SOURCES in the FOG Settings has the address of this computer.\n"
+            echo " * If FOG_HOSTKEY_ALLOWED_SOURCES is set in the FOG Settings, it must include the address of this computer."
+            echo " * If it is empty, leave it empty."
+            echo -e " * The task stays in FOG, and starts again at the next network boot.\n"
             ;;
         *)
             echo -e "\n * The FOG server did not confirm this task, so $1."
