@@ -627,10 +627,6 @@ registered_cases() {
     why=""
     [[ -s $marker && -s $SANDBOX/reboot.calls ]] && ! completed || why="first boot did not stage and remain active"
     next_boot not
-    registered_boot 43
-    run_fwu
-    [[ -s $marker && $(installs) -eq 0 ]] && ! completed || why="${why:+$why; }another task used the marker"
-    next_boot not
     run_fwu
     [[ -s $marker && $(installs) -eq 0 ]] && ! completed || why="${why:+$why; }a boot without the report token used the marker"
     next_boot not
@@ -647,8 +643,76 @@ registered_cases() {
     mkdir -p "$marker"
     run_fwu
     why=""
-    [[ -d $marker && $(installs) -eq 0 && ! -s $SANDBOX/reboot.calls ]] && ! completed || why="malformed marker did not stop the update"
-    note 'registered malformed EFI marker keeps the task active before writes' "$why"
+    [[ -f $marker && $(capsule_installs) -eq 1 && -s $SANDBOX/reboot.calls ]] && ! completed || why="a damaged marker blocked the update"
+    note 'registered: a marker that is not a file is replaced, and the update runs' "$why"
+
+    # A note that nobody comes back for must not block the computer: a canceled
+    # task, an older FOS (no #task line), and a write that was interrupted.
+    local c
+    for c in canceled old interrupted; do
+        reset
+        registered_boot
+        host_windows
+        setcod
+        jq '.Devices |= map(if .Plugin != "uefi_capsule" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+        mkdir -p "${marker%/*}"
+        case $c in
+            canceled) printf '#task 41\n#report \n#confirmed \n#policy \n' > "$marker" ;;
+            old) printf '%s 1.2.4\n' "$CAPSULE_ID" > "$marker" ;;
+            interrupted) printf '#task 42\n' > "$marker.new" ;;
+        esac
+        run_fwu
+        why=""
+        [[ $(capsule_installs) -eq 1 && -s $SANDBOX/reboot.calls && $(head -1 "$marker") == '#task 42' && ! -e $marker.new ]] && ! completed || why="the leftover note blocked the update"
+        next_boot applied
+        registered_boot 42 b
+        run_fwu
+        note "registered: a leftover note ($c) does not block the next task" "$(join_why "$why" "$(registered_checkout complete verified)")"
+    done
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    jq '.Devices |= map(if .Plugin != "uefi_capsule" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    run_fwu
+    why=""
+    FAKE_SCAN_RC=1
+    for c in 1 2; do
+        next_boot not
+        registered_boot
+        run_fwu
+        ! completed || why="${why:+$why; }check $c ended the task"
+    done
+    next_boot not
+    registered_boot
+    run_fwu
+    [[ ! -e $marker ]] || why="${why:+$why; }the note stayed"
+    note 'registered: a result that never becomes clear ends the task at the third check' \
+        "$(join_why "$why" "$(registered_checkout failed '1.2.3 -> 1.2.4' 'not confirmed')")"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    jq '.Devices |= map(if .Plugin != "uefi_capsule" then del(.Releases) else . end)' "$FIX/getdevices.json" > "$FIX/g.tmp" && mv "$FIX/g.tmp" "$FIX/getdevices.json"
+    mkdir -p "${marker%/*/*}"
+    printf 'not a folder' > "${marker%/*}"
+    run_fwu
+    note 'registered: a note that cannot be saved ends the task with the reason' \
+        "$(registered_checkout failed '1.2.3 -> 1.2.4' 'staged, not checked')"
+
+    reset
+    registered_boot
+    host_windows
+    setcod
+    mkdir -p "${marker%/*}"
+    printf '#task 42\n#report %%%%\n' > "$marker"
+    run_fwu
+    why=""
+    [[ $(installs) -eq 0 && ! -e $marker ]] || why="a damaged note flashed again or stayed"
+    note 'registered: a damaged note of this task ends it as failed, with no second flash' \
+        "$(join_why "$why" "$(registered_checkout failed 'could not read its note')")"
 
     reset
     registered_boot
