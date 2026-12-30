@@ -40,7 +40,7 @@ note "a debug task waits for a person" "$(waits yes | cut -d' ' -f1-2)" "read -p
 own=""
 for f in diskdiag firmware fwdbx fwupdate netdiscovery perftest surfacetest; do
     code=$(grep -v '^ *#' "$OVERLAY/bin/fog.$f")
-    grep -E '(^|[^[:alnum:]_.-])read( |$)|Press \[Enter\]' <<< "$code" | grep -Evq 'while .*read|<<<' && own+="$f: own wait "
+    grep -E '(^|[;&|{(]|then|else|do) *(IFS=[^ ]* +)?read( |$)|Press \[Enter\]' <<< "$code" | grep -Evq 'while .*read|<<<' && own+="$f: own wait "
     [[ $(grep -cE '^ *resultPause$' <<< "$code") -eq 1 ]] || own+="$f: no resultPause "
 done
 note "each task uses resultPause, and has no wait of its own" "$own" ""
