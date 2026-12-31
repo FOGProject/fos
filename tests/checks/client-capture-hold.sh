@@ -19,7 +19,7 @@ fog() {
     fi
     [[ $outcome != failed ]]
 }
-poweroff() { echo poweroff; [[ ${powerWorks:-1} == 1 ]]; }
+poweroff() { echo "poweroff $*"; [[ ${powerWorks:-1} == 1 ]]; }
 reboot() { echo reboot; }
 # Stop a hold loop when the fake console closes or poweroff has returned.
 sleep() { exit 42; }
@@ -77,20 +77,20 @@ run 41 failed 1 $'wrong\nretry\n' || result=$?
 [[ $result == 42 ]]
 contains 'Type retry or cancel.'
 contains 'Check the previous task in FOG if its result is uncertain. Start from network boot and choose Capture Image again.'
-contains poweroff
+contains 'poweroff -f'
 noReboot
 
 result=0
 run 41 failed 0 $'cancel\n' || result=$?
 [[ $result == 42 ]]
-contains poweroff
+contains 'poweroff -f'
 contains 'Power-off failed. The computer will stay here.'
 noReboot
 
 result=0
 run 41 failed 1 $'cancel\n' || result=$?
 [[ $result == 42 ]]
-contains poweroff
+contains 'poweroff -f'
 noReboot
 
 sed -n '/^checkin() {/,/^}/p' "$OVERLAY/bin/fog.checkin" > "$SANDBOX/checkin"

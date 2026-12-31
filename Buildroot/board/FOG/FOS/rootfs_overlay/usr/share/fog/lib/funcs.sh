@@ -8049,8 +8049,9 @@ captureFailureHold() {
                 if [[ $answer == retry ]]; then
                     printf 'Check the previous task in FOG if its result is uncertain. Start from network boot and choose Capture Image again.\n'
                 fi
-                if poweroff; then
-                    # BusyBox poweroff can return before init turns power off.
+                # BusyBox init waits for the startup script that runs this
+                # hold. Power off directly so init need not finish startup.
+                if poweroff -f; then
                     while true; do sleep 60; done
                 fi
                 printf 'Power-off failed. The computer will stay here.\n'
