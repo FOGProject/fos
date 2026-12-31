@@ -58,9 +58,16 @@ echo "PASS BIOS profile task FOS wire fixture"
 
 # Run the real init and dispatcher with disks, network and power actions stubbed.
 for script in bin/fog etc/init.d/S99fog; do
-    sed "/^\[\[ ! -h \/dev\//d; s|/usr/share/fog/lib/funcs.sh|$scratch/boot-funcs|; s|/tmp/|$scratch/|g" \
-        "$overlay/$script" >"$scratch/${script##*/}"
-    chmod +x "$scratch/${script##*/}"
+    dispatcher="$scratch/${script##*/}"
+    # Redirect native temp paths before inserting the resolved stub path,
+    # which may itself begin with /tmp/.
+    sed "/^\[\[ ! -h \/dev\//d; s|/tmp/|$scratch/|g; s|^\. /usr/share/fog/lib/funcs.sh$|. \"$scratch/boot-funcs\"|" \
+        "$overlay/$script" >"$dispatcher"
+    if ! grep -Fxq ". \"$scratch/boot-funcs\"" "$dispatcher"; then
+        echo "$script does not source the dispatcher stub in $scratch" >&2
+        exit 1
+    fi
+    chmod +x "$dispatcher"
 done
 cat >"$scratch/boot-funcs" <<'STUB'
 mode=${mode-}
@@ -88,6 +95,7 @@ resolveShutdown() {
     [[ ! -f $fixture_dir/shutdown.fog ]] || read -r shutdown <"$fixture_dir/shutdown.fog"
 }
 STUB
+[[ -r "$scratch/boot-funcs" ]]
 cat >"$scratch/fog.biosprofile" <<'STUB'
 #!/bin/bash
 expected=02:00:00:00:00:01
