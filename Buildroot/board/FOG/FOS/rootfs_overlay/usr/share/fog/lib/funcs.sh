@@ -8293,7 +8293,27 @@ hostNotConfirmed() {
     # Not echo -e: the file can hold a text of the server
     printf '%s\n\n' "$(< /tmp/fog.nohost)"
 }
+# Prints the hardware identity of this computer as post fields, on a boot from
+# USB (fogproject#4645). Such a boot has no boot menu, so the server needs the
+# fields to find the host as the menu does: a network card can belong to another
+# computer. The encoding is the one of the inventory. A network boot prints
+# nothing: the menu has decided its host, on the kernel line. An older server
+# ignores the fields.
+usbIdentity() {
+    [[ ${boottype-} == usb ]] || return 0
+    local field value out=""
+    for field in sysuuid:system-uuid sysserial:system-serial-number \
+        mbserial:baseboard-serial-number caseasset:chassis-asset-tag; do
+        value=$(dmidecode -s "${field#*:}")
+        out+="&${field%%:*}=$(echo ${value,,} | base64 | tr -d '\n')"
+    done
+    printf '%s&memserials=%s' "$out" "$(getMemSerials64)"
+}
 # Fetches this host's key and then its hostinfo reply into /tmp/hinfo.txt.
+#
+# A boot from USB sends usbIdentity() with both requests. When the server finds
+# the host by it, the key reply names the MAC of that host, as after a
+# registration (keepRegisteredMac()), and FOS asks with that one from then on.
 #
 # Shared by the USB boot path in bin/fog and by continueIntoTask(), so the two
 # cannot drift. Leaves the MAC in $hostInfoMac and the system UUID in $sysuuid.
@@ -8329,6 +8349,7 @@ fetchHostInfo() {
     local +x key="" lastkey=""
     local keyrc=0
     local up="" tries=1 try=0 rc=0 admission=0
+    local identity="" head=""
     [[ $2 == *'&firmwarecontent=1'* ]] && admission=1 tries=4
     hostInfoMac=$(hostMacs)
     if [[ $hostInfoMac == none ]]; then
@@ -8339,12 +8360,19 @@ fetchHostInfo() {
     fi
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
+    identity=$(usbIdentity)
+    head="sysuuid=${sysuuid}"
+    [[ -z $identity ]] || head="${identity#&}"
     while [[ $try -lt $tries ]]; do
         try=$((try + 1))
         [[ $try -gt 1 ]] && usleep 2000000
-        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)" "${3-}"
+        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)$identity" "${3-}"
         keyrc=$?
         key="$serverBody"
+        if [[ -n $identity && -n ${serverHostMac-} ]]; then
+            keepRegisteredMac
+            hostInfoMac=$(hostMacs)
+        fi
         if [[ $admission -eq 1 ]]; then
             hostInfoReplied "$serverCurlRc" || continue
             # A key that reached no hostinfo.php is still locked, and the server
@@ -8384,7 +8412,7 @@ fetchHostInfo() {
             umask 077
             # +x: a kernel-line variable of this name is exported, and a local
             # keeps that. This one can hold the token.
-            local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
+            local +x post="${head}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
             local flags=-Ls
             [[ $admission -eq 1 ]] && flags=-fLs
             # On stdin, so the tokens are in no argument list
