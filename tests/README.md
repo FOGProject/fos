@@ -763,6 +763,15 @@ tests/checks/upload-token-kept.sh
                               # the capture ends: the server ends the upload
                               # token then (fogproject#4130). A caller of
                               # fetchHostInfo() that is not in the list fails
+tests/checks/hostinfo-booted-host.sh
+                              # fos#377: every caller of fetchHostInfo() asks
+                              # for the host of the kernel line's mac=, also
+                              # when the network adapter belongs to another
+                              # host with a task. USB, and a line with no valid
+                              # mac=, send the MACs of the network cards. The
+                              # key and hostinfo.php get the same MAC. The
+                              # replies are captured from a real server
+                              # (fixtures/hostinfo-booted-host)
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response

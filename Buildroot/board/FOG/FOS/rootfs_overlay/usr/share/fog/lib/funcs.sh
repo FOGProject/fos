@@ -7820,10 +7820,28 @@ installDebugSshKeys() {
     done <<< "$addrs"
     return 0
 }
+# Prints the MAC of the host that the boot menu selected (fos#377). The menu can
+# find the host by its hardware, and a shared network adapter then belongs to
+# another host. Prints nothing on a USB boot, or when the kernel line has no
+# valid MAC. It reads the kernel line, because a sourced reply can change $mac.
+bootMenuMac() {
+    local word found=""
+    local -a words=()
+    [[ $boottype == usb ]] && return 0
+    read -ra words < /proc/cmdline || :
+    # The last value counts, and an empty one does not, as in the loop at the top
+    for word in "${words[@]}"; do
+        [[ $word == mac=?* ]] && found="${word#mac=}"
+    done
+    [[ $found =~ ^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$ ]] && printf '%s' "$found"
+    return 0
+}
 # Fetches this host's key and then its hostinfo reply into /tmp/hinfo.txt.
 #
 # Shared by the USB boot path in bin/fog and by continueIntoTask(), so the two
 # cannot drift. Leaves the MAC in $hostInfoMac and the system UUID in $sysuuid.
+# That is the MAC of bootMenuMac(), or else the MACs of the network cards. Both
+# requests send the same one.
 #
 # status/hostgetkey.php answers its refusals ("Invalid Tasking", "Host Invalid",
 # "Host token is currently in use") as a 200 with text, so a body is a key only
@@ -7855,7 +7873,8 @@ fetchHostInfo() {
     local keyrc=0
     local up="" tries=1 try=0 rc=0 admission=0
     [[ $2 == *'&firmwarecontent=1'* ]] && admission=1 tries=4
-    hostInfoMac=$(getMACAddresses)
+    hostInfoMac=$(bootMenuMac)
+    [[ -n $hostInfoMac ]] || hostInfoMac=$(getMACAddresses)
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $try -lt $tries ]]; do

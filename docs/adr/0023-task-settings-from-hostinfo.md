@@ -366,6 +366,25 @@ have left one. So `loadTaskInfo()` leaves the marker with the word `boot`, and
 `fog.upload` asks once more. When that request also gets no key, the capture uses
 NFS, as before: a key failure never stops a first capture.
 
+## Amendment: the MAC of the request (fos#377)
+
+The boot menu can find the host by its hardware (`FOG_HOST_IDENTIFY_SMBIOS`).
+The network adapter can then belong to another host. With the MACs of the
+network cards, FOS got the settings, the image and the tokens of that other host.
+
+So `fetchHostInfo()` asks for the host of the `mac=` on the kernel line, which
+the boot menu writes for the host that it selected. The key request and the
+`hostinfo.php` request send the same MAC. `bootMenuMac()` reads it from
+`/proc/cmdline`, because a sourced reply can change `$mac`. A USB boot, and a
+kernel line with no valid MAC (a registration), send the MACs of the network
+cards.
+
+There is no second request with the MACs of the cards when the server refuses
+the MAC of the kernel line. That request could get the task of the other host.
+The kernel line then stands, as for any other failure.
+
+Guarded by `tests/checks/hostinfo-booted-host.sh`.
+
 ## References
 
 - ADR-0011 (boot-time config channel), ADR-0020 (`fogpin=`), ADR-0003 (fail loud).
