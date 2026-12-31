@@ -7377,6 +7377,18 @@ resolveShutdown() {
     return 0
 }
 
+# Returns 0 when S99fog powers the computer off at the end of this boot, for a
+# message that says so before the end (fogproject#4616).
+#
+# S99fog leaves its own two values in the environment. The shutdown= of a script
+# can be another one: the script also reads the reply of a USB boot, or of a task
+# that began later in this boot.
+powersOffAtEnd() {
+    local shutdown="${endShutdown:-$shutdown}" shutdownforced="${endForced:-$shutdownforced}"
+    resolveShutdown
+    [[ $shutdown -eq 1 ]]
+}
+
 rebootConfirmationPrompt() {
     local answer
     [[ -t 0 && -t 1 ]] || return 1
@@ -7429,7 +7441,11 @@ continueIntoTask() {
     rm -f /tmp/hinfo.continue /tmp/fogcontent.vars
     if [[ $(hostMacs) == none ]]; then
         echo " * No task starts in this boot: the FOG server named no host for this registration."
-        echo " * This computer restarts now. If FOG has a task for it, the boot menu starts the task."
+        if powersOffAtEnd; then
+            echo " * This computer powers off now. If FOG has a task for it, the boot menu starts the task at the next network boot."
+        else
+            echo " * This computer restarts now. If FOG has a task for it, the boot menu starts the task."
+        fi
         echo " * Read the message above. If there is none, check the MAC addresses and the serial number of the host in FOG."
         usleep 5000000
         return 0
@@ -8401,7 +8417,11 @@ handleError() {
     if [[ -z $isdebug ]]; then
         echo "##############################################################################"
         echo "#                                                                            #"
-        echo "#                      Computer will reboot in 1 minute                      #"
+        if powersOffAtEnd; then
+            echo "#                    Computer will power off in 1 minute                     #"
+        else
+            echo "#                      Computer will reboot in 1 minute                      #"
+        fi
         echo "#                                                                            #"
         echo "##############################################################################"
         usleep 60000000

@@ -43,6 +43,8 @@ case $isdebug in
         fog.debug
         ;;
     *)
+        # What the decision below starts from, for powersOffAtEnd().
+        export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"
         fog
         # A firmware update that the server queued behind the deploy runs now,
         # before the final action (fogproject#3147).
