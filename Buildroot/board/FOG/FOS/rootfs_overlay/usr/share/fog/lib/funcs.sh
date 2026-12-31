@@ -7283,6 +7283,20 @@ resolveShutdown() {
     return 0
 }
 
+prepareFogRaid() {
+    if [[ $mdraid == true ]]; then
+        mdadm --auto-detect
+        mdadm --assemble --scan
+        mdadm --incremental --run --scan
+    else
+        # Without mdraid=true FOS images the member disks of a native md array.
+        # Release an array started by the kernel's own autodetect.
+        mdadm --stop --scan >/dev/null 2>&1
+        # Allow firmware RAID for a registered host unless it opts out.
+        [[ $mdraid != false ]] && assembleFirmwareRaid
+    fi
+}
+
 rebootConfirmationPrompt() {
     local answer
     [[ -t 0 && -t 1 ]] || return 1

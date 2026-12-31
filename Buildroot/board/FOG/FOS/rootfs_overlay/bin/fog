@@ -13,6 +13,21 @@ if [[ $boottype == usb && ! -z $web ]]; then
     # kernel line.
     clearCmdlineContentNames
 fi
+# Standalone read/compare has no imaging, post-init or credential stage.
+# Return to S99fog for the usual shutdown or reboot, including on failure.
+if [[ $mode == biosprofile ]]; then
+    if [[ -z $type ]] && fog.biosprofile; then
+        if [[ ! -e /tmp/shutdown.fog && $shutdown == [01] ]]; then
+            printf '%s\n' "$shutdown" > /tmp/shutdown.fog
+        fi
+        exit 0
+    fi
+    touch /tmp/fog.error
+    exit 1
+fi
+if [[ $boottype == usb && -n $web && $isdebug != [Yy]* ]]; then
+    prepareFogRaid
+fi
 # Over HTTPS on an HTTPS deploy, else over NFS (funcs.sh, fogproject#2545).
 # The source stays here, at the top level, so a declare in a script is global.
 # The secrets of the scripts (fogproject#2607) are fetched once, then set as

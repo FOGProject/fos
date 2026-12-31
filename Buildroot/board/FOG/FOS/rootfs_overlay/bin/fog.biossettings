@@ -184,7 +184,8 @@ if [[ -n $compare ]]; then
              or ($revision.desired | length) > 512 then error("Invalid BIOS profile") else . end
         | ($report.settings | map(select(.provider == $target.provider))) as $settings
         | ((["thinklmi", "hp-bioscfg", "dell-wmi-sysman"] | index($target.provider) != null)
-            and (["vendor", "model", "variant", "firmware"]
+            and ($report.firmware | validText)
+            and (["vendor", "model", "variant"]
                 | all(. as $key | ($target[$key] | validText) and $target[$key] == $report[$key]))
             and ($settings | group_by(.id) | all(length == 1))) as $targetMatches
         | $revision.desired | with_entries(
@@ -198,7 +199,8 @@ if [[ -n $compare ]]; then
             | .value = {mode: $mode, status: (
                 if $mode == "unmanaged" then "unmanaged"
                 elif ($mode != "required" and $mode != "optional") or ($targetMatches | not) then "unknown"
-                elif $field == null or (accepts($field; $entry.value) | not) then "unsupported"
+                elif $field == null or ($entry.type != null and $field.type != $entry.type)
+                     or (accepts($field; $entry.value) | not) then "unsupported"
                 elif (accepts($field; $field.current) | not) then "unknown"
                 elif $field.current == $entry.value then "match"
                 else "different" end

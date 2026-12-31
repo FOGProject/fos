@@ -16,7 +16,7 @@
 #
 # The fix masks the rule with a gated copy in /etc/udev/rules.d. This check
 # asserts that the mask exists, that the gate comes before any rule that can
-# reach mdadm, and that S99fog releases arrays when mdraid is off. With -b it
+# reach mdadm, and that the boot paths release arrays when mdraid is off. With -b it
 # also proves the copy below the gate still matches the rule mdadm installs,
 # so an mdadm bump cannot leave a stale copy behind.
 
@@ -25,6 +25,8 @@ ROOT="$HERE/../.."
 OVERLAY="$ROOT/Buildroot/board/FOG/FOS/rootfs_overlay"
 RULE="$OVERLAY/etc/udev/rules.d/64-md-raid-assembly.rules"
 S99="$OVERLAY/etc/init.d/S99fog"
+FOG="$OVERLAY/bin/fog"
+FUNCS="$OVERLAY/usr/share/fog/lib/funcs.sh"
 
 build=0
 [[ $1 == -b ]] && build=1
@@ -57,23 +59,33 @@ else
     fail "gate target LABEL=\"md_inc_end\" is missing"
 fi
 
-# 4. S99fog stops kernel-autodetected arrays when mdraid is off.
-if awk '/^if \[\[ \$mdraid == true \]\]/{f=1} f&&/^else/{e=1} e&&/mdadm --stop --scan/{s=1} /^fi/{if(f)exit} END{exit !s}' "$S99"; then
-    pass "S99fog stops arrays when mdraid is not true"
+# 4. The init path and registered USB path share the same preparation.
+if grep -qx '[[:space:]]*prepareFogRaid' "$S99" && grep -qx '[[:space:]]*prepareFogRaid' "$FOG"; then
+    pass "both boot paths call prepareFogRaid"
 else
-    fail "S99fog has no 'mdadm --stop --scan' in the mdraid-off branch"
+    fail "one of the boot paths no longer calls prepareFogRaid"
 fi
 
-# 4b. Intel firmware RAID assembles in that branch, after the stop, unless
-#     mdraid=false (fogproject#2269). After, so the stop cannot release it.
-#     tests/checks/firmware-raid.sh covers what assembleFirmwareRaid does.
-if awk '/^if \[\[ \$mdraid == true \]\]/{f=1} f&&/^else/{e=1} e&&/mdadm --stop --scan/{s=1}
-        s&&/^[[:space:]]*\[\[ \$mdraid != false \]\] && assembleFirmwareRaid$/{a=1}
-        /^fi/{if(f)exit} END{exit !a}' "$S99"; then
-    pass "S99fog assembles Intel firmware RAID after the stop, unless mdraid=false"
-else
-    fail "S99fog has no '[[ \$mdraid != false ]] && assembleFirmwareRaid' after the stop"
-fi
+# Replace the disk operations so this check only records the assembly order.
+source <(sed -n '/^prepareFogRaid() {$/,/^}$/p' "$FUNCS")
+mdadm() { calls+=("mdadm $*"); }
+assembleFirmwareRaid() { calls+=("firmware RAID"); }
+
+check_raid() {
+    local mdraid="$1" description="$2"
+    shift 2
+    local -a calls=()
+    prepareFogRaid
+    if [[ "${calls[*]}" == "$*" && ${#calls[@]} -eq $# ]]; then
+        pass "$description"
+    else
+        fail "$description, got: ${calls[*]}"
+    fi
+}
+
+check_raid true 'mdraid=true assembles native arrays' 'mdadm --auto-detect' 'mdadm --assemble --scan' 'mdadm --incremental --run --scan'
+check_raid false 'mdraid=false releases native arrays and leaves firmware RAID off' 'mdadm --stop --scan'
+check_raid '' 'the default releases native arrays before assembling firmware RAID' 'mdadm --stop --scan' 'firmware RAID'
 
 # 5. Optional: the copy below the gate matches what mdadm installs.
 if [[ $build -eq 1 ]]; then

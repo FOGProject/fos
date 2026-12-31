@@ -8,13 +8,13 @@ reportField=$(reportTokenField)
 [[ -n $reportField ]] || exit 1
 request="mac=$(urlEncode "$mac")&taskid=$fogtaskid$reportField"
 
-callServer "${web}service/Pre_Stage1.php" "$request" 30
-if [[ $serverBody != "##@GO" ]]; then
+if ! callServer "${web}service/Pre_Stage1.php" "$request$(sbStateField)" 30 \
+    || [[ $serverBody != "##@GO" ]]; then
     echo "BIOS profile task could not check in." >&2
     exit 1
 fi
 
-callServer "${web}service/bios-profile.php" "operation=start&$request" 30
+callServer "${web}service/bios-profile.php" "operation=start&$request" 30 || exit 1
 revision=$(jq -er --argjson task "$fogtaskid" '
     select(.task == $task) | .revision | select(type == "number" and . >= 0 and floor == .)
 ' <<< "$serverBody") || {
@@ -28,7 +28,7 @@ else
     observation='{"schema":1,"unsupported":true}'
 fi
 observationField=$(printf '%s' "$observation" | jq -sRr @uri) || exit 1
-callServer "${web}service/bios-profile.php" "operation=result&$request&revision=$revision&observation=$observationField" 60
+callServer "${web}service/bios-profile.php" "operation=result&$request&revision=$revision&observation=$observationField" 60 || exit 1
 if ! jq -e --argjson revision "$revision" '
     .revision == $revision and
     (.status == "observed" or .status == "compared" or .status == "unsupported" or .status == "target-changed")
@@ -36,4 +36,6 @@ if ! jq -e --argjson revision "$revision" '
     echo "The server did not accept the BIOS profile result." >&2
     exit 1
 fi
+[[ $serverShutdown == [01] ]] && printf '%s\n' "$serverShutdown" > /tmp/shutdown.fog
 jq -r '"BIOS profile result: \(.status)", (.settings | to_entries[] | "  \(.key): \(.value.mode), \(.value.status)")' <<< "$serverBody"
+[[ $(jq -r '.status' <<< "$serverBody") == @(observed|compared) ]]

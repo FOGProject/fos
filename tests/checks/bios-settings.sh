@@ -146,7 +146,10 @@ out=$(bash "$BOX/tool" --compare-profile "$BOX/profile.json")
 check "a new read sees the changed live value" '"different"' "$(q '.WakeOnLAN.status')"
 echo N2 > "$BOX/dmi/bios_version"
 out=$(bash "$BOX/tool" --compare-profile "$BOX/profile.json")
-check "different firmware supplies no match" '"unknown"' "$(q '.WakeOnLAN.status')"
+check "a new firmware version retains compatible settings" '"different"' "$(q '.WakeOnLAN.status')"
+echo OtherModel > "$BOX/dmi/product_name"
+out=$(bash "$BOX/tool" --compare-profile "$BOX/profile.json")
+check "a different model is not comparable" '"unknown"' "$(q '.WakeOnLAN.status')"
 echo N1 > "$BOX/dmi/bios_version"
 printf '["invalid mode"]\n' > "$BOX/invalid-profile.json"
 bash "$BOX/tool" --compare-profile "$BOX/invalid-profile.json" >/dev/null 2>&1
