@@ -81,7 +81,8 @@ cat > "$WORK/funcs.sh" <<EOF
 clearScreen() { :; }; displayBanner() { :; }; ensureStorageFamily() { :; }
 getHardDisk() { hd=/dev/zz; }; getAllHardDisks() { disks="/dev/zz"; }; getPartitions() { parts="/dev/zz1"; }
 getSAMLoc() { sam="$WORK/sam"; }; mount() { :; }; umount() { :; }
-wipeDisk() { echo "CHANGE wipe"; }; chntpw() { echo "CHANGE password" >&3; }
+wipeDisk() { echo "CHANGE wipe"; }; chntpw() { echo "CHANGE password" >&3; return 2; }
+hasBitlockerSignature() { return 1; }; fsTypeSetting() { fstype=ntfs; }; ntfs-3g() { :; }
 testdisk() { echo "TOOL testdisk"; }; photorec() { echo "TOOL photorec"; }
 handleError() { echo "REPORT \$1"; exit 1; }
 . "$WORK/lib.sh"
