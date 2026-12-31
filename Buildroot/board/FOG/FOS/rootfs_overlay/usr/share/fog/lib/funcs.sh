@@ -71,6 +71,10 @@ for fogOpt in inherit_errexit interactive_comments shift_verbose sourcepath; do
     fi
 done 2>/dev/null
 unset fogOpt fogShellOpts 2>/dev/null
+# The winuser= of the kernel line as the loop above decoded it, before a reply of
+# the server can change $winuser. The server codes some account names as $'...'
+# (kernelWord()). kernelLineTask() reads this.
+fogLineWinuser="${winuser-}"
 ### If USB Boot device we need a way to get the kernel args properly
 [[ $boottype == usb && -f /tmp/hinfo.txt ]] && . /tmp/hinfo.txt
 # continueIntoTask() writes this file when a registration runs straight into its
@@ -7902,9 +7906,11 @@ kernelLineTask() {
                 found=$((found + 1))
                 [[ $i -gt 0 && ${words[i-1]} == @(irqpoll|mcastrdv=*) ]] && hostname="${words[i]#hostname=}"
                 ;;
-            type=*|img=*|imgid=*|osid=*|mode=*|wipemode=*|winuser=*)
+            type=*|img=*|imgid=*|osid=*|mode=*|wipemode=*)
                 printf -v "${words[i]%%=*}" '%s' "${words[i]#*=}"
                 ;;
+            # The word is coded, the reply of the server is not
+            winuser=*) winuser="${fogLineWinuser-}" ;;
         esac
     done
     [[ $found -eq 1 && -n $hostname ]] || return 1

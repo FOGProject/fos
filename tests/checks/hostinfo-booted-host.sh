@@ -269,6 +269,32 @@ for debug in mode=debug mode=onlydebug MODE=x; do
 done
 unset REPLYDEBUG
 
+# A password reset. The server codes an account name with other characters in the
+# kernel line (kernelWord()), and its reply has the plain name.
+# reset <word on the line> <name in the reply> <runs|stops> <text>
+reset() {
+    { cat "$FIX/selected.txt"
+      printf "[[ -z \$mode ]] && export mode='winpassreset'\n"
+      printf "[[ -z \$winuser ]] && export winuser='%s'\n" "${2//\'/\'\\\'\'}"
+    } > "$SANDBOX/reset.reply"
+    COMPARE="$SANDBOX/reset.reply" run "$NOMAC mode=winpassreset winuser=$1" "$SELECTED" "loadTaskInfo; $GATE"
+    if [[ $3 == runs ]]; then
+        [[ $OUT == *runs ]]
+    else
+        [[ $OUT == *"FOG has another task for the host zz-other now."* && $OUT != *runs* ]]
+    fi
+    check $? 0 "3n. password reset, $4: $3"
+}
+reset "\$'Jon\x20Doe'" 'Jon Doe' runs 'an account with a space'
+reset "\$'Jöel\x20Doe'" 'Jöel Doe' runs 'a letter that is not ASCII'
+reset "\$'Jon\x20O\x27Neil'" "Jon O'Neil" runs 'a quote'
+reset "\$'\x22Jon\x22'" '"Jon"' runs 'double quotes'
+reset "\$'DOM\x5cjon'" 'DOM\jon' runs 'a backslash'
+reset "\$'Jon\x20Doe'" 'Jane Doe' stops 'another account'
+rm -f "$SANDBOX/ran.sub"
+reset "\$'\x24\x28touch\x20ran.sub\x29'" '$(touch ran.sub)' runs 'a name that is a command substitution'
+check "$([[ -e $SANDBOX/ran.sub ]] && echo ran)" '' '3n. and the command does not run'
+
 # Two network cards: an additional MAC of the host, and the primary one of the
 # owner. hostgetkey.php finds the owner by both, man.hostexists.php the host.
 for cards in "$SELECTED|$OWNER" "$OWNER|$SELECTED" "02:45:22:00:00:09|$SELECTED|$OWNER"; do
