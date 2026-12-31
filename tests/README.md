@@ -805,6 +805,14 @@ tests/checks/checkin-no-task.sh
                               # failed connection start the count again. With no
                               # header (an older server) FOS waits without a
                               # limit
+tests/checks/task-id-in-posts.sh
+                              # the task ID in the check-in, the checkout and the
+                              # reports (fogproject#4576). It is the number that
+                              # the server sent for this boot, never the kernel
+                              # line's. With no number, and in a debug task, the
+                              # posts are as before. A task that is gone stops at
+                              # the check-in or the checkout with a clear text
+                              # and sends no error report
 tests/checks/tls-trust.sh
                               # fog.curl, the TLS trust decision on every FOS
                               # call to the FOG server (fos#102, ADR-0020). Runs

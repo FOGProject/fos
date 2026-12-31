@@ -75,6 +75,9 @@ unset fogOpt fogShellOpts 2>/dev/null
 # the server can change $winuser. The server codes some account names as $'...'
 # (kernelWord()). kernelLineTask() reads this.
 fogLineWinuser="${winuser-}"
+# Only a reply of the server names the task of this boot, never the kernel line.
+# The two files below hold the reply. See taskIdField().
+[[ " $(cat /proc/cmdline 2>/dev/null)" == *[[:space:]]fogtaskid=* ]] && unset -v fogtaskid || :
 ### If USB Boot device we need a way to get the kernel args properly
 [[ $boottype == usb && -f /tmp/hinfo.txt ]] && . /tmp/hinfo.txt
 # continueIntoTask() writes this file when a registration runs straight into its
@@ -7163,6 +7166,9 @@ correctVistaMBR() {
 #
 # $1 is the report type, error or warning
 # $2 is the message, as it was passed to the handler
+#
+# The report names its task, so that the server does not take it for a newer task
+# of the same host (fogproject#4576).
 reportToServer() {
     local type="$1"
     local str="$2"
@@ -7173,6 +7179,9 @@ reportToServer() {
     # by its boot token, so the report names the task the same way.
     # curl reads the token from the pipe below, so that it is no argument.
     [[ -n $fogtoken ]] && tokenArg=(--data-urlencode fogtoken@-)
+    local taskField=""
+    taskField=$(taskIdField)
+    [[ -n $taskField ]] && tokenArg+=(--data-urlencode "${taskField#&}")
     local -a transport=()
     serverTransport
     # printf %b first so the "\n" the callers embed in their message becomes a
@@ -7685,6 +7694,18 @@ reportTokenField() {
     [[ $n -eq 1 && $val =~ $re ]] || return 0
     val="${val#*\'}"
     printf '&fogreporttoken=%s' "${val%\'}"
+}
+# Prints "&taskid=<number>", or nothing (fogproject#4576). The number is the task
+# that hostinfo.php answered for in this boot. With it the server refuses the
+# request when another task of the host took its place.
+#
+# Nothing without a number: an older server sends none. Also nothing in a debug
+# task: a person can make a new task in FOG and type "fog" again in the same boot,
+# and the number is then the one of the old task.
+taskIdField() {
+    [[ ${isdebug-} == [Yy]?([Ee][Ss]) || ${mode-} == *debug* ]] && return 0
+    [[ ${fogtaskid-} =~ ^[1-9][0-9]*$ ]] || return 0
+    printf '&taskid=%s' "$fogtaskid"
 }
 # Reads the task settings from the server when the kernel line has taskinfo=1.
 #
@@ -8289,6 +8310,8 @@ resetTerminal() {
 # Prints an error with visible information
 #
 # $1 is the string to inform what went wrong
+# $2 is "noreport" when the task is gone: a server that does not read the task ID
+#    of a report would end the task that took its place (optional)
 handleError() {
     local str="$1"
     local parts=""
@@ -8320,7 +8343,7 @@ handleError() {
     echo "##############################################################################"
     echo "Init Version: $initversion"
     echo -e "$str\n"
-    reportToServer error "$str"
+    [[ ${2-} == noreport ]] || reportToServer error "$str"
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'

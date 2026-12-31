@@ -22,6 +22,9 @@ case $type in
 esac
 # The boot token finds the hostless task of an unregistered or pending host.
 [[ -n $fogtoken ]] && poststring="${poststring}&fogtoken=$fogtoken"
+# So FOS never completes another task of this host (fogproject#4576)
+taskField=$(taskIdField)
+poststring="${poststring}$taskField"
 count=0
 res=""
 dots "Updating Database"
@@ -55,6 +58,7 @@ while [[ $res != "##" ]]; do
     echo
     debugPause
     if [[ $count -ge 10 ]]; then
+        [[ -n $taskField && $serverTask == none ]] && handleError "This task is no longer active in FOG: it was canceled, or FOG has another task for this computer now. FOS finished its work, but FOG did not confirm that the task is complete. Look at the task in FOG. If FOG has another task, it starts at the next network boot. The server answered: $res" noreport
         handleError "Could not complete tasking ($0)\n   Args Passed: $*"
     fi
     let count+=1
