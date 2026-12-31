@@ -17,6 +17,9 @@
 # that the page can say how old it is. The server says in next_s how long to
 # wait: 3 seconds while a person looks at the screen, else 15.
 #
+# Nothing is sent while /tmp/fog.noscreen exists. A script that shows a secret
+# makes that file first, and removes it only after the screen is clear.
+#
 # The report token of the task (fogproject#2549) is the credential. A computer
 # that is not registered has none, and a server older than the route answers
 # 404: in both cases nothing is sent.
@@ -26,6 +29,7 @@ web="$2"
 reportfile="/tmp/fogreport.vars"
 vcsa="/dev/vcsa1"
 tty="/dev/tty1"
+holdfile="/tmp/fog.noscreen"
 keepalivesecs=30
 
 [[ $mac =~ ^[0-9A-Fa-f:|]+$ && -n $web ]] || exit 0
@@ -49,17 +53,20 @@ reportToken() {
 # Prints the answer of the server, then its status code on a line of its own.
 # The body holds the token, so curl reads it from stdin.
 sendScreen() {
-    local size rows cols
+    local size rows cols screen
     local +x token
     token=$(reportToken)
     size=$(stty size 2>/dev/null < "$tty")
     rows=${size% *}
     cols=${size#* }
     [[ -n $token && $rows =~ ^[1-9][0-9]*$ && $cols =~ ^[1-9][0-9]*$ ]] || return 1
+    # The hold is read after the screen: a file that is not there now was not
+    # there when the screen was read, so the secret was not shown yet.
+    screen=$(tail -c +5 "$vcsa" | pigz -c | base64 | tr -d '\n')
+    [[ ! -e $holdfile ]] || return 1
     {
         printf '{"mac":"%s","fogreporttoken":"%s","rows":%d,"cols":%d,"screen":"' "$mac" "$token" "$rows" "$cols"
-        tail -c +5 "$vcsa" | pigz -c | base64 | tr -d '\n'
-        printf '"}'
+        printf '%s"}' "$screen"
     } | fog.curl -Ls --max-time 5 -w '\n%{http_code}' -H 'Content-Type: application/json' \
         --data-binary @- "${web}fos/v1/task/screen" 2>/dev/null
 }
@@ -70,10 +77,11 @@ nextsecs=3
 while :; do
     # Not the first four bytes: the cursor moves when nothing else changes
     sum=$(tail -c +5 "$vcsa" 2>/dev/null | md5sum)
-    if [[ $sum != "$lastsum" || $((SECONDS - lastpost)) -ge $keepalivesecs ]] && answer=$(sendScreen); then
+    if [[ ! -e $holdfile ]] && [[ $sum != "$lastsum" || $((SECONDS - lastpost)) -ge $keepalivesecs ]] && answer=$(sendScreen); then
         code=${answer##*$'\n'}
         # No route, or a debug task
         [[ $code == 404 || $code == 405 || $code == 409 ]] && exit 0
+        nextsecs=15
         if [[ $code == 200 ]]; then
             lastsum="$sum"
             lastpost=$SECONDS
