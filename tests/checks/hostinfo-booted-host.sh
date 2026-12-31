@@ -119,7 +119,9 @@ case $url in
             *) printf 'Invalid token passed for host' > "$out" ;;
         esac
         # The comparing request (no -o), and those with the confirmed cards
-        if [[ $data != sysuuid=45220000-0000-4000-8000-0000000000c3\&* || ( ( -z $body || -f $SANDBOX/tmp/foghost.mac ) && $data != *"&taskinfo=1"* ) ]]; then
+        # A USB boot sends the identity as the inventory does (fogproject#4645)
+        uuid=45220000-0000-4000-8000-0000000000c3
+        if [[ ( $data != sysuuid=$uuid\&* && $data != sysuuid=$(echo $uuid | base64 | tr -d '\n')\&* ) || ( ( -z $body || -f $SANDBOX/tmp/foghost.mac ) && $data != *"&taskinfo=1"* ) ]]; then
             echo "BAD-REQUEST" >> "$SANDBOX/asked"
             printf 'Invalid request' > "$out"
         fi
