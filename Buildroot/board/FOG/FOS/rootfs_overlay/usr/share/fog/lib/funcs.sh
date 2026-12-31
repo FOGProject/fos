@@ -8587,8 +8587,6 @@ handleError() {
     restoreHybridSourceOnError
     # The token must not outlive the task, report or no report.
     contentCleanup
-    # The report token (fogproject#2549) ends with the task too.
-    rm -f /tmp/fogreport.vars
     removeFosSecrets
     echo "##############################################################################"
     echo "#                                                                            #"
@@ -8598,6 +8596,8 @@ handleError() {
     echo "Init Version: $initversion"
     echo -e "$str\n"
     [[ ${2-} == noreport ]] || reportToServer error "$str"
+    # Keep the report token until the terminal report has been sent.
+    rm -f /tmp/fogreport.vars
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'
