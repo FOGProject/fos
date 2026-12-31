@@ -7493,6 +7493,48 @@ confirmIntermediateReboot() {
         sleep 1
     done
 }
+# Prints a text of the server as one line of 300 characters at most. Print the
+# result with printf and never with echo -e: anybody can answer in place of the
+# server.
+#
+# A text with 32 hexadecimal digits in a row can hold a key or a token, for
+# example a key with one digit too many. It is not shown. This looks at the whole
+# text: after the cut, only the first digits of a key can be left.
+#
+# $1 is the text
+serverTextLine() {
+    # +x: see contentRefetch()
+    local +x text="${1//[^[:print:]]/ }"
+    [[ ! $text =~ [[:xdigit:]]{32} ]] || text="an answer that FOS does not know"
+    text="${text:0:300}"
+    [[ -n ${text// /} ]] || text="nothing"
+    printf '%s\n' "$text"
+}
+# Says why no task starts after a registration, and waits so that a person can
+# read it (fos#390).
+#
+# The server refuses the key with one text for two causes: the computer has no
+# task, or FOG_HOSTKEY_ALLOWED_SOURCES does not include its address. FOS cannot
+# know which one it is, so "refused" names both.
+#
+# $1 is the rest of the first line
+# $2 is "refused" when the server refused the key, else empty
+noTaskStarts() {
+    local end="restarts"
+    powersOffAtEnd && end="powers off"
+    printf ' * No task starts in this boot%s\n' "$1"
+    if [[ $2 == refused ]]; then
+        echo " * This is normal when FOG has no task for this computer."
+        echo " * If FOG has a task for it, the boot menu starts it at the next network boot."
+        echo " * To start a task in the same boot, FOG_HOSTKEY_ALLOWED_SOURCES in the FOG settings must be empty or include the address of this computer."
+        printClientAddresses
+    else
+        echo " * If FOG has a task for this computer, the boot menu starts it at the next network boot."
+    fi
+    echo " * This computer $end now."
+    # Not read: a key that was pressed earlier would end the wait at once
+    usleep 10000000
+}
 # Runs the deploy in this session after a registration that asked for one.
 #
 # Registration used to end with a reboot, and the next PXE boot started the
@@ -7505,7 +7547,9 @@ confirmIntermediateReboot() {
 # an old server (no samebootok line), samebootok=0, a key or hostinfo call that
 # fails, and a Secure Boot enrollment that wrote firmware state this boot
 # (sbEnrollWrote=1, set in secureboot-funcs.sh), which only takes effect after a
-# reboot. It always returns 0 so it can never fail a registration.
+# reboot. It always returns 0 so it can never fail a registration. The screen says
+# why no task starts, also after a quick registration that asked for no deploy: FOS
+# cannot tell the two apart (fos#390).
 #
 # The same when the server named no host for this registration (hostMacs()). FOS
 # then asks for nothing, because the cards can belong to another host.
@@ -7514,9 +7558,10 @@ confirmIntermediateReboot() {
 # which also drops hostadpass and hostproductkey. Here mode is cleared as well, so
 # the sub-script does not re-enter registration. Every sub-script reads the file.
 continueIntoTask() {
-    local ok=0
+    local ok=0 why="" noSettingsText=": the FOG server did not send the task settings."
     [[ -z $web ]] && return 0
-    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars
+    # A USB boot can have left a reply in hinfo.txt, with the join password
+    rm -f /tmp/hinfo.txt /tmp/hinfo.continue /tmp/fogcontent.vars
     if [[ $(hostMacs) == none ]]; then
         echo " * No task starts in this boot: the FOG server named no host for this registration."
         if powersOffAtEnd; then
@@ -7530,7 +7575,18 @@ continueIntoTask() {
     fi
     # "strict": a reply that is not a key ends it here. content=1 asks for the
     # HTTPS content values; this reply goes through writeHostInfoOverride().
-    fetchHostInfo strict "&content=1" || { rm -f /tmp/hinfo.txt; return 0; }
+    if ! fetchHostInfo strict "&content=1"; then
+        # Not read: a reply that was cut off can hold the join password.
+        rm -f /tmp/hinfo.txt
+        if [[ $serverBody =~ ^[0-9a-f]{128}$ ]]; then
+            noTaskStarts "$noSettingsText"
+        elif [[ -n $serverReason ]]; then
+            noTaskStarts ": $serverReason"
+        else
+            noTaskStarts ". The FOG server answered: $(serverTextLine "$serverBody")" refused
+        fi
+        return 0
+    fi
     # Matched as a whole line and never sourced: an error body is not shell.
     if grep -Fxq "[[ -z \$samebootok ]] && export samebootok='1'" /tmp/hinfo.txt \
         && [[ ${sbEnrollWrote:-0} -eq 0 ]]; then
@@ -7538,9 +7594,17 @@ continueIntoTask() {
         echo "export mode=" >> /tmp/hinfo.continue
         deployEndSettings
         ok=1
+    elif grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+        echo " * FOG has a task for this computer. It starts at the next network boot."
+    elif grep -Fq ']] && export ' /tmp/hinfo.txt; then
+        # Settings, so the text can hold the join password
+        why="$noSettingsText"
+    else
+        why=". The FOG server answered: $(serverTextLine "$(tr -d '\0' < /tmp/hinfo.txt)")"
     fi
     # The reply is no longer needed, and it can hold the join password.
     rm -f /tmp/hinfo.txt
+    [[ -z $why ]] || noTaskStarts "$why"
     # A registration that runs on into a deploy has a task now, so it fetches
     # the secrets here (fogproject#2607); bin/fog ran before it had one.
     [[ $ok -eq 1 ]] && { fetchFosSecrets; fog.download; }
