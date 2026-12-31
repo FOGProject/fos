@@ -1,5 +1,6 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
+prepareImagePostDownload
 # A multicast deploy runs the firmware updates before fog.checkin, which joins
 # its session (fogproject#3147): a host that joined cannot reboot for a capsule
 # and join again. Such a deploy has fwfirst=mc, which an older FOS ignores.
@@ -106,7 +107,7 @@ esac
 # /tmp/fogscripts is outside /tmp/fogcontent.*, so contentCleanup keeps it.
 # completeTasking() in funcs.sh holds the same /tmp/fogscripts literal: change
 # both together.
-if fosScriptsFromServer; then
+if [[ $imagePostDownloadReady != 1 ]] && fosScriptsFromServer; then
     fetchFosScripts postdownload /tmp/fogscripts
 fi
 # NFS deploy: mount the share before the restore, as always.

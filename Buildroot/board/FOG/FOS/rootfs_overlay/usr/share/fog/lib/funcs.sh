@@ -4110,6 +4110,7 @@ fetchFosScripts() {
     local base="$2"
     local list="/tmp/fosscripts.list"
     local url="${web}service/fosscripts.php"
+    local owner=""
     local rc=0
     local code=""
     local want=""
@@ -4124,10 +4125,11 @@ fetchFosScripts() {
         postdownload) want=postdownloadscripts ;;
         *) handleError "Unknown script tree $tree (${FUNCNAME[0]})\n   Args Passed: $*" ;;
     esac
+    [[ $tree != postdownload || ${imagePostDownloadStaging:-0} != 1 ]] || owner="&owner=$imagePostDownloadOwner"
     fosScriptsDir=""
     rm -f "$list"
     # The listing is capped at 1 MiB.
-    code=$(fog.curl --strict -s --max-filesize 1048576 -o "$list" -w '%{http_code}' "$url?op=scripts&tree=$tree&group=$fosscripts")
+    code=$(fog.curl --strict -s --max-filesize 1048576 -o "$list" -w '%{http_code}' "$url?op=scripts&tree=$tree&group=$fosscripts$owner")
     rc=$?
     if [[ $rc -eq 2 ]]; then
         fosScriptsFail "$tree" "no request was sent: the TLS key of the FOG server cannot be checked" "$fixtls"
@@ -4148,6 +4150,9 @@ fetchFosScripts() {
     jq -e --arg w "$want" '.dir == $w' "$list" >/dev/null 2>&1 || fosScriptsFail "$tree" "the listing names a folder that is not the $tree scripts folder" "$fixserver"
     contentPathsOk "$list" || fosScriptsFail "$tree" "the listing names a path that is not a plain relative path" "$fixserver"
     jq -e "$okcaps" "$list" >/dev/null 2>&1 || fosScriptsFail "$tree" "the scripts are over a cap (1000 files, 16 MiB per file, 64 MiB in total)" "Remove files from the script set."
+    if [[ $tree == postdownload && ${imagePostDownloadStaging:-0} == 1 ]]; then
+        imagePostDownloadFiles "$list"
+    fi
     records=$(jq -r '.files[] | [(.path | @base64), (.size | tostring), .sha256] | join(" ")' "$list")
     rm -f "$list"
     fosScriptsDir="$base/$want"
@@ -4171,7 +4176,7 @@ fetchFosScripts() {
             : > "$fosScriptsDir/$rel" || fosScriptsFail "$tree" "could not stage the script $rel" "Restart the task."
         else
             enc=$(jq -rn --arg p "$rel" '$p | @uri')
-            code=$(fog.curl --strict -s --max-filesize "$size" -o "$fosScriptsDir/$rel" -w '%{http_code}' "$url?op=script&tree=$tree&group=$fosscripts&path=$enc")
+            code=$(fog.curl --strict -s --max-filesize "$size" -o "$fosScriptsDir/$rel" -w '%{http_code}' "$url?op=script&tree=$tree&group=$fosscripts$owner&path=$enc")
             rc=$?
             if [[ $rc -ne 0 || $code != 200 ]]; then
                 fosScriptsFail "$tree" "could not fetch the script $rel (curl exit $rc, HTTP $code)" "$fixserver"
@@ -4185,6 +4190,94 @@ fetchFosScripts() {
         chmod 755 "$fosScriptsDir/$rel" || fosScriptsFail "$tree" "could not set the mode of the script $rel" "Restart the task."
     done 3<<< "$records"
     return 0
+}
+
+# The plan fixes names and order. The existing tree listing supplies the sizes
+# and hashes for this boot, both for staging and for the check after the dispatcher.
+imagePostDownloadFiles() {
+    local listing="$1"
+    local file="/tmp/fog-image-post-download/files"
+    local name=""
+    while IFS= read -r name; do
+        jq -er --arg name "$name" '
+            [.files[] | select(.path == $name)] |
+            if length == 1 then .[0] | [.path, .size, .sha256] | @tsv else error("missing script") end
+        ' "$listing" >> "$file" || handleError "Required image script $name is unavailable in storage group $fosscripts"
+    done < /tmp/fog-image-post-download/names
+}
+
+prepareImagePostDownload() {
+    contentNamePlain imagePostDownloadReady &&
+        contentNamePlain imagePostDownloadStaging &&
+        contentNamePlain imagePostDownloadOwner &&
+        contentNamePlain imagepostdownload allowx ||
+        handleError "Invalid image post-download settings"
+    imagePostDownloadReady=0
+    imagePostDownloadStaging=0
+    [[ -v imagepostdownload ]] || return 0
+    [[ $imagepostdownload == 1 ]] || handleError "Unsupported image post-download protocol. Update FOS."
+    fosScriptsFromServer || handleError "Image post-download scripts require the server script store"
+
+    local dir="/tmp/fog-image-post-download"
+    local +x request="" proof=""
+    local code=""
+    (umask 077; mkdir "$dir") || handleError "Could not create the image post-download staging directory"
+    proof="$(reportTokenField)"
+    if [[ -n ${fogtoken:-} ]]; then
+        [[ $fogtoken =~ ^[0-9a-f]{64}$ ]] || handleError "Invalid image deployment boot token"
+        proof="${proof}&fogtoken=$fogtoken"
+    fi
+    [[ -n $proof ]] || handleError "Image post-download scripts require an authorized deployment task"
+    request="mac=$mac$(taskIdField down)$proof"
+    code=$(printf '%s' "$request" | fog.curl --strict -s --max-filesize 1048576 \
+        -o "$dir/plan" -w '%{http_code}' --data-binary @- "${web}service/imagepostdownload.php") ||
+        handleError "Could not fetch the image post-download plan"
+    [[ $code == 200 ]] || handleError "The server refused the image post-download plan (HTTP $code)"
+    jq -e --arg group "$fosscripts" '
+        .version == 1 and (.group | tostring) == $group and
+        (.owner | type == "number" and . > 0 and . == floor and . <= 2147483647) and
+        (.names | type == "array" and length > 0 and length <= 1000 and
+            length == (unique | length) and
+            all(.[]; type == "string" and test("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\\z") and
+                (contains("..") | not) and . != "fog.postdownload"))
+    ' "$dir/plan" >/dev/null || handleError "Invalid image post-download plan for storage group $fosscripts"
+    imagePostDownloadOwner=$(jq -er '.owner' "$dir/plan") || handleError "Could not read the image script owner"
+    jq -r '.names[]' "$dir/plan" > "$dir/names" || handleError "Could not stage the image script list"
+    imagePostDownloadStaging=1
+    fetchFosScripts postdownload /tmp/fogscripts
+    imagePostDownloadStaging=0
+    imagePostDownloadReady=1
+}
+
+imagePostDownloadField() {
+    [[ ${imagePostDownloadReady:-0} == 1 ]] || return 0
+    printf '&imagepostdownload=1&imagepostdownloadgroup=%s&imagepostdownloadowner=%s%s' \
+        "$fosscripts" "$imagePostDownloadOwner" "$(reportTokenField)"
+}
+
+runImagePostDownload() {
+    [[ ${imagePostDownloadReady:-0} == 1 ]] || return 0
+    local name="" size="" sha="" actual="" bytes="" script="" rc=0
+    local stage="/tmp/fog-image-post-download/files"
+    [[ -s $stage && ! -L $stage ]] || handleError "The staged image post-download list is missing after restore"
+    while IFS=$'\t' read -r -u 3 name size sha; do
+        script="/tmp/fogscripts/postdownloadscripts/$name"
+        [[ -f $script && ! -L $script ]] || handleError "Image script $name is missing after restore"
+        read -r actual _ <<< "$(sha256sum "$script")"
+        bytes=$(wc -c < "$script")
+        [[ $actual == "$sha" && $bytes -eq $size ]] ||
+            handleError "Image script $name differs from the verified listing after restore"
+        echo " * Running image post-download script $name"
+        rc=0
+        # A separate Bash keeps exits and shell variables local to the script.
+        # Root scripts have the same trust as the group dispatcher.
+        env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
+            "postdownpath=/tmp/fogscripts/postdownloadscripts/" \
+            "img=$img" "imgid=$imgid" "hostname=$hostname" "hd=$hd" "disks=$disks" \
+            "restoredParts=$restoredParts" "osid=$osid" "osfamily=$osfamily" \
+            /bin/bash "$script" </dev/null 3<&- || rc=$?
+        [[ $rc -eq 0 ]] || handleError "Image post-download script $name failed (exit $rc); the image was already restored"
+    done 3< "$stage"
 }
 # Prepares the post-init scripts for bin/fog, which sources
 # ${postinitpath}fog.postinit at its top level when this returns 0. A source
@@ -7085,6 +7178,7 @@ completeTasking() {
                 . ${postdownpath}fog.postdownload
             fi
             removeFosSecrets
+            runImagePostDownload
             # A hostless run with a boot token is a real task on the server, so
             # it still has to complete there. Without a token there is nothing
             # to complete against.
@@ -7207,7 +7301,13 @@ reportToServer() {
 # HTTPS with a certificate that verifies. Every other task is as before.
 serverTransport() {
     case ${fwmaintenance-} in
-        '') transport=(-Ls) ;;
+        '')
+            if [[ ${imagePostDownloadReady:-0} == 1 ]]; then
+                transport=(--strict -s)
+            else
+                transport=(-Ls)
+            fi
+            ;;
         update|verify) transport=(--strict --proto '=https' -s) ;;
         *) transport=(-s) ;;
     esac
