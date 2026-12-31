@@ -788,7 +788,17 @@ tests/checks/usb-boot-refusal.sh
                               # is removed. With no mode and no type, bin/fog
                               # stops and shows the text of the server, or that
                               # it did not answer. With a mode (the registration
-                              # entries of the USB menu), its script runs
+                              # entries of the USB menu), its script runs.
+                              # Also the end of a USB boot (fos#388): the
+                              # shipped S99fog starts the shipped bin/fog. The
+                              # computer powers off or restarts as the reply
+                              # says, also after an error, and the box says the
+                              # same. A debug task opens the debug shell, and
+                              # each "fog" typed there with a clean environment
+                              # starts the task. shutdown= on the kernel line
+                              # wins, a mode= there means that the reply does
+                              # not count, and a host description or a wrong
+                              # value is never a setting
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response
@@ -873,6 +883,10 @@ tests/checks/register-continue.sh
                               # the MAC in X-FOG-Host-MAC (fogproject#4550):
                               # no header means the network cards, and any other
                               # value means no task in this boot.
+                              # S99fog ends that boot with the shutdown
+                              # settings of the deploy only (fos#388), not with
+                              # those of the kernel line, also when the deploy
+                              # or a firmware update behind it fails.
                               # Also
                               # loadTaskInfo (ADR-0023): with taskinfo=1 on a
                               # non-USB boot the task settings from hostinfo.php

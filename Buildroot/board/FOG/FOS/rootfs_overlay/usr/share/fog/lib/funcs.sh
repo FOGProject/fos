@@ -7382,11 +7382,89 @@ resolveShutdown() {
 #
 # S99fog leaves its own two values in the environment. The shutdown= of a script
 # can be another one: the script also reads the reply of a USB boot, or of a task
-# that began later in this boot.
+# that began later in this boot. usbEndSettings() and deployEndSettings() set the
+# two again when S99fog will read other values from /tmp/hinfo.end.
 powersOffAtEnd() {
     local shutdown="${endShutdown:-$shutdown}" shutdownforced="${endForced:-$shutdownforced}"
     resolveShutdown
     [[ $shutdown -eq 1 ]]
+}
+# A USB boot, and a deploy after a registration, get their task in a child process
+# of S99fog, so S99fog does not have its shutdown and debug settings. The next
+# functions give them to it in /tmp/hinfo.end (fos#388, ADR-0023).
+#
+# The file holds only the lines shutdown=0 or 1, shutdownforced=0 or 1 and
+# isdebug=1. It is read line by line and never sourced. S99fog removes an old one
+# before it starts fog.
+#
+# Prints shutdown, shutdownforced and isdebug, each on a line, when the reply asks
+# for it. The reply is read as data: any other value counts as not there.
+#
+# $1 is the reply file
+endSettingsIn() {
+    local line
+    while IFS= read -r line; do
+        case $line in
+            "export shutdown='1'") echo shutdown ;;
+            "export shutdownforced='1'") echo shutdownforced ;;
+            "export isdebug='"[Yy]"'"|"export isdebug='"[Yy][Ee][Ss]"'") echo isdebug ;;
+        esac
+    done < <(hostInfoStatements split /dev/null "$1")
+}
+# Writes the lines on stdin to /tmp/hinfo.end, in place of an older file.
+writeEndSettings() {
+    rm -f /tmp/hinfo.end
+    (umask 077; cat > /tmp/hinfo.end)
+}
+# Returns 0 when the task of this USB boot is a debug task. The line stays until
+# the computer restarts, so it also tells bin/fog that a person typed "fog" in the
+# debug shell.
+usbDebugTask() {
+    grep -Fxqs 'isdebug=1' /tmp/hinfo.end
+}
+# Keeps what the reply of a USB boot asks for. bin/fog runs it before it sources
+# the reply, so a name that is set here is on the kernel line. The kernel line
+# wins, as it does when the reply is sourced.
+usbEndSettings() {
+    local name lines=""
+    export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"
+    for name in $(endSettingsIn /tmp/hinfo.txt); do
+        [[ -z ${!name} ]] || continue
+        lines+="$name=1"$'\n'
+        case $name in
+            shutdown) endShutdown=1 ;;
+            shutdownforced) endForced=1 ;;
+        esac
+    done
+    [[ -z $lines ]] || printf '%s' "$lines" | writeEndSettings
+}
+# Keeps the shutdown settings of a deploy that starts after a registration. Both
+# lines are always there, so nothing older counts: not the kernel line, and not an
+# older file.
+deployEndSettings() {
+    local name
+    export endShutdown=0 endForced=0
+    for name in $(endSettingsIn /tmp/hinfo.txt); do
+        case $name in
+            shutdown) endShutdown=1 ;;
+            shutdownforced) endForced=1 ;;
+        esac
+    done
+    # In the debug shell S99fog has ended, and the isdebug line has to stay
+    usbDebugTask && return 0
+    printf 'shutdown=%s\nshutdownforced=%s\n' "$endShutdown" "$endForced" | writeEndSettings
+}
+# Sets $shutdown and $shutdownforced from /tmp/hinfo.end. A name with no line keeps
+# its value.
+readEndSettings() {
+    local line
+    [[ -f /tmp/hinfo.end ]] || return 0
+    while IFS= read -r line; do
+        case $line in
+            shutdown=[01]) shutdown="${line#*=}" ;;
+            shutdownforced=[01]) shutdownforced="${line#*=}" ;;
+        esac
+    done < /tmp/hinfo.end
 }
 
 rebootConfirmationPrompt() {
@@ -7458,6 +7536,7 @@ continueIntoTask() {
         && [[ ${sbEnrollWrote:-0} -eq 0 ]]; then
         writeHostInfoOverride
         echo "export mode=" >> /tmp/hinfo.continue
+        deployEndSettings
         ok=1
     fi
     # The reply is no longer needed, and it can hold the join password.
