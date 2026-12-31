@@ -89,7 +89,7 @@ host() {
 }
 case $url in
     */status/hostgetkey.php)
-        mac=$(base64 -d <<< "${data#mac=}")
+        mac=${data#mac=}; mac=$(base64 -d <<< "${mac%%&*}")
         echo "key $mac" >> "$SANDBOX/asked"
         # A key is in use for the first $BUSY requests, or always. The text is in
         # the language of the server.
@@ -133,7 +133,7 @@ case $url in
     */service/man.hostexists.php)
         # $NOREG: registration is off. $SAYS: the sentence of 1.7.0, 1.8.1 and
         # 1.9 in the language of the server
-        mac=$(base64 -d <<< "${data#mac=}")
+        mac=${data#mac=}; mac=$(base64 -d <<< "${mac%%&*}")
         echo "name $mac" >> "$SANDBOX/asked"
         [[ -z $SERVERDOWN ]] || exit 7
         first=$(host "${mac%%|*}")
