@@ -320,7 +320,7 @@ note "15. fetchHostInfo writes the reply 0600, replacing a looser file" "$err"
 # The block is cut out of bin/fog by its braces, so the shipped lines run. Its
 # own refusal handling stays what it was: it prints a message and carries on.
 USBBLOCK=$(awk '/^if \[\[ \$boottype == usb/ {on=1} on {print} on && /^fi$/ {exit}' "$REPO_BIN/fog" \
-    | sed "s#/tmp/hinfo\\.#$SANDBOX/hinfo.#g")
+    | sed -e "s#/tmp/hinfo\\.#$SANDBOX/hinfo.#g" -e "s#/tmp/fog\\.nohost#$SANDBOX/fog.nohost#g")
 [[ -n $USBBLOCK ]] || { echo "FAIL: no USB block in bin/fog"; exit 1; }
 usb() {
     # $1 = key reply
