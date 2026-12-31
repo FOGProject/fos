@@ -394,19 +394,25 @@ MACs of the cards and compares the reply with the kernel line
 
 - `hostname=` identifies the host, because a host name is unique in FOG. The
   server writes it on the line of 1.7, 1.8 and 1.9.
-- `type`, `mode`, `wipemode`, `img`, `imgid` and `osid` identify the task and its
-  image. `storage` identifies neither: the node can change.
+- `type`, `mode`, `wipemode`, `winuser`, `img`, `imgid` and `osid` identify the
+  task and its image. `storage` identifies neither: the node can change. The
+  `mode=debug` of an administrator does not count: the reply has `isdebug=yes` in
+  its place.
 
 Each `hostinfo.php` request ends the tokens of the task, also when it asks for
-none. So FOS first asks `man.hostexists.php` for the name of the host, which
-changes nothing. When the name is another one, FOS asks nothing more, and a task
-that runs on the other host keeps its tokens. When registration is off, the
-server sends no name. Then the reply of `hostinfo.php` alone decides, and the
-other host loses its tokens, as before this change.
+none. So FOS first asks `man.hostexists.php` for the name of the host of each
+card (`cardsOfHost()`), which changes nothing. Each card is a request of its own,
+because that page looks at the first MAC before the others. From then on FOS
+uses only the cards of the host on the kernel line. When there is none, FOS asks
+nothing more, and a task that runs on another host keeps its tokens. The answers
+are in the language of the server, so FOS compares only the name, and it asks for
+a key until it gets one, 26 times. When registration is off, the server sends no
+name. Then the reply of `hostinfo.php` alone decides, and the other host loses
+its tokens, as before this change.
 
-If everything is the same, FOS makes the normal request with the MACs of the
-cards. If not, or when the server gives no answer, FOS does not run the task and
-says why on the screen. The same holds for a `mac=` that is not valid, or when two
+If everything is the same, FOS makes the normal request with the MACs of these
+cards. If not, or when the server gives no answer, FOS does not run the task. The
+screen says why, and what the administrator does for that cause. The same holds for a `mac=` that is not valid, or when two
 are possible. A line with no `hostname=`, or with a second one from an
 administrator, does not identify the host, so the task does not run.
 
@@ -420,6 +426,24 @@ the MAC of the kernel line. That request could get the task of the other host.
 The kernel line then stands, as for any other failure.
 
 Guarded by `tests/checks/hostinfo-booted-host.sh`.
+
+## Amendment: the MAC after a registration (fogproject#4550)
+
+A registration has no kernel line with the MAC of the host. The network card can
+belong to another host, and `continueIntoTask()` then ran the deploy of that one.
+
+The server names the host in the `X-FOG-Host-MAC` header of its answer to
+`service/auto.register.php`. `keepRegisteredMac()` puts the MAC in
+`/tmp/foghost.mac`, and each later request of this boot uses it. The value is
+`none` when the server found no host by a MAC that FOS sent. FOS then asks for no
+task and restarts, and the boot menu selects the host. A value that is not one MAC
+counts as `none`.
+
+It is a header and not a line of the body, because an earlier FOS prints each
+line of the body that it does not know. An earlier FOS does not read the header.
+A server that does not send it gets the MACs of the network cards, as before.
+
+Guarded by `tests/checks/register-continue.sh`.
 
 ## References
 
