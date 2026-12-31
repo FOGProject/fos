@@ -770,9 +770,12 @@ tests/checks/hostinfo-booted-host.sh
                               # host with a task, and when an administrator
                               # added a mac= to the line (iPXE and U-Boot). USB
                               # and a registration send the MACs of the network
-                              # cards. A task boot whose line does not name one
-                              # host asks for none. The key, hostinfo.php and
-                              # the inventory of a deploy get the same MAC. The
+                              # cards. A task boot whose line has no valid MAC
+                              # asks with the cards, and runs only when the
+                              # reply is for the host and the task of the line
+                              # (lines and replies of 1.7.0, 1.8.1 and 1.9). The
+                              # key, hostinfo.php, the inventory of a deploy and
+                              # each post get the same MAC. The
                               # replies are captured from a real server
                               # (fixtures/hostinfo-booted-host)
 tests/checks/shutdown-at-checkout.sh

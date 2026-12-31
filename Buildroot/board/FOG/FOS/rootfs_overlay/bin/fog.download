@@ -115,8 +115,9 @@ if [[ $contentDeploy == 0 ]]; then
     . /bin/fog.checkmount
 fi
 origmac=$mac
-# The host of the report token, which the inventory carries too (fos#377)
-mac=$(hostMacs | base64)
+# Only when no mac= came from the server. fog.inventory reads funcs.sh again,
+# which gives $mac the host of the report token on a task boot (fos#377).
+mac=$(getMACAddresses | base64)
 . /bin/fog.inventory "true"
 mac="$origmac"
 origmac=""
