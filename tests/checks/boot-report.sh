@@ -9,7 +9,7 @@
 # tool the sandbox does not have is missing for real, and no case can reach a
 # disk or the network of this computer. The "drive" a mount gives is a folder.
 #
-# BOOTDIAG=, S40NETWORK= and S99FOG= read another copy of a script. They are how
+# BOOTDIAG=, S40NETWORK=, S99FOG= and FOGBIN= read another copy of a script. They are how
 # this harness was made to fail with a deliberately broken script.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +17,7 @@ OVERLAY="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
 SCRIPT="${BOOTDIAG:-$OVERLAY/bin/fog.bootdiag}"
 NET="${S40NETWORK:-$OVERLAY/etc/init.d/S40network}"
 S99="${S99FOG:-$OVERLAY/etc/init.d/S99fog}"
+FOGBIN="${FOGBIN:-$OVERLAY/bin/fog}"
 [[ -f $SCRIPT && -f $NET && -f $S99 ]] || { echo "ERROR: cannot find fog.bootdiag, S40network or S99fog" >&2; exit 2; }
 
 SANDBOX="$(mktemp -d)" || exit 1
@@ -92,6 +93,7 @@ cat > "$SANDBOX/dmesg.txt" <<EOF
 [    2.600000] IPv6: fe80::5054:ff:feab:cdef and 2001:db8:1:2:3:4:5:6 and ::1
 [    2.350000] r8152 3-1:1.0 wlx00e04c112233: a card that has gone again
 [    2.650000] scsi: disk id S4EWNX0DISKSERIAL ready
+[    2.660000] nvme nvme0: namespace eui 0025385b21404321
 [    2.700000] pci 0000:00:14.0: [8086:a0ed] type 00 at 12:34:56
 [   13.000000] irq 9: nobody cared (try booting with the "irqpoll" option)
 EOF
@@ -102,7 +104,7 @@ printf '\031\050\000\000' > "$SANDBOX/dev/vcsa1"
 
 # --- the doubles ------------------------------------------------------------
 
-for tool in awk cat head tr date timeout readlink od fold mktemp rmdir rm sync cmp; do
+for tool in awk sed cat head tr date timeout readlink od fold mktemp rmdir rm sync cmp; do
     real=$(command -v "$tool") || { echo "ERROR: $tool is not on this computer" >&2; exit 2; }
     ln -s "$real" "$BIN/$tool"
 done
@@ -157,6 +159,7 @@ EOF
 double lsblk <<'EOF'
 case "$*" in
     "-dno SERIAL") echo "S4EWNX0DISKSERIAL" ;;
+    "-dno WWN") echo "eui.0025385b21404321" ;;
     "-dpno NAME,TRAN")
         printf '%s\n' "/dev/sda sata" "/dev/nvme0n1 nvme" "/dev/sdb usb" "/dev/sdc usb" ;;
     "-pPno NAME,SIZE,FSTYPE,LABEL,TYPE "*)
@@ -274,6 +277,7 @@ has "$USBSERIAL" && why="$why USB serial from sysfs;"
 has "ZZTOPSERIAL9" && why="$why SerialNumber: in dmesg;"
 has "000001000000" && why="$why numeric SerialNumber:;"
 has "S4EWNX0DISKSERIAL" && why="$why disk serial from lsblk;"
+has "0025385b21404321" && why="$why unique ID of a disk;"
 has "SerialNumber: (serial)" || why="$why no (serial) mark;"
 has "SerialNumber: 0000:00:14.0" || why="$why a root hub lost its PCI address;"
 note "serial numbers are masked, a PCI address is not" "$why"
@@ -506,10 +510,19 @@ done
 got=$(s99 mode=down)
 note "another mode goes on as before" "$([[ $got == *loadTaskInfo*mdadm*fog* && $got != *bootdiag* ]] || echo "$got")"
 
+# A person can type "fog" in the shell of the report. It asks the server nothing.
+for name in fetchHostInfo usbDebugTask hostNotConfirmed fetchFosSecrets preparePostInitScripts finishPostInitScripts removeFosSecrets; do
+    echo "$name() { echo $name >> '$S99BOX/log'; return 1; }"
+done >> "$S99BOX/funcs.sh"
+sed -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $S99BOX/funcs.sh#" "$FOGBIN" > "$S99BOX/fog-under-test"
+rm -f "$S99BOX/log"
+env -i PATH="$S99BOX/bin:$PATH" mode=bootdiag boottype=usb web=http://192.168.1.2/fog/ \
+    "$BASH_BIN" "$S99BOX/fog-under-test" </dev/null >/dev/null 2>&1
+got=$(tr '\n' ' ' < "$S99BOX/log")
 why=""
-grep -A1 -E '^\s+bootdiag\)' "$OVERLAY/bin/fog" | grep -q 'fog.bootdiag$' || why="bin/fog has no bootdiag arm"
+[[ $got == "fog.bootdiag " ]] || why="$got"
 [[ -x $OVERLAY/bin/fog.bootdiag ]] || why="$why; fog.bootdiag is not executable"
-note "bin/fog dispatches mode=bootdiag to an executable fog.bootdiag" "$why"
+note "a typed fog runs only the report" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

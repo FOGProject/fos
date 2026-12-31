@@ -156,6 +156,8 @@ knownSerials() {
         [[ -r $file ]] && cat "$file" 2>/dev/null
     done
     lsblk -dno SERIAL 2>/dev/null
+    # The unique ID of a disk. The kernel log can have it without the prefix.
+    lsblk -dno WWN 2>/dev/null | sed -E 's/^[[:space:]]*(0x|eui\.|naa\.|uuid\.|nvme\.)?//'
 }
 
 knownUUIDs() {
