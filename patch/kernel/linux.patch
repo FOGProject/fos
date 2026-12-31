@@ -1385,13 +1385,13 @@ finds no network with a TP-Link UE330 unless "irqpoll" is set
 
 Mainline commit 464349a58944 ("ACPI: EC: Honor DSDT GPE on Lenovo Ice Lake
 (*IIL*) laptops", Gabriel Monteiro de Souza), marked for stable and not in
-6.18.71. It widens the entry of the Yoga S740-14IIL, which 6.18 does not
+7.3.11. It widens the entry of the Yoga S740-14IIL, which 7.3.11 does not
 have, so here it is a new entry. Remove this part when the pinned kernel
 has it.
 
 --- a/drivers/acpi/ec.c
 +++ b/drivers/acpi/ec.c
-@@ -2014,6 +2014,17 @@
+@@ -2009,6 +2009,17 @@
  	},
  	{
  		/*
