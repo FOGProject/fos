@@ -75,6 +75,9 @@ unset fogOpt fogShellOpts 2>/dev/null
 # the server can change $winuser. The server codes some account names as $'...'
 # (kernelWord()). kernelLineTask() reads this.
 fogLineWinuser="${winuser-}"
+# Only a reply of the server names the task of this boot, never the kernel line.
+# The two files below hold the reply. See taskIdField().
+[[ " $(cat /proc/cmdline 2>/dev/null)" == *[[:space:]]fogtaskid=* ]] && unset -v fogtaskid || :
 ### If USB Boot device we need a way to get the kernel args properly
 [[ $boottype == usb && -f /tmp/hinfo.txt ]] && . /tmp/hinfo.txt
 # continueIntoTask() writes this file when a registration runs straight into its
@@ -7175,6 +7178,9 @@ correctVistaMBR() {
 #
 # $1 is the report type, error or warning
 # $2 is the message, as it was passed to the handler
+#
+# The report names its task, so that the server does not take it for a newer task
+# of the same host (fogproject#4576).
 reportToServer() {
     local type="$1"
     local str="$2"
@@ -7185,6 +7191,9 @@ reportToServer() {
     # by its boot token, so the report names the task the same way.
     # curl reads the token from the pipe below, so that it is no argument.
     [[ -n $fogtoken ]] && tokenArg=(--data-urlencode fogtoken@-)
+    local taskField=""
+    taskField=$(taskIdField)
+    [[ -n $taskField ]] && tokenArg+=(--data-urlencode "${taskField#&}")
     local -a transport=()
     serverTransport
     # printf %b first so the "\n" the callers embed in their message becomes a
@@ -7472,6 +7481,8 @@ continueIntoFirmware() {
     local marker="${1:-/tmp/next.fog}"
     [[ -f $marker ]] || return 0
     rm -f "$marker" /tmp/hinfo.continue /tmp/fogcontent.vars
+    # The number of the deploy. A reply without one must not leave it in place.
+    unset -v fogtaskid
     if [[ -z $web ]] || ! fetchHostInfo strict; then
         rm -f /tmp/hinfo.txt
         echo " * The firmware update runs at the next network boot"
@@ -7697,6 +7708,32 @@ reportTokenField() {
     [[ $n -eq 1 && $val =~ $re ]] || return 0
     val="${val#*\'}"
     printf '&fogreporttoken=%s' "${val%\'}"
+}
+# Prints "&taskid=<number>", or nothing (fogproject#4576). The number is the task
+# that hostinfo.php answered for in this boot. With it the server refuses the
+# request when another task of the host took its place.
+#
+# Nothing without a number: an older server sends none. Also nothing in a debug
+# task: a person can make a new task in FOG and type "fog" again in the same boot,
+# and the number is then the one of the old task.
+#
+# $1 is "debug" for a request that needs the number in a debug task too (optional)
+taskIdField() {
+    [[ ${1-} != debug && ( ${isdebug-} == [Yy]?([Ee][Ss]) || ${mode-} == *debug* ) ]] && return 0
+    [[ ${fogtaskid-} =~ ^[1-9][0-9]*$ ]] || return 0
+    printf '&taskid=%s' "$fogtaskid"
+}
+# Stops FOS when the last answer of the server says that the task of this boot is
+# gone (fogproject#4576). It does nothing for every other answer, and nothing for
+# a request that carried no number.
+#
+# No report: a server that does not read its task ID would end the task that took
+# its place.
+#
+# $1 is what that means for this computer
+stopIfTaskGone() {
+    [[ $serverTask == none && -n $serverBody && -n $(taskIdField) ]] || return 0
+    handleError "This task is no longer active in FOG: it was canceled, or FOG has another task for this computer now. $1 If FOG has another task, it starts at the next network boot. The server answered: $serverBody" noreport
 }
 # Reads the task settings from the server when the kernel line has taskinfo=1.
 #
@@ -8301,6 +8338,8 @@ resetTerminal() {
 # Prints an error with visible information
 #
 # $1 is the string to inform what went wrong
+# $2 is "noreport" when the task is gone: a server that does not read the task ID
+#    of a report would end the task that took its place (optional)
 handleError() {
     local str="$1"
     local parts=""
@@ -8332,7 +8371,7 @@ handleError() {
     echo "##############################################################################"
     echo "Init Version: $initversion"
     echo -e "$str\n"
-    reportToServer error "$str"
+    [[ ${2-} == noreport ]] || reportToServer error "$str"
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'
@@ -8710,7 +8749,8 @@ resultPause() {
 # answer does not count for a canceled task: FOS asks again.
 #
 # $fogtaskid comes from hostinfo.php of a newer server. With it the server also
-# answers "gone" when another task replaced this one.
+# answers "gone" when another task replaced this one. A debug task sends it too:
+# goIsForThisTask() trusts the go for this ID, and the disk is changed after it.
 taskStarted() {
     local try gone=0 silent=0
     local maxSilent="${1:-3}"
@@ -8721,7 +8761,7 @@ taskStarted() {
         [[ $try -eq 1 ]] || usleep 5000000
         # 30 seconds at most: a server that takes the request and never answers
         # must not hold the task.
-        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)${fogtaskid:+&taskid=$fogtaskid}" 30
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$(taskIdField debug)" 30
         if [[ $serverBody == "##@GO" ]]; then
             echo "Done"
             debugPause
@@ -8794,8 +8834,8 @@ goIsForThisTask() {
 # somebody may have canceled the task, so FOS changes nothing (fogproject#4450).
 # It asks for at least 55 seconds, so a short network problem stops no task.
 #
-# Not handleError: its report has no task ID, so the server would fail the task
-# that replaced this one. A task with no answer stays in FOG, and starts again
+# Not handleError: a server that does not read the task ID of its report would
+# fail the task that replaced this one. A task with no answer stays in FOG, and starts again
 # at the next network boot.
 #
 # $1 is what FOS did not do

@@ -7,6 +7,8 @@ if [[ ! -f /images/.mntcheck ]]; then
     blamestring="sysuuid=${sysuuid}&mac=$mac&type=$type"
     # The boot token finds the hostless task of an unregistered or pending host.
     [[ -n $fogtoken ]] && blamestring="${blamestring}&fogtoken=$fogtoken"
+    # So the server does not queue another task of this host again (fogproject#4576)
+    blamestring="${blamestring}$(taskIdField)"
     while [[ $blame != '##' ]]; do
         # $blame was reported verbatim in the handleError below, so a server
         # that answered with nothing produced "Error during failure
@@ -21,6 +23,7 @@ if [[ ! -f /images/.mntcheck ]]; then
             9)
                 echo "Failed"
                 debugPause
+                stopIfTaskGone "FOS also did not find .mntcheck in the image folder of the storage node. So FOS stops, and it does not write the image."
                 handleError "Error during failure notification: ${serverReason:-$blame} ($0)\n   Args Passed: $*"
                 ;;
         esac
