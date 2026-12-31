@@ -1,4 +1,5 @@
 #!/bin/bash
+. /usr/share/fog/lib/capture-os.sh
 echo " * Task Complete"
 # A leftover from an earlier run must not decide this one (fogproject#2286).
 rm -f /tmp/shutdown.fog /tmp/next.fog
@@ -13,6 +14,7 @@ case $type in
     [Uu][Pp])
         php_post="Post_Stage2.php"
         poststring="sysuuid=${sysuuid}&mac=$mac&type=$type&osid=$osid"
+        poststring+="$(captureOsFields checkout)"
         # What the capture stored (fogproject#4025)
         [[ -n $(captureFactsField) ]] && sendfacts=1
         ;;

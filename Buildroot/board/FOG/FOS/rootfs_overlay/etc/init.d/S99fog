@@ -22,7 +22,11 @@ loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
 # The reply can hold a mac= of an administrator (fos#377)
 setTaskMac
-if [[ $mdraid == true ]]; then
+. /usr/share/fog/lib/capture-os.sh
+[[ -e /tmp/fog.nohost ]] || prepareCaptureOS
+if [[ $type == up && $fogcaptureauto == 1 ]]; then
+    captureOsAssertSource "$hd"
+elif [[ $mdraid == true ]]; then
     mdadm --auto-detect
     mdadm --assemble --scan
     mdadm --incremental --run --scan

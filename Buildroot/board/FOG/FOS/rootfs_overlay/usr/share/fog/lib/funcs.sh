@@ -5556,6 +5556,7 @@ verifySelectedDisk() {
 # Gets the hard drive on the host
 # Note: This function makes a best guess
 getHardDisk() {
+    local probeOnly="${1:-}"
     hd=""
     disks=""
 
@@ -5610,6 +5611,7 @@ getHardDisk() {
             internal="$arrays"$'\n'
             [[ -n $others ]] && internal="$internal$others"$'\n'
         elif [[ $type == up || $type == down ]]; then
+            [[ $probeOnly == probe ]] && return 1
             handleError "These disks are members of a RAID array that is not running: $(xargs <<<"$held")\n   Repair the array in the BIOS RAID utility, or add the kernel argument mdraid=false to image the disks one at a time."
         elif [[ -z $internal ]]; then
             # Members before any USB stick, so a wipe never picks the stick.
@@ -5636,10 +5638,14 @@ getHardDisk() {
     fi
 
     if [[ -n $fdrive ]]; then
-        matchDiskSpecs "$devs" || handleError "Fatal: No valid drives found for 'Host Primary Disk'='$fdrive'.$(raidModeHint)"
+        if ! matchDiskSpecs "$devs"; then
+            [[ $probeOnly == probe ]] && return 1
+            handleError "Fatal: No valid drives found for 'Host Primary Disk'='$fdrive'.$(raidModeHint)"
+        fi
         # Two disks can share a serial. The choice must resolve to the disk
         # the person picked, never to its twin (fogproject#2419).
         if [[ -n $diskselectid && ${matchedDisks%% *} != "$diskselectdev" ]]; then
+            [[ $probeOnly == probe ]] && return 1
             handleError "The selected disk could not be identified unambiguously\n   No change was made to any disk."
         fi
         disks=$(echo "$matchedDisks $unmatchedDisks" | xargs)   # add unmatched devices for completeness
@@ -5668,7 +5674,10 @@ getHardDisk() {
                 break
             done
         fi
-        [[ -z $hd ]] && handleError "Could not determine a suitable disk automatically.$(raidModeHint)"
+        if [[ -z $hd ]]; then
+            [[ $probeOnly == probe ]] && return 1
+            handleError "Could not determine a suitable disk automatically.$(raidModeHint)"
+        fi
         disks="$hd"
     fi
 
@@ -6981,6 +6990,9 @@ imageDisksError() {
 findHDDInfo() {
     dots "Looking for Hard Disk(s)"
     getHardDisk
+    if [[ $type == up && -n $fogCaptureSource ]]; then
+        captureOsAssertSource "$hd"
+    fi
     if [[ -z $hd || -z $disks ]]; then
         echo "Failed"
         debugPause
@@ -8029,7 +8041,7 @@ confirmHostByCards() {
                     text="${key//[^[:print:]]/ }"
                     continue
                 fi
-                callServer "${web}service/hostinfo.php" "sysuuid=${sysuuid}&mac=$cards&hosttoken=$key&taskinfo=1" 30 || continue
+                callServer "${web}service/hostinfo.php" "sysuuid=${sysuuid}&mac=$cards&hosttoken=$key&taskinfo=1&captureos=1" 30 || continue
                 grep -q '^\[\[ -z \$mac \]\] && export mac=' <<< "$serverBody" || continue
                 got=$(taskKindIn <(hostInfoStatements split /dev/null <(printf '%s\n' "$serverBody")) hostTask)
                 break
@@ -8158,7 +8170,7 @@ fetchHostInfo() {
             umask 077
             # +x: a kernel-line variable of this name is exported, and a local
             # keeps that. This one can hold the token.
-            local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
+            local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1&captureos=1"
             local flags=-Ls
             [[ $admission -eq 1 ]] && flags=-fLs
             # On stdin, so the tokens are in no argument list
