@@ -125,5 +125,18 @@ run ""
 check "$KEY" "mac=$(echo "$CARDS" | base64)" '4. a network boot sends the key request as before'
 check "${INFO%%&mac=*}" 'sysuuid=45460000-0000-4000-8000-0000000000c3' '4b. and the settings request'
 
+# The inventory post of a deploy names the same host: its token is of that one.
+sed -n '/^origmac=\$mac$/,/^origmac=""$/p' "$OVERLAY/bin/fog.download" \
+    | sed 's#^\. /bin/fog\.inventory .*#base64 -d <<< "$mac"#' > "$SANDBOX/inventory-mac"
+for want in "$OWNHOST" "$CARDS"; do
+    rm -rf "$SANDBOX/tmp"; mkdir -p "$SANDBOX/tmp"
+    [[ $want == "$CARDS" ]] || echo "$want" > "$SANDBOX/tmp/foghost.mac"
+    got=$(export CARDS boottype=usb PATH="$SANDBOX/bin:$PATH"; cd "$SANDBOX" && bash -c '
+        . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+        getMACAddresses() { echo "$CARDS"; }
+        . "$SANDBOX/inventory-mac"' 2>&1)
+    check "$got" "$want" "5. the inventory of a deploy is posted as $want"
+done
+
 [[ $fails -eq 0 ]] || { echo "$fails failed" >&2; exit 1; }
 echo "All passed"
