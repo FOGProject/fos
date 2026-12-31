@@ -47,10 +47,13 @@ PASSWORD="Hunter2Secret"
 SHORTPW="pw9"
 UNKNOWN="zzUnknownValue77"
 SPACED="two words secret"
+ODD="q7q7"
+PARTQUOTE="c d"
+SPACESERIAL="WD 57 5831 ABC"
 SERIAL="PF2ABCDE"
 USBSERIAL="4C530001230101117392"
 UUID="4c4c4544-0042-3510-8052-b4c04f333233"
-CMDLINE="BOOT_IMAGE=/bzImage mode=bootdiag loglevel=4 irqpoll acpi=off root=/dev/ram0 web=https://10.9.8.7/fog/ fogtoken=$TOKEN password=$PASSWORD winpass=$SHORTPW newthing=$UNKNOWN note=\"$SPACED\" hostname=ACCOUNTS-PC7 mac=52:54:00:ab:cd:ef keymap=us"
+CMDLINE="BOOT_IMAGE=/bzImage mode=bootdiag loglevel=4 irqpoll acpi=off root=/dev/ram0 web=https://10.9.8.7/fog/ fogtoken=$TOKEN password=$PASSWORD winpass=$SHORTPW newthing=$UNKNOWN note=\"$SPACED\" odd/name=$ODD pw=ab\"$PARTQUOTE\" hostname=ACCOUNTS-PC7 storage=nas7.acme.example:/images/ mac=52:54:00:ab:cd:ef keymap=us"
 echo "$CMDLINE" > "$SANDBOX/proc/cmdline"
 echo "ACCOUNTS-PC7" > "$SANDBOX/proc/sys/kernel/hostname"
 printf '           CPU0\n  9:       4242   IO-APIC   9-fasteoi   acpi\n' > "$SANDBOX/proc/interrupts"
@@ -67,6 +70,11 @@ ln -s "$SYS/drivers/r8152" "$usb/2-1:1.0/driver"
 # A root hub: its "serial" is a PCI address, which the report must keep.
 echo 1d6b > "$SYS/bus/usb/devices/usb1/idVendor"; echo 0002 > "$SYS/bus/usb/devices/usb1/idProduct"
 echo "0000:00:14.0" > "$SYS/bus/usb/devices/usb1/serial"
+# Serial numbers: one with spaces, and short ones that are also in other text
+for value in "$SPACESERIAL" 0001 100000; do
+    mkdir -p "$SYS/bus/usb/devices/4-${value//[^0-9]/}"
+    echo "$value" > "$SYS/bus/usb/devices/4-${value//[^0-9]/}/serial"
+done
 mkdir -p "$SYS/class/net/enp1s0/device"
 ln -s "$SYS/drivers/r8152" "$SYS/class/net/enp1s0/device/driver"
 echo "52:54:00:ab:cd:ef" > "$SYS/class/net/enp1s0/address"
@@ -75,7 +83,7 @@ echo up > "$SYS/class/net/enp1s0/operstate"; echo 1 > "$SYS/class/net/enp1s0/car
 cat > "$SANDBOX/dmesg.txt" <<EOF
 [    0.000000] Command line: $CMDLINE
 [    0.000000] Kernel command line: $CMDLINE
-[    0.010000] Unknown kernel command line parameters "BOOT_IMAGE=/bzImage fogtoken=$TOKEN password=$PASSWORD winpass=$SHORTPW newthing=$UNKNOWN", will be passed to user space.
+[    0.010000] Unknown kernel command line parameters "BOOT_IMAGE=/bzImage fogtoken=$TOKEN password=$PASSWORD winpass=$SHORTPW newthing=$UNKNOWN note=$SPACED odd/name=$ODD pw=ab$PARTQUOTE", will be passed to user space.
 [    1.000000] Run /init as init process
 [    1.000001]   with environment:
 [    1.000002]     HOME=/
@@ -87,6 +95,10 @@ cat > "$SANDBOX/dmesg.txt" <<EOF
 [    2.000000] usb usb1: SerialNumber: 0000:00:14.0
 [    2.100000] usb 2-1: SerialNumber: 000001000000
 [    2.200000] usb 3-1: SerialNumber: ZZTOPSERIAL9
+[    2.210000] usb 3-2: SerialNumber: $SPACESERIAL
+[    2.220000] usb 3-3: SerialNumber: Gone Stick, 998877
+[    2.230000] ata1: disk ${SPACESERIAL,,} on nas7.acme.example, mail.acme.example
+[    2.240000] pci: [8086:0001] at 100000, address:2001:db8::77
 [    2.300000] r8152 2-1:1.0 enx525400abcdef: renamed from eth0, address 52-54-00-AB-CD-EF
 [    2.400000] eth: hwaddr 525400ABCDEF ready, system $SERIAL uuid ${UUID^^}
 [    2.500000] dhcp: 10.9.8.7 offered 192.168.77.5, again 10.9.8.7, mask 255.255.255.0, lo 127.0.0.1
@@ -159,6 +171,7 @@ EOF
 double lsblk <<'EOF'
 case "$*" in
     "-dno SERIAL") echo "S4EWNX0DISKSERIAL" ;;
+    "-dno MODEL "*) echo "Cruzer Blade   " ;;
     "-dno WWN") echo "eui.0025385b21404321" ;;
     "-dpno NAME,TRAN")
         printf '%s\n' "/dev/sda sata" "/dev/nvme0n1 nvme" "/dev/sdb usb" "/dev/sdc usb" ;;
@@ -280,7 +293,22 @@ has "S4EWNX0DISKSERIAL" && why="$why disk serial from lsblk;"
 has "0025385b21404321" && why="$why unique ID of a disk;"
 has "SerialNumber: (serial)" || why="$why no (serial) mark;"
 has "SerialNumber: 0000:00:14.0" || why="$why a root hub lost its PCI address;"
+for part in 5831 998877 Stick; do
+    has "$part" && why="$why a part of a serial with spaces: $part;"
+done
+grep -qiF "57 5831" "$REPORT" && why="$why a serial in another letter case;"
 note "serial numbers are masked, a PCI address is not" "$why"
+
+why=""
+has "pci: [8086:0001] at 100000, address:ip-" || why="$why $(grep 'pci: \[' "$REPORT")"
+has "gpe6F: 100000" || why="$why; the ACPI count is gone"
+note "a short serial number does not damage the rest of the report" "$why"
+
+why=""
+for part in nas7 acme.example "words secret" "$ODD" "$PARTQUOTE"; do
+    has "$part" && why="$why '$part';"
+done
+note "the server name and values with spaces or odd names are hidden" "$why"
 
 why=""
 grep -qiF -- "$UUID" "$REPORT" && why="the UUID is in the report"
@@ -344,7 +372,7 @@ mv -f "$SANDBOX/awk.off" "$BIN/awk"
 # 5. Only USB drives are offered.
 boot '1\n\n'
 why=""
-for part in "1) /dev/sdb1  15G  vfat  MY STICK" "2) /dev/sdb3  1G  ntfs" "3) /dev/sdc  64G  exfat  BIG"; do
+for part in "1) /dev/sdb1  15G  vfat  Cruzer Blade  MY STICK" "2) /dev/sdb3  1G  ntfs  Cruzer Blade" "3) /dev/sdc  64G  exfat  Cruzer Blade  BIG"; do
     [[ $out == *"$part"* ]] || why="$why not listed: $part;"
 done
 [[ $out == *"4) /dev"* || $out == *sda* || $out == *nvme* || $out == *sdb2* ]] && why="$why an internal disk or swap is listed"
@@ -365,7 +393,7 @@ note "the report is copied to the chosen drive" "$why"
 # 6b. The other file systems use their own mount.
 boot '1\n2\n1\n3\n'
 why=""
-[[ $calls == *"ntfs-3g -o rw /dev/sdb3 "* ]] || why="ntfs: $calls"
+[[ $calls == *"ntfs-3g -o rw,norecover /dev/sdb3 "* ]] || why="ntfs: $calls"
 [[ $calls == *"mount -t exfat -o rw /dev/sdc "* ]] || why="$why; exfat: $calls"
 [[ $calls == *hiberfile* || $calls == *mkfs* ]] && why="$why; a destructive option"
 note "ntfs and exfat are mounted without repair options" "$why"
@@ -471,12 +499,21 @@ for card in card nocard; do
     [[ $rc -eq 0 ]] || why="exit $rc: $out"
     [[ $(grep -c 'The boot goes on' <<<"$out") -eq 1 ]] || why="$why; no single line"
     [[ $calls == *reboot* || $calls == *"sleep 60"* || $out == *"Press enter"* ]] && why="$why; it waits or reboots"
+    # One attempt for each family, and no wait for a spanning tree
+    tries=$(grep -c 'Address setup exit code' <<<"$out")
+    [[ $card == card && $tries -ne 2 ]] && why="$why; $tries attempts"
+    [[ $calls == *"sleep 27"* ]] && why="$why; the spanning tree wait"
     note "mode=bootdiag does not wait or reboot ($card)" "$why"
     net '' mode=down
     why=""
     [[ $calls == *"sleep 60"* && $calls == *reboot* && $out == *"Press enter to continue"* ]] || why="$calls"
     [[ $out == *"The boot goes on"* ]] && why="$why; the bootdiag line"
     note "another mode waits and reboots as before ($card)" "$why"
+done
+for m in bootdiag down; do
+    printf 'x\n' | timeout 20 env -i PATH="$NETBOX/bin:$PATH" mode=$m has_usb_nic=1 "$BASH_BIN" "$NETBOX/S40network" > "$NETBOX/out" 2>&1
+    asks=$(grep -c 'Please unplug' "$NETBOX/out")
+    note "has_usb_nic with mode=$m" "$([[ $m == bootdiag && $asks -eq 0 || $m == down && $asks -eq 1 ]] || echo "asks: $asks")"
 done
 rm -f "$NETBOX/nocard"
 net '1\n192.168.1.50/24\n\n\n' mode=bootdiag staticip=ask
@@ -514,7 +551,7 @@ note "another mode goes on as before" "$([[ $got == *loadTaskInfo*mdadm*fog* && 
 for name in fetchHostInfo usbDebugTask hostNotConfirmed fetchFosSecrets preparePostInitScripts finishPostInitScripts removeFosSecrets; do
     echo "$name() { echo $name >> '$S99BOX/log'; return 1; }"
 done >> "$S99BOX/funcs.sh"
-sed -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $S99BOX/funcs.sh#" "$FOGBIN" > "$S99BOX/fog-under-test"
+sed -e "s#/tmp/#$S99BOX/#g" -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $S99BOX/funcs.sh#" "$FOGBIN" > "$S99BOX/fog-under-test"
 rm -f "$S99BOX/log"
 env -i PATH="$S99BOX/bin:$PATH" mode=bootdiag boottype=usb web=http://192.168.1.2/fog/ \
     "$BASH_BIN" "$S99BOX/fog-under-test" </dev/null >/dev/null 2>&1

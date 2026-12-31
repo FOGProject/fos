@@ -28,7 +28,8 @@ Everything else under `rootfs_overlay/bin/fog.*` is a thin entry point
 `funcs.sh`/`partition-funcs.sh` and calls into it. `bin/fog` is the top-level
 dispatcher invoked by `etc/init.d/S99fog` at boot, branching on the `$mode`
 (wipe/checkdisk/inventory/…) or `$type` (down/up) kernel command-line
-variables.
+variables. `fog.bootdiag` (the boot report) is the exception: it does not source
+`funcs.sh`, because it must work with no server and no network.
 
 ## Documentation
 

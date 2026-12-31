@@ -577,7 +577,8 @@ tests/checks/boot-report.sh
                               # the host name are masked; a missing tool does not
                               # stop it; only USB drives are offered, and no file
                               # is overwritten; the end of the input ends the menu;
-                              # S40network does not wait in this mode, and S99fog
+                              # S40network tries each card once for IPv4 and once
+                              # for IPv6, then goes on, and S99fog
                               # runs the report before loadTaskInfo and mdadm
 tests/checks/result-pause.sh
                               # a task that shows results goes on by itself

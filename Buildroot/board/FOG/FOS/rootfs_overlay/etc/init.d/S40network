@@ -2,7 +2,8 @@
 #
 # Start the network....
 #
-if [[ -n $has_usb_nic ]]; then
+# The boot report (mode=bootdiag) never waits for a key
+if [[ -n $has_usb_nic && $mode != bootdiag ]]; then
     echo "Please unplug your device and replug it into the usb port"
     echo -n "Please press enter key to connect [Enter]"
     read -p "$*"
@@ -292,6 +293,13 @@ fi
 skipUnreachableIPv6
 # The fixed address is IPv4, so only the IPv4 attempts run.
 [[ -n $staticip ]] && ipv6Attempts=0
+# The boot report (mode=bootdiag, fos#402) shows if the network works, but it
+# does not need it. One attempt for each family, or a server that does not
+# answer holds the report back for minutes.
+if [[ $mode == bootdiag ]]; then
+    ipv4Attempts=1
+    [[ $ipv6Attempts -gt 1 ]] && ipv6Attempts=1
+fi
 
 # Generated a sorted list with primary interfaces first
 read p_ifaces <<< $(/sbin/ip -0 addr show | awk 'ORS=NR%2?FS:RS' | awk -F'[: ]+' 'tolower($0) ~ /link[/]?ether/ && tolower($0) ~ /'$mac'/ {print $2}' | tr '\n' ' ')
@@ -378,9 +386,8 @@ for iface in $ifaces; do
 done
 
 # If we end up here something went wrong as we do exit the script as soon as we get an IP!
-# The boot report (mode=bootdiag, fos#402) needs no network, so the boot goes on.
 if [[ $mode == bootdiag ]]; then
-    echo "There is no network. The boot goes on, because the boot report does not need it."
+    echo "The FOG server was not reached. The boot goes on, because the boot report does not need it."
     exit 0
 fi
 if [[ -n $staticError ]]; then
