@@ -100,6 +100,9 @@ fi
 # fwRunUpdates sets fwRebootNow when it staged a capsule. The reboot comes after
 # the prompt, as it always did, and without fog.nonimgcomplete.
 if [[ -n $fwRebootNow ]]; then
+    if [[ ${fogfirmwarev1-} == 1 && -n $fwRegisteredResult ]]; then
+        firmwareStagePost
+    fi
     # A host that starts its new system instead of FOS never gets the second
     # pass, so its task log has to say what is still unknown (fogproject#3147).
     if [[ $fwafter == 1 ]]; then

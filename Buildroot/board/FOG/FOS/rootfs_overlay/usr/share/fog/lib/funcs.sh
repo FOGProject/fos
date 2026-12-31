@@ -5886,6 +5886,9 @@ firmwareScanPost() {
         echo "Skipped"
         debugPause
         echo " * No firmware inventory: $fwScanWhy"
+        if [[ ${fwInventoryDiscovery-} == 1 ]]; then
+            firmwareDiscoveryPost "${fwDiscoveryResult:-failed}" "${fwMetaWhy:-$fwScanWhy}" ""
+        fi
         return 1
     fi
     echo "Done"
@@ -5910,7 +5913,11 @@ firmwareScanPost() {
         done
     fi
     echo
-    if [[ ${fwmaintenance-} == availability && ${fwMaintenanceStatus-} == metadata-verified ]]; then
+    if [[ ${fwInventoryDiscovery-} == 1 && -n ${fwDiscoveryResult-} ]]; then
+        firmwareDiscoveryPost "$fwDiscoveryResult" "${fwMetaWhy-}" "$fw" || firmwareSend "$fw"
+    elif [[ ${fwInventoryDiscovery-} == 1 ]]; then
+        firmwareOfferPost
+    elif [[ ${fwmaintenance-} == availability && ${fwMaintenanceStatus-} == metadata-verified ]]; then
         firmwareOfferPost
     else
         dots "Sending firmware inventory"
@@ -5924,13 +5931,16 @@ firmwareScanPost() {
 # twice with the same token. Prints Done, or Skipped and one reason line; a post
 # that fails never ends the task. A 403 (no valid token) takes the same line.
 firmwareSend() {
-    if _firmwarePost "$1"; then
+    local failed=0
+    if _firmwarePost "$1" "${2-}"; then
         echo "Done"
     else
+        failed=1
         echo "Skipped"
         echo " * The server did not record the firmware inventory: ${serverReason:-the reply was \"${serverBody:0:60}\"}"
     fi
     debugPause
+    return "$failed"
 }
 # Report a fresh read-only scan after Core prepared the deployment and FOS
 # finished any firmware update or reboot. The caller still needs admission. When
@@ -5974,6 +5984,8 @@ _firmwarePost() {
         fi
         if [[ ${2:-} == final ]]; then
             printf '&firmware_verification=final'
+        elif [[ ${2:-} == versioned ]]; then
+            taskIdField
         fi
     } > "$fwpost"
     # One attempt, no retry: callServer returns non-zero on a 404 (a server
@@ -5994,11 +6006,61 @@ _firmwarePost() {
 # post (firmwareScanPost) deletes every Releases key.
 firmwareOfferPost() {
     local fw
-    fw=$(printf '%s' "$fwScan" | jq -c "$jqrelease"'.Devices |= map(.Releases = [if (.Releases | type) == "array" then .Releases[] else empty end | select(any(.Flags[]?; . == "is-upgrade")) | fogrel | {Version, FogCab: (.Url | split("/") | last), FogSha256: .Sha}])' 2>/dev/null) || return 0
+    local esp=""
+    [[ ${fwInventoryDiscovery-} == 1 ]] || esp=${FWUPD_UEFI_ESP_PATH-}
+    fw=$(printf '%s' "$fwScan" | jq -c --arg esp "$esp" "$jqrelease"'
+        .Devices |= map(
+            .FogCoverage = (
+                (.Releases | type) == "array" and (.Releases | length) > 0
+                and ($esp != "" or (
+                    .Plugin != "uefi_capsule" and .Plugin != "uefi-capsule" and .Name != "System Firmware"
+                ))
+            )
+            | .Releases = [
+                if (.Releases | type) == "array" then .Releases[] else empty end
+                | select(any(.Flags[]?; . == "is-upgrade"))
+                | fogrel | {Version, FogCab: (.Url | split("/") | last), FogSha256: .Sha}
+            ]
+        )' 2>/dev/null) || {
+        [[ ${fogfirmwarev1-} != 1 || -n ${fwmaintenance-} ]] ||
+            firmwareDiscoveryPost failed "The catalog result could not be read" \
+                "$(printf '%s' "$fwScan" | jq -c 'del(.Devices[].Releases)')"
+        return 0
+    }
     [[ -n $fw ]] || return 0
     dots "Sending offered firmware releases"
-    firmwareSend "$fw"
+    if [[ ${fogfirmwarev1-} == 1 && -z ${fwmaintenance-} ]]; then
+        firmwareDiscoveryPost success "" "$fw" ||
+            firmwareSend "$(printf '%s' "$fwScan" | jq -c 'del(.Devices[].Releases)')"
+    else
+        firmwareSend "$fw"
+    fi
     return 0
+}
+
+# The catalog result is separate from the optional installed inventory in
+# the same report. A failed operation may still have fresh installed facts.
+firmwareDiscoveryPost() {
+    local fw
+    fw=$(printf '%s' "${3:-null}" | jq -c \
+        --arg result "$1" --arg why "$2" --arg hash "${fwCatalogHash-}" \
+        --argjson time "$(date +%s)" \
+        '{Discovery: {result: $result, reason: $why, hash: $hash, time: $time}} + (. // {})') || return 1
+    firmwareSend "$fw" versioned
+}
+
+firmwareHistoryField() {
+    printf '%s' "$fwComponentHistory" | base64 -w0 | jq -sRj '@uri'
+}
+
+firmwareStagePost() {
+    local form
+    form=$(mktemp /tmp/fog.firmware-stage.XXXXXX) || return 1
+    if printf 'mac=%s%s%s&firmware_history=%s' \
+        "$(urlEncode "$mac")" "$(taskIdField debug)" "$(reportTokenField)" "$(firmwareHistoryField)" > "$form"; then
+        callServer "${web}service/firmware.php" "@$form"
+    fi
+    rm -f -- "$form"
 }
 
 # The temporary firmware attempt uses the native fogtoken on every request.

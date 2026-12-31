@@ -14,10 +14,23 @@ sysuuid=${sysuuid,,}
 # So FOS never completes another task of this host (fogproject#4576)
 taskField=$(taskIdField)
 firmwareCheckout=""
+firmwareCheckoutFile=""
 if [[ -n ${fwOutcome-} ]]; then
     # The server takes no firmware result without the number, also in a debug task.
     taskField=$(taskIdField debug)
-    firmwareCheckout="&firmware_result=$fwOutcome&firmware_text=$(urlEncode "$fwOutcomeText")$(reportTokenField)"
+    firmwareCheckout="&firmware_result=$fwOutcome&firmware_text=$(printf '%s' "$fwOutcomeText" | jq -sRj '@uri')$(reportTokenField)"
+    if [[ ${fogfirmwarev1-} == 1 && -n ${fwComponentHistory-} ]]; then
+        firmwareCheckout+="&firmware_history=$(firmwareHistoryField)"
+    fi
+fi
+checkoutBody="sysuuid=${sysuuid}&mac=$mactosend$(firmwareMaintenanceProof)${fwUnwritten:+&unwritten=$fwUnwritten}$taskField$firmwareCheckout"
+if [[ ${fogfirmwarev1-} == 1 && -n ${fwComponentHistory-} && -n ${fwOutcome-} ]]; then
+    firmwareCheckoutFile=$(mktemp /tmp/fog.firmware-checkout.XXXXXX) || fwLeaveOpen
+    if ! printf '%s' "$checkoutBody" > "$firmwareCheckoutFile"; then
+        rm -f -- "$firmwareCheckoutFile"
+        fwLeaveOpen
+    fi
+    checkoutBody="@$firmwareCheckoutFile"
 fi
 dots "Updating Database"
 while [[ $res != "##" ]]; do
@@ -26,7 +39,7 @@ while [[ $res != "##" ]]; do
     # not even the empty "Error returned:" its sibling managed -- so eleven
     # attempts could go by with no clue why. Same reporting as fog.imgcomplete
     # now; see fogproject GH-1380.
-    callServer "${web}service/Post_Wipe.php" "sysuuid=${sysuuid}&mac=$mactosend$(firmwareMaintenanceProof)${fwUnwritten:+&unwritten=$fwUnwritten}$taskField$firmwareCheckout"
+    callServer "${web}service/Post_Wipe.php" "$checkoutBody"
     res="$serverBody"
     [[ $res == "##" ]] && break
     echo "Failed"
@@ -37,6 +50,7 @@ while [[ $res != "##" ]]; do
     if [[ $count -ge 10 ]]; then
         if [[ -n ${fwOutcome-} ]]; then
             echo " * The server did not acknowledge the firmware result."
+            [[ -z $firmwareCheckoutFile ]] || rm -f -- "$firmwareCheckoutFile"
             fwLeaveOpen
         fi
         stopIfTaskGone "FOS finished its work, but FOG did not confirm that the task is complete. Look at the task in FOG."
@@ -46,5 +60,6 @@ while [[ $res != "##" ]]; do
     usleep 5000000
     dots "Reattempting to update database"
 done
+[[ -z $firmwareCheckoutFile ]] || rm -f -- "$firmwareCheckoutFile"
 echo "Done"
 debugPause
