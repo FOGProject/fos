@@ -779,6 +779,14 @@ tests/checks/hostinfo-booted-host.sh
                               # each post get the same MAC. The
                               # replies are captured from a real server
                               # (fixtures/hostinfo-booted-host)
+tests/checks/usb-boot-refusal.sh
+                              # fogproject#4547: a USB boot whose hostinfo.php
+                              # request is refused. Only a reply with the
+                              # settings line is sourced, and any other reply
+                              # is removed. With no mode and no type, bin/fog
+                              # stops and shows the text of the server, or that
+                              # it did not answer. With a mode (the registration
+                              # entries of the USB menu), its script runs
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response
@@ -807,11 +815,13 @@ tests/checks/checkin-no-task.sh
                               # limit
 tests/checks/task-id-in-posts.sh
                               # the task ID in every check-in and checkout, the
-                              # blame, the progress and the reports
-                              # (fogproject#4576). It is the number that
+                              # blame, the progress, the reports
+                              # (fogproject#4576) and a later request for the
+                              # settings (fogproject#4587). It is the number that
                               # the server sent for this boot, never the kernel
                               # line's. With no number, and in a debug task, the
-                              # posts are as before. A task that is gone stops at
+                              # posts are as before; a debug task asks for the
+                              # settings with its type. A task that is gone stops at
                               # the check-in or the checkout with a clear text
                               # and sends no error report
 tests/checks/tls-trust.sh
