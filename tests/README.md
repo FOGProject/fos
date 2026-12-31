@@ -887,6 +887,12 @@ tests/checks/register-continue.sh
                               # settings of the deploy only (fos#388), not with
                               # those of the kernel line, also when the deploy
                               # or a firmware update behind it fails.
+                              # When no task starts, the screen says why for 10
+                              # seconds (fos#390): the key request failed or was
+                              # refused, or hostinfo.php failed or refused; a
+                              # task that needs a restart gets one line. A text
+                              # of the server is one line of 300 characters that
+                              # runs nothing, and no key, token or password shows.
                               # Also
                               # loadTaskInfo (ADR-0023): with taskinfo=1 on a
                               # non-USB boot the task settings from hostinfo.php
