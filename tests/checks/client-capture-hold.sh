@@ -93,4 +93,35 @@ run 41 failed 1 $'cancel\n' || result=$?
 contains poweroff
 noReboot
 
+sed -n '/^checkin() {/,/^}/p' "$OVERLAY/bin/fog.checkin" > "$SANDBOX/checkin"
+checkRequest() (
+    . "$SANDBOX/checkin"
+    local tokenField="$3" serverCode="${4-200}"
+    clientcapture="$1" fogtaskid="$2" web='http://fixture/'
+    dots() { :; }
+    debugPause() { :; }
+    handleError() { exit 43; }
+    reportTokenField() { printf '%s' "$tokenField"; }
+    callServer() {
+        printf '%s' "$2" > "$SANDBOX/request"
+        serverBody='##@GO'
+        serverStatus="$serverCode"
+        serverTask=''
+    }
+    checkin 'type=up' Pre_Stage1.php
+)
+checkRequest 41 41 '&fogreporttoken=fixture'
+[[ $(cat "$SANDBOX/request") == 'type=up&taskid=41&clientcapture=41&fogreporttoken=fixture' ]]
+result=0
+checkRequest 41 42 '&fogreporttoken=fixture' || result=$?
+[[ $result == 43 ]]
+result=0
+checkRequest 41 41 '' || result=$?
+[[ $result == 43 ]]
+result=0
+checkRequest 41 41 '&fogreporttoken=fixture' 500 || result=$?
+[[ $result == 43 ]]
+checkRequest '' '' ''
+[[ $(cat "$SANDBOX/request") == 'type=up' ]]
+
 echo 'PASS client capture hold'

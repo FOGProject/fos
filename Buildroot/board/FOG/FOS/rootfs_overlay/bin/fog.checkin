@@ -42,6 +42,13 @@ checkin() {
     # +x: see contentRefetch() in funcs.sh.
     local +x poststring="$1"
     local php_post="$2"
+    if [[ -n ${clientcapture-} ]]; then
+        local +x credential
+        credential="$(reportTokenField)"
+        [[ ${fogtaskid-} == "$clientcapture" && -n $credential ]] ||
+            handleError "FOG did not identify this capture boot or issue a report token."
+        poststring+="&taskid=$clientcapture&clientcapture=$clientcapture$credential"
+    fi
     dots "Attempting to check in"
     local count=0
     local res=""
@@ -54,6 +61,9 @@ checkin() {
     while [[ $res != "##@GO" ]]; do
         callServer "${web}service/$php_post" "$poststring"
         res="$serverBody"
+        if [[ -n ${clientcapture-} && $res == "##@GO" && $serverStatus != 2[0-9][0-9] ]]; then
+            handleError "FOG did not confirm admission for this capture boot."
+        fi
         # Every other reply starts the count again, an empty one too.
         if [[ $serverTask == none && -n $res ]]; then
             let count+=1
