@@ -146,6 +146,8 @@ jobs:
             [[ "$state" == "uploaded" ]] || bad+=("$name: state=$state")
             [[ "$size" -gt 0 ]] || bad+=("$name: zero bytes")
           done
+          # The diagnostic kernel (fos#402) is only for an experimental build.
+          grep -q '^bzImage-diag' <<<"$assets" && bad+=("bzImage-diag: a latest release does not carry the diagnostic kernel")
           if [[ ${#bad[@]} -gt 0 ]]; then
             for problem in "${bad[@]}"; do
               echo "::error::$TAG cannot be promoted -- $problem"

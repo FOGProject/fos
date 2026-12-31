@@ -898,6 +898,9 @@ jobs:
           if [[ "${{ inputs.init_arm64 }}" == "true" || "${{ inputs.init_x64 }}" == "true" || "${{ inputs.init_x86 }}" == "true" ]]; then
             release_body_text+="Buildroot ${{ env.BUILDROOT_VER}}"
           fi
+          if [[ "${{ inputs.kernel_diag }}" == "true" ]]; then
+            release_body_text+="\n\nbzImage-diag is the diagnostic x64 kernel (fos#402). Use it only to find a fault."
+          fi
           # GH Actions way of making a multiline text environment variable
           {
             echo 'RELEASE_BODY_TEXT<<EOF'
