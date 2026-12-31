@@ -821,6 +821,9 @@ for script in fog.auto.reg fog.man.reg; do
         [[ $REGOUT == *"No task starts in this boot"*"restarts now"*"check the MAC addresses and the serial number"* ]] || err="$err; the screen: $REGOUT"
         note "20c. $script, '$value': nothing asks for a task, and the screen says what to do" "$err"
     done
+    shutdown=1 after "$script" none
+    note "20c. $script with shutdown=1: the screen says that the computer powers off (fogproject#4616)" \
+        "$([[ $REGOUT == *"This computer powers off now"* && $REGOUT != *"restarts now"* ]] || echo "the screen: $REGOUT")"
 
     # A refused registration: the server says why, and names no host
     FAKE_REG_REPLY="Hostname already used" after "$script" none

@@ -381,8 +381,10 @@ tests/checks/error-report.sh  # the failure report handleError() sends to
                               # "\n" the callers embed is expanded before
                               # sending, nothing it does reaches the operator's
                               # console, a failed report still lets handleError
-                              # reach its reboot notice, and no $web means no
-                              # attempt at all
+                              # reach its last box, and no $web means no
+                              # attempt at all. The last box says what the real
+                              # end of S99fog then does, power off or reboot
+                              # (fogproject#4616)
 tests/checks/client-ip.sh     # the client's IP address on the screen
 tests/checks/vista-mbr.sh     # the boot sector correction of a Windows Vista capture
                               # (fogproject#4012): the interface that reaches a
