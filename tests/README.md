@@ -763,6 +763,22 @@ tests/checks/upload-token-kept.sh
                               # the capture ends: the server ends the upload
                               # token then (fogproject#4130). A caller of
                               # fetchHostInfo() that is not in the list fails
+tests/checks/hostinfo-booted-host.sh
+                              # fos#377: every caller of fetchHostInfo() asks
+                              # for the host of the kernel line's mac=, also
+                              # when the network adapter belongs to another
+                              # host with a task, and when an administrator
+                              # added a mac= to the line (iPXE and U-Boot). USB
+                              # and a registration send the MACs of the network
+                              # cards. A task boot whose line has no valid MAC
+                              # asks which cards are of the host, in each
+                              # language of the server, and runs only when the
+                              # reply is for the host and the task of the line
+                              # (lines and replies of 1.7.0, 1.8.1 and 1.9). The
+                              # key, hostinfo.php, the inventory of a deploy and
+                              # each post get the same MAC. The
+                              # replies are captured from a real server
+                              # (fixtures/hostinfo-booted-host)
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response
@@ -789,6 +805,15 @@ tests/checks/checkin-no-task.sh
                               # failed connection start the count again. With no
                               # header (an older server) FOS waits without a
                               # limit
+tests/checks/task-id-in-posts.sh
+                              # the task ID in every check-in and checkout, the
+                              # blame, the progress and the reports
+                              # (fogproject#4576). It is the number that
+                              # the server sent for this boot, never the kernel
+                              # line's. With no number, and in a debug task, the
+                              # posts are as before. A task that is gone stops at
+                              # the check-in or the checkout with a clear text
+                              # and sends no error report
 tests/checks/tls-trust.sh
                               # fog.curl, the TLS trust decision on every FOS
                               # call to the FOG server (fos#102, ADR-0020). Runs
@@ -832,6 +857,10 @@ tests/checks/register-continue.sh
                               # runs the Firmware Update task that is queued
                               # behind a deploy, with its own variables, before
                               # the final action; no variables means a reboot.
+                              # After a registration FOS asks for the task of
+                              # the MAC in X-FOG-Host-MAC (fogproject#4550):
+                              # no header means the network cards, and any other
+                              # value means no task in this boot.
                               # Also
                               # loadTaskInfo (ADR-0023): with taskinfo=1 on a
                               # non-USB boot the task settings from hostinfo.php

@@ -1,0 +1,1 @@
+loglevel=4 initrd=init.xz root=/dev/ram0 rw ramdisk_size= web=http://192.0.2.1/fog/ consoleblank=0  rootfstype=ext4  nvme_core.default_ps_max_latency_us=0 setmacto=${setmacto} mac= ftp=192.0.2.1 storage=192.0.2.1:/images/dev/ fosscripts=1 storageip=192.0.2.1 osid=9 osfamily= irqpoll hostname=zz-other taskinfo=1 mode=inventory

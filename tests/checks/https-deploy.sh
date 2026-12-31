@@ -1575,7 +1575,8 @@ callSites() {
     done | LC_ALL=C sort
 }
 SRC_MSG="every hostinfo.php call ends the task's content token (ContentToken::forTask()), so a new call kills the deploy's token"
-check "$(callSites "$OVERLAY" service/hostinfo.php)" 'usr/share/fog/lib/funcs.sh fetchHostInfo' "service/hostinfo.php is requested from one line, in fetchHostInfo(): $SRC_MSG"
+check "$(callSites "$OVERLAY" service/hostinfo.php)" "$(printf '%s\n' 'usr/share/fog/lib/funcs.sh confirmHostByCards' 'usr/share/fog/lib/funcs.sh fetchHostInfo')" "service/hostinfo.php is requested from fetchHostInfo() and from confirmHostByCards() (once, before the first request of the boot) only: $SRC_MSG"
+check "$(callSites "$OVERLAY" confirmHostByCards)" 'usr/share/fog/lib/funcs.sh fetchHostInfo' "confirmHostByCards is called from fetchHostInfo only: $SRC_MSG"
 check "$(callSites "$OVERLAY" fetchHostInfo)" "$(printf '%s\n' 'bin/fog -' 'usr/share/fog/lib/funcs.sh contentRefetch' 'usr/share/fog/lib/funcs.sh continueIntoFirmware' 'usr/share/fog/lib/funcs.sh continueIntoTask' 'usr/share/fog/lib/funcs.sh goIsForThisTask' 'usr/share/fog/lib/funcs.sh readTaskInfo')" "fetchHostInfo is called from bin/fog, readTaskInfo, continueIntoTask, contentRefetch, continueIntoFirmware (the deploy is complete by then) and goIsForThisTask (a wipe or a password reset, which has no such token) only: $SRC_MSG"
 check "$(callSites "$OVERLAY" readTaskInfo)" "$(printf '%s\n' 'usr/share/fog/lib/funcs.sh contentUpAskAgain' 'usr/share/fog/lib/funcs.sh loadTaskInfo')" "readTaskInfo is called from loadTaskInfo and contentUpAskAgain (captures only) only: $SRC_MSG"
 check "$(callSites "$OVERLAY" contentUpAskAgain)" 'bin/fog.upload -' "contentUpAskAgain is called from bin/fog.upload only: $SRC_MSG"

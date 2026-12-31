@@ -20,6 +20,8 @@
 . /usr/share/fog/lib/funcs.sh
 loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
+# The reply can hold a mac= of an administrator (fos#377).
+setTaskMac
 # USB learns the task mode in bin/fog. Defer disk preparation until then
 # so a read-only BIOS profile task does not touch storage on either boot path.
 if [[ $mode != biosprofile && ( $boottype != usb || -z $web || $isdebug == [Yy]* ) ]]; then

@@ -73,8 +73,12 @@ loadTaskInfo() {
     if [[ $boottype != usb ]]; then mode=biosprofile; export mode; fi
 }
 fetchHostInfo() {
+    hostInfoMac=02:00:00:00:00:02
     printf 'mode=biosprofile\nshutdown=1\n' >"$fixture_dir/hinfo.txt"
 }
+setTaskMac() { mac=02:00:00:00:00:01; export mac; }
+hostNotConfirmed() { [[ ${fixture_wrong_host:-0} == 1 ]]; }
+resultPause() { echo PAUSE >> "$fixture_trace"; }
 clearCmdlineContentNames() { :; }
 prepareFogRaid() { echo RAID >> "$fixture_trace"; }
 fetchFosSecrets() { echo CREDENTIAL >> "$fixture_trace"; }
@@ -85,6 +89,9 @@ resolveShutdown() {
 STUB
 cat >"$scratch/fog.biosprofile" <<'STUB'
 #!/bin/bash
+expected=02:00:00:00:00:01
+[[ $boottype != usb ]] || expected=02:00:00:00:00:02
+[[ $mac == "$expected" ]] || exit 1
 echo COMPARE >> "$fixture_trace"
 [[ ${fixture_failed:-0} == 0 ]]
 STUB
@@ -109,4 +116,8 @@ rm -f -- "$scratch/shutdown.fog"
 : >"$fixture_trace"
 boottype=usb fixture_failed=1 bash "$scratch/S99fog" | grep -q 'after an error'
 [[ $(cat "$fixture_trace") == $'COMPARE\nREBOOT' ]]
+rm -f -- "$scratch/fog.error"
+: >"$fixture_trace"
+boottype=usb fixture_wrong_host=1 bash "$scratch/S99fog" | grep -q 'after an error'
+[[ $(cat "$fixture_trace") == REBOOT ]]
 echo "PASS BIOS profile dispatcher and final action fixture"
