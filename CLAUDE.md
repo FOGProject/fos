@@ -219,6 +219,7 @@ tests/checks/secureboot.sh    # firmware-state detection, non-interactive MOK st
 tests/checks/boot-entries.sh  # cleanbootentries=1: which UEFI boot entries go after a deploy and why the rest stay, through the real end of fog.download and completeTasking(); snapshot before the first write, BootOrder before the deletes, a refused or wrong write deletes nothing (fogproject#3567; ADR-0026)
 tests/checks/fast-startup-off.sh  # faststartupoff=1: HiberbootEnabled goes to 0 in the Windows a Partclone deploy wrote; which partitions, the proven reged commands, read back decides, a failure never holds the deploy; a real reged on PATH adds real hives
 tests/checks/hostname.sh      # changeHostname(): only partitions this deploy wrote, the current control set and 001, read back decides, a missing key writes nothing, a failure never stops the deploy; clearMountedDevices() says Done only for a write
+tests/checks/password-reset.sh   # fog.chntpw (fos#396): NTFS through ntfs-3g with remove_hiberfile, no mount in the overlay without a type, chntpw exit 2 is written and 0 is nothing, no password changed ends in an error, BitLocker is never mounted
 tests/checks/nothing-written.sh  # a deploy that writes nothing ends in an error: a raw image with one partition chosen, a chosen partition without a file, an empty restore; MBR only, LVM, multicast and missing swap files still finish
 tests/checks/empty-mac-fallback.sh  # $mac resolved from the NICs when the server sent none (fogproject#1767)
 tests/checks/status-reporting.sh    # fog.statusreporter: what reaches service/progress.php, and what must not
@@ -232,6 +233,7 @@ tests/checks/hostinfo-booted-host.sh  # hostgetkey.php and hostinfo.php are aske
 tests/checks/tls-trust.sh           # fog.curl: fogpin= pinning, CA-bundle verification, warn-once -k fallback (fos#102)
 tests/checks/partclone-json-progress.sh  # progress from partclone --json-status: no patch file, the partclone.mk hook fails on a changed Makefile.am, every live call has the option, the reporter ends nothing, its old-server line matches the deleted C patch (fos#323)
 
+tests/checks/builtin-firmware-config.sh # the three kernels have the same firmware files, with each file that a network or SCSI card needs to start (fos#397)
 tests/checks/secureboot-config.sh   # kernel configs carry the Secure Boot hardening symbols (ADR-0010)
 tests/checks/pcie-aspm-config.sh    # kernel configs can control PCIe ASPM (ADR-0013)
 tests/checks/acpi-battery-config.sh # kernel configs build in ACPI AC/battery; x64/x86 keep PM, suspend, hibernation, intel_idle off (fogproject#2802)
