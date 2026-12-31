@@ -228,7 +228,11 @@ getMACAddresses() {
 # belongs, only because getMACAddresses has to be defined first. It is after
 # the usb /tmp/hinfo.txt source, so a USB boot still gets its own answer in
 # preference to this one. Guarded on empty, so a normal tasking pays nothing.
-if [[ -z $mac ]]; then
+#
+# Not on the task boot of a registered host (taskinfo=1). There the menu found a
+# host that has no MAC, and the NICs can be those of another host with a task of
+# its own (fos#377). The server then refuses the check-in.
+if [[ -z $mac && $taskinfo != 1 ]]; then
     export mac=$(getMACAddresses)
 fi
 # Gets all macs and types.
@@ -7611,6 +7615,7 @@ loadTaskInfo() {
     if readTaskInfo "$up"; then
         echo " * Task settings read from the server"
     else
+        [[ $(bootMenuMac) == none ]] && echo " * The boot menu did not name one MAC address for this computer"
         echo " * Could not read the task settings from the server; using the boot settings"
         # Nothing was posted, so this boot got no token. But an earlier boot of
         # the task can have left one, and then an NFS capture would be lost. So
@@ -7822,26 +7827,54 @@ installDebugSshKeys() {
 }
 # Prints the MAC of the host that the boot menu selected (fos#377). The menu can
 # find the host by its hardware, and a shared network adapter then belongs to
-# another host. Prints nothing on a USB boot, or when the kernel line has no
-# valid MAC. It reads the kernel line, because a sourced reply can change $mac.
+# another host. It reads the kernel line, because a sourced reply can change $mac.
+#
+# An administrator can put a mac= on the line too, before the one of the server
+# and after it (FOG_KERNEL_ARGS, the arguments of the host). Only the server
+# writes ftp= or fosscripts= directly after its mac=. If more than one is like
+# that, the iPXE line decides: there the server writes its mac= directly after
+# setmacto= (and ipv6boot=1). A U-Boot line has no setmacto=.
+#
+# Prints "none" when the line does not name one host: two are possible, the MAC
+# of the server is not valid, or a task boot (taskinfo=1) has none. FOS then asks
+# for no host, because the MACs of the cards can be those of another one. Prints
+# nothing when the menu selected no host: a USB boot, a registration.
 bootMenuMac() {
-    local word found=""
+    local i before mac all="" first="" menu=0
     local -a words=()
     [[ $boottype == usb ]] && return 0
     read -ra words < /proc/cmdline || :
-    # The last value counts, and an empty one does not, as in the loop at the top
-    for word in "${words[@]}"; do
-        [[ $word == mac=?* ]] && found="${word#mac=}"
+    for i in "${!words[@]}"; do
+        [[ ${words[i]} == taskinfo=1 ]] && menu=1
+        [[ ${words[i]} == mac=* && ${words[i+1]-} == @(ftp|fosscripts)=* ]] || continue
+        mac="${words[i]#mac=}"
+        [[ $mac =~ ^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$ ]] || mac=none
+        mac="${mac,,}"
+        [[ -z $all || $all == "$mac" ]] && all="$mac" || all=several
+        before=""
+        [[ $i -gt 0 ]] && before="${words[i-1]}"
+        [[ $i -gt 1 && $before == ipv6boot=1 ]] && before="${words[i-2]}"
+        [[ $before == setmacto=* ]] || continue
+        [[ -z $first || $first == "$mac" ]] && first="$mac" || first=several
     done
-    [[ $found =~ ^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$ ]] && printf '%s' "$found"
-    return 0
+    [[ $all == several ]] && all="${first:-none}"
+    [[ $all == several || ( -z $all && $menu -eq 1 ) ]] && all=none
+    printf '%s' "$all"
+}
+# Prints how this computer names itself to the server: the MAC of bootMenuMac(),
+# "none" included, or else the MACs of the network cards.
+hostMacs() {
+    local macs
+    macs=$(bootMenuMac)
+    [[ -n $macs ]] || macs=$(getMACAddresses)
+    echo "$macs"
 }
 # Fetches this host's key and then its hostinfo reply into /tmp/hinfo.txt.
 #
 # Shared by the USB boot path in bin/fog and by continueIntoTask(), so the two
 # cannot drift. Leaves the MAC in $hostInfoMac and the system UUID in $sysuuid.
-# That is the MAC of bootMenuMac(), or else the MACs of the network cards. Both
-# requests send the same one.
+# That is the one of hostMacs(), and both requests send it. When it is "none", no
+# request is made and the result is 1.
 #
 # status/hostgetkey.php answers its refusals ("Invalid Tasking", "Host Invalid",
 # "Host token is currently in use") as a 200 with text, so a body is a key only
@@ -7873,8 +7906,12 @@ fetchHostInfo() {
     local keyrc=0
     local up="" tries=1 try=0 rc=0 admission=0
     [[ $2 == *'&firmwarecontent=1'* ]] && admission=1 tries=4
-    hostInfoMac=$(bootMenuMac)
-    [[ -n $hostInfoMac ]] || hostInfoMac=$(getMACAddresses)
+    hostInfoMac=$(hostMacs)
+    if [[ $hostInfoMac == none ]]; then
+        hostInfoMac=""
+        rm -f /tmp/hinfo.txt
+        return 1
+    fi
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $try -lt $tries ]]; do

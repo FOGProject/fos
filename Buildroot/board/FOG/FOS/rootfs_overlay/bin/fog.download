@@ -115,7 +115,8 @@ if [[ $contentDeploy == 0 ]]; then
     . /bin/fog.checkmount
 fi
 origmac=$mac
-mac=$(getMACAddresses | base64)
+# The host of the report token, which the inventory carries too (fos#377)
+mac=$(hostMacs | base64)
 . /bin/fog.inventory "true"
 mac="$origmac"
 origmac=""

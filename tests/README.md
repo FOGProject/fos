@@ -767,9 +767,12 @@ tests/checks/hostinfo-booted-host.sh
                               # fos#377: every caller of fetchHostInfo() asks
                               # for the host of the kernel line's mac=, also
                               # when the network adapter belongs to another
-                              # host with a task. USB, and a line with no valid
-                              # mac=, send the MACs of the network cards. The
-                              # key and hostinfo.php get the same MAC. The
+                              # host with a task, and when an administrator
+                              # added a mac= to the line (iPXE and U-Boot). USB
+                              # and a registration send the MACs of the network
+                              # cards. A task boot whose line does not name one
+                              # host asks for none. The key, hostinfo.php and
+                              # the inventory of a deploy get the same MAC. The
                               # replies are captured from a real server
                               # (fixtures/hostinfo-booted-host)
 tests/checks/shutdown-at-checkout.sh

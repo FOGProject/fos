@@ -150,7 +150,7 @@ setup() {
     [[ $2 == *lease* ]] && touch "$SANDBOX/lease"
     [[ $2 == *lease4* ]] && touch "$SANDBOX/lease4"
     [[ $2 == *v6only* ]] && rm -f "$SANDBOX/ipv4"
-    echo "loglevel=3 web=http://fog.example/fog/ mac=$MAC type=down $1" > "$SANDBOX/cmdline"
+    echo "loglevel=3 web=http://fog.example/fog/ mac=$MAC ftp= type=down $1" > "$SANDBOX/cmdline"
 }
 
 # mount_site -- runs the real fog.mount after funcs.sh. Prints its output, then

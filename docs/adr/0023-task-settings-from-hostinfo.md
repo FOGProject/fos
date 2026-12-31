@@ -375,9 +375,20 @@ network cards, FOS got the settings, the image and the tokens of that other host
 So `fetchHostInfo()` asks for the host of the `mac=` on the kernel line, which
 the boot menu writes for the host that it selected. The key request and the
 `hostinfo.php` request send the same MAC. `bootMenuMac()` reads it from
-`/proc/cmdline`, because a sourced reply can change `$mac`. A USB boot, and a
-kernel line with no valid MAC (a registration), send the MACs of the network
-cards.
+`/proc/cmdline`, because a sourced reply can change `$mac`. A USB boot and a
+registration send the MACs of the network cards. The inventory of a deploy
+carries the token of the selected host, so it names that host too.
+
+An administrator can add a `mac=` in `FOG_KERNEL_ARGS` or in the arguments of the
+host. The server writes both before its own `mac=` and again after it. So neither
+the first nor the last one is safe. The `mac=` of the server is the one with
+`ftp=` or `fosscripts=` directly after it. If two are like that, an iPXE line
+still has the one of the server directly after `setmacto=` (and `ipv6boot=1`). A
+U-Boot line has no `setmacto=`.
+
+FOS does not guess. When the line of a task boot (`taskinfo=1`) does not name one
+host, or its `mac=` is empty, FOS makes no request, and the kernel line stands
+with no token. It does not use the MACs of the cards for its reports either.
 
 There is no second request with the MACs of the cards when the server refuses
 the MAC of the kernel line. That request could get the task of the other host.

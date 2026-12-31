@@ -11,15 +11,19 @@
 #
 #   * after a boot through the menu, each caller of fetchHostInfo() sends the
 #     mac= of the kernel line, to both requests, also after a reply changed $mac;
-#   * a USB boot, and a kernel line with no valid mac=, send the MACs of the
-#     network cards;
+#   * a mac= of an administrator on that line, before the one of the server or
+#     after it, never selects the host;
+#   * a USB boot and a registration send the MACs of the network cards;
+#   * a task boot whose line does not name one host asks for no host;
+#   * the inventory of a deploy names the same host as its token;
 #   * when the server refuses the MAC of the kernel line, FOS does not ask with
 #     the MACs of the cards: the kernel line stands.
 #
 # fixtures/hostinfo-booted-host holds the kernel line and the two replies of a
-# real server (boot.php, hostgetkey.php and hostinfo.php of working-1.9, mode
-# register). The adapter is the primary MAC of the owner, and both hosts have a
-# deploy task. fog.curl is a double that plays the two pages.
+# real server (boot.php, hostgetkey.php and hostinfo.php of working-1.9, with
+# FOG_HOST_IDENTIFY_SMBIOS=register). The adapter is the primary MAC of the owner,
+# and both hosts have a deploy task. fog.curl is a double that plays the two
+# pages.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
@@ -161,12 +165,61 @@ run "boottype=usb $LINE" "$OWNER|02:45:22:00:00:09" 'fetchHostInfo; echo "$hostI
 check "$OUT$ASKED" "$OWNER|02:45:22:00:00:09 $(pair "$OWNER|02:45:22:00:00:09")" '3. a USB boot sends the MACs of the cards'
 run "web=http://192.0.2.1/fog/ mode=manreg" "$SELECTED" 'continueIntoTask'
 check "$ASKED $([[ -e $SANDBOX/ran.download ]] && echo ran)" "$(pair "$SELECTED") ran" '3b. a deploy after a registration has no mac= and sends the MACs of the cards'
-for bad in 'mac=' 'mac=foo' 'mac=02:45:22:00:00' "mac=$SELECTED:04" 'xmac=02:45:22:00:00:03' 'mac=${net0/mac}' "mac=$SELECTED|$OWNER"; do
-    run "${LINE/mac=$SELECTED/$bad}" "$OWNER" 'fetchHostInfo strict'
-    check "$ASKED" "$(pair "$OWNER")" "3c. $bad is no valid MAC: the MACs of the cards"
+run "web=http://192.0.2.1/fog/ mac=$OWNER setmacto=$OWNER mode=manreg mac=$OWNER" "$SELECTED" 'continueIntoTask'
+check "$ASKED" "$(pair "$SELECTED")" "3c. the mac= of an administrator names no host on a registration line"
+
+# ---- 3d. a task boot whose line does not name one host: no request at all --------
+none() { # none <kernel line> <text>
+    run "$1" "$OWNER" 'loadTaskInfo; echo "mac=[$mac]"; hostMacs'
+    check "$ASKED$(setting img)" '' "$2: no request"
+    [[ $OUT == *"did not name one MAC address"*"using the boot settings"*$'\nnone' ]]
+    check $? 0 "$2: the screen says so"
+}
+for bad in 'mac=' 'mac=foo' 'mac=02:45:22:00:00' "mac=$SELECTED:04" 'xmac=02:45:22:00:00:03' 'mac=${net0/mac}' "mac=$SELECTED|$OWNER" "mac=${SELECTED//:/-}"; do
+    none "${LINE/mac=$SELECTED/$bad}" "3d. $bad"
+    none "${LINE/mac=$SELECTED/$bad} mac=$OWNER" "3d. $bad, and a mac= of an administrator"
 done
-run "mac=$OWNER $LINE mac=" "$OWNER" 'fetchHostInfo strict'
-check "$ASKED" "$(pair "$SELECTED")" '3d. the last mac= with a value counts, as in the loop that reads the kernel line'
+run "${LINE/mac=$SELECTED/mac=}" "$OWNER" 'echo "[$mac]"'
+check "$OUT" '[]' '3e. a host with no MAC: the reports do not go out with the MACs of the cards'
+
+# ---- 3f. the mac= of an administrator, on each line that a server writes ----------
+# FOG_KERNEL_ARGS and the arguments of the host stand before the arguments of the
+# server and again after them (BootMenuBase.php). bootline <loader> <arguments>
+bootline() {
+    local args="${2:+ $2}" head tail="ftp=192.0.2.1 storage=192.0.2.1:/images/ fosscripts=1 storageip=192.0.2.1 osid=9"
+    case $1 in
+        ipxe) head="initrd=init.xz root=/dev/ram0 rw web=http://192.0.2.1/fog/ rootfstype=ext4$args  nvme_core.default_ps_max_latency_us=0 setmacto=$OWNER" ;;
+        ipxe6) head="initrd=init.xz root=/dev/ram0 rw web=http://192.0.2.1/fog/ rootfstype=ext4$args  nvme_core.default_ps_max_latency_us=0 setmacto=$OWNER ipv6boot=1" ;;
+        archive) head="initrd=init.xz web=http://192.0.2.1/fog/$args setmacto=$OWNER"; tail="fosscripts=1 osid=9" ;;
+        uboot) head="loglevel=4 root=/dev/ram0 rw web=http://192.0.2.1/fog/ consoleblank=0 rootfstype=ext4$args" ;;
+    esac
+    echo "$head mac=${3-$SELECTED} $tail taskinfo=1 type=down$args"
+}
+for loader in ipxe ipxe6 archive uboot; do
+    for args in '' "mac=$OWNER" 'mac=' 'mac=foo' 'mac="02:45:22:00:00:01"' "foo=\"a mac=$OWNER\"" "setmacto=$OWNER mac=$OWNER" "mac=$OWNER setmacto=$OWNER"; do
+        run "$(bootline $loader "$args")" "$OWNER" 'loadTaskInfo'
+        check "$ASKED $(setting img)" "$(pair "$SELECTED") rightimage" "3f. $loader, administrator: $args"
+    done
+    none "$(bootline $loader "mac=$OWNER" '')" "3g. $loader, a host with no MAC and an administrator's mac="
+done
+# An administrator who copied a part of the server's line
+copied="mac=$OWNER ftp=192.0.2.1"
+run "$(bootline ipxe "$copied")" "$OWNER" 'loadTaskInfo'
+check "$ASKED" "$(pair "$SELECTED")" '3h. iPXE: the mac= after setmacto= is the one of the server'
+none "$(bootline uboot "$copied")" '3i. U-Boot: nothing on the line tells the two apart'
+none "$(bootline ipxe "setmacto=$OWNER $copied")" '3j. iPXE, with the setmacto= copied too'
+
+# ---- 3k. the inventory of a deploy goes to the host of the token ------------------
+# The lines of fog.download around the inventory, with a double of it.
+sed -n '/^origmac=\$mac$/,/^mac="\$origmac"$/p' "$OVERLAY/bin/fog.download" |
+    sed 's#^\. /bin/fog.inventory.*#base64 -d <<< "$mac"#' > "$SANDBOX/inventory"
+inventory='. "$SANDBOX/inventory"; echo "$mac"'
+run "$LINE" "$OWNER" "$inventory"
+check "$OUT" "$SELECTED"$'\n'"$SELECTED" '3k. the inventory names the host of the boot menu, and $mac comes back'
+run "web=http://192.0.2.1/fog/ mode=manreg" "$OWNER|$SELECTED" "mac=x; $inventory"
+check "$OUT" "$OWNER|$SELECTED"$'\nx' '3l. with no host of the menu it names the cards, as before'
+run "${LINE/mac=$SELECTED/mac=}" "$OWNER" "$inventory"
+check "$OUT" none '3m. it names no host when the line names none'
 
 # ---- 4. the server refuses the MAC of the kernel line ---------------------------
 export REFUSE="$SELECTED"
