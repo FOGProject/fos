@@ -7181,7 +7181,13 @@ reportToServer() {
     # An unregistered or pending host has a hostless task that the server finds
     # by its boot token, so the report names the task the same way.
     # curl reads the token from the pipe below, so that it is no argument.
-    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode fogtoken@-)
+    local +x credential="${fogtoken-}" reportField=""
+    if [[ -n $credential ]]; then
+        tokenArg=(--data-urlencode fogtoken@-)
+    elif reportField=$(reportTokenField) && [[ -n $reportField ]]; then
+        credential="${reportField#&fogreporttoken=}"
+        tokenArg=(--data-urlencode fogreporttoken@-)
+    fi
     local taskField=""
     taskField=$(taskIdField)
     [[ -n $taskField ]] && tokenArg+=(--data-urlencode "${taskField#&}")
@@ -7191,7 +7197,7 @@ reportToServer() {
     # real newline; the server flattens control characters back to spaces, and
     # would otherwise be handed the two literal characters.
     report=$(printf '%b' "$str" 2>/dev/null) || report="$str"
-    printf '%s' "${fogtoken-}" | fog.curl "${transport[@]}" --max-time 5 \
+    printf '%s' "$credential" | fog.curl "${transport[@]}" --max-time 5 \
         --data-urlencode "mac=$mac" \
         --data-urlencode "sysuuid=$sysuuid" \
         --data-urlencode "type=$type" \
