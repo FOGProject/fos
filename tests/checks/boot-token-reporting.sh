@@ -197,8 +197,12 @@ note "5b. progress sends no token field when there is none" "$err"
 # --- 6. the callers hand the token to the reporter ------------------------
 for f in fog.download fog.upload; do
     err=""
-    grep -Eq '^fog\.statusreporter "\$mac" "\$web" "\$fogtoken" & disown$' "$REPO_BIN/$f" \
-        || err="does not pass \"\$fogtoken\" as the third argument"
+    invocation='fog.statusreporter "$mac" "$web" "$fogtoken"'
+    if [[ $f == fog.download ]]; then
+        invocation+=' "$transferHealthAttempt"'
+    fi
+    grep -Fxq "$invocation & disown" "$REPO_BIN/$f" \
+        || err="does not pass the expected reporter arguments in order"
     note "6. $f starts the reporter with the token" "$err"
 done
 
