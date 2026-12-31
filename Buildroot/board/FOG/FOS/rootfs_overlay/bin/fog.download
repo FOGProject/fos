@@ -117,7 +117,9 @@ fi
 origmac=$mac
 # Only when no mac= came from the server. fog.inventory reads funcs.sh again,
 # which gives $mac the host of the report token on a task boot (fos#377).
-mac=$(getMACAddresses | base64)
+# hostMacs: a boot from USB can have the MAC of the host from the key reply, and
+# the report token is of that host (fogproject#4645).
+mac=$(hostMacs | base64)
 . /bin/fog.inventory "true"
 mac="$origmac"
 origmac=""
