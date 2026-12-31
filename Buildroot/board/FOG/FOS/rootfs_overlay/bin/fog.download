@@ -122,6 +122,8 @@ mac=$(getMACAddresses | base64)
 mac="$origmac"
 origmac=""
 layPartSize="-1s"
+# The reporter does not read funcs.sh
+export taskidpost="$(taskIdField)"
 fog.statusreporter "$mac" "$web" "$fogtoken" & disown
 statusReporter="$!"
 fixed_size_partitions=""

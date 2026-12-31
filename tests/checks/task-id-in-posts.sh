@@ -73,7 +73,7 @@ if [[ $seen == *taskerror.php ]]; then
     echo "$fields" >> "$SANDBOX/reports"
     exit 0
 fi
-echo "${seen##*/} $data" >> "$SANDBOX/calls"
+echo "${seen##*/} $data$fields" >> "$SANDBOX/calls"
 n=$(wc -l < "$SANDBOX/calls")
 line=$(sed -n "${n}p" "$SANDBOX/plan")
 [[ -n $line ]] || line=$(tail -n 1 "$SANDBOX/plan")
@@ -358,6 +358,40 @@ CONTINUE="export fogtaskid='41'" run "$NEXT" "ANSWERED=osid=9"
 CONTINUE="export fogtaskid='41'" run "$NEXT" "ANSWERED=osid=9 fogtaskid=42"
 [[ $OUT == *"FIRMWARE [42] mode=fwupdate"* ]] || err="$err a number in the reply: $OUT"
 note "17. the firmware update after a deploy never uses the number of the deploy" "$err"
+
+# --- 18-19. the progress of a transfer ---------------------------------------
+# The lines of fog.download and fog.upload that start the reporter run, with the
+# shipped reporter. It posts at each poll here.
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" -e 's#^minpostsecs=.*#minpostsecs=0#' -e 's#^keepalivesecs=.*#keepalivesecs=0#' \
+    "$REPO_BIN/fog.statusreporter" > "$STUBBIN/fog.statusreporter"
+printf '#!/bin/bash\nexec sleep 0.2\n' > "$STUBBIN/usleep"
+chmod +x "$STUBBIN/fog.statusreporter" "$STUBBIN/usleep"
+# progress <script> [name=value]...: until three posts, or for ten seconds
+progress() {
+    local script="$1"
+    shift
+    sed -n -e '/^export taskidpost=/p' -e '/^fog\.statusreporter /p' "$REPO_BIN/$script" > "$SANDBOX/start"
+    run 'cp "$DOC" "$SANDBOX/tmp/partclone.json"; . "$SANDBOX/start"; pid=$!
+        for ((i = 0; i < 100; i++)); do [[ $(wc -l < "$SANDBOX/calls") -lt 3 ]] || break; sleep 0.1; done
+        kill -0 "$pid" 2>/dev/null && echo ALIVE; kill "$pid" 2>/dev/null' "$@" 2>&1
+}
+export DOC="$HERE/fixtures/partclone-json/capture-running.json"
+sent="" refused=""
+for script in fog.download fog.upload; do
+    echo '|' > "$SANDBOX/plan"
+    progress "$script" fogtaskid=41
+    [[ $CALLS -ge 3 && $(ids) == "taskid=41 " && $(grep -vc '^progress.php .* taskid=41$' "$SANDBOX/calls") -eq 0 ]] \
+        || sent="$sent [$script: $(head -n 1 "$SANDBOX/calls")]"
+    for setting in fogtaskid= isdebug=yes; do
+        progress "$script" fogtaskid=41 "$setting"
+        [[ $CALLS -ge 3 && -z $(ids) ]] || sent="$sent [$script $setting: $(head -n 1 "$SANDBOX/calls")]"
+    done
+    echo "none|$GONE" > "$SANDBOX/plan"
+    progress "$script" fogtaskid=41
+    [[ $CALLS -ge 3 && $OUT == ALIVE && $REPORTS -eq 0 ]] || refused="$refused [$script: calls=$CALLS reports=$REPORTS out=$OUT]"
+done
+note "18. the progress of a deploy and a capture sends the task ID" "$sent"
+note "19. a refused progress post stops nothing, and shows and reports nothing" "$refused"
 
 echo
 echo "passed: $PASS   failed: $FAIL"

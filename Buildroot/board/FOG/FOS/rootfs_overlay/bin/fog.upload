@@ -32,6 +32,8 @@ hd=""
 echo " * Preparing to send image file to server"
 percent="$pct"
 [[ $pct -lt 5 || $pct -ge 100 ]] && percent=5
+# The reporter does not read funcs.sh
+export taskidpost="$(taskIdField)"
 fog.statusreporter "$mac" "$web" "$fogtoken" & disown
 statusReporter="$!"
 prepareUploadLocation "$imagePath"
