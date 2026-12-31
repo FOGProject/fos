@@ -57,6 +57,8 @@ sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.
     -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
     -e "s#/tmp/fogcontent\.#$SANDBOX/fogcontent.#g" \
     -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
+    -e "s#/tmp/fog\.nohost#$SANDBOX/fog.nohost#g" \
+    -e "s#/tmp/fog\.unfinished#$SANDBOX/fog.unfinished#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"
