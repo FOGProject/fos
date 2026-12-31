@@ -378,6 +378,11 @@ for iface in $ifaces; do
 done
 
 # If we end up here something went wrong as we do exit the script as soon as we get an IP!
+# The boot report (mode=bootdiag, fos#402) needs no network, so the boot goes on.
+if [[ $mode == bootdiag ]]; then
+    echo "There is no network. The boot goes on, because the boot report does not need it."
+    exit 0
+fi
 if [[ -n $staticError ]]; then
     [[ -z $staticAsk ]] && echo "The static network settings on the kernel command line are wrong."
     echo "$staticError"

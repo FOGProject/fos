@@ -111,6 +111,9 @@ if [[ -n $mode && $mode != +(*debug*) && -z $type ]]; then
         diskdiag)
             fog.diskdiag
             ;;
+        bootdiag)
+            fog.bootdiag
+            ;;
         firmware)
             fog.firmware
             ;;
