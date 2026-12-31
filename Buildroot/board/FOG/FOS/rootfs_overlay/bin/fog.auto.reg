@@ -90,6 +90,7 @@ registrationIdentity="sysserial=${sysserial}&sysuuid=${sysuuid}&mbserial=${mbser
 registrationSB=$(sbRegistrationRequest)
 while [[ -z $res ]]; do
     callServer "${web}service/auto.register.php" "$registrationIdentity$registrationSB&productKey=${productKey}&regprofile=${regprofile}"
+    keepRegisteredMac
     res="$serverBody"
     case $count in
         [0-8])

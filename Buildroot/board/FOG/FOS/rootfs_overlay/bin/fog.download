@@ -115,12 +115,16 @@ if [[ $contentDeploy == 0 ]]; then
     . /bin/fog.checkmount
 fi
 origmac=$mac
+# Only when no mac= came from the server. fog.inventory reads funcs.sh again,
+# which gives $mac the host of the report token on a task boot (fos#377).
 mac=$(getMACAddresses | base64)
 . /bin/fog.inventory "true"
 mac="$origmac"
 origmac=""
 layPartSize="-1s"
 [[ -z $transferHealthAttempt ]] || rm -f /tmp/fog-transfer-phase /tmp/partclone.json
+# The reporter does not read funcs.sh
+export taskidpost="$(taskIdField)"
 fog.statusreporter "$mac" "$web" "$fogtoken" "$transferHealthAttempt" & disown
 statusReporter="$!"
 fixed_size_partitions=""
