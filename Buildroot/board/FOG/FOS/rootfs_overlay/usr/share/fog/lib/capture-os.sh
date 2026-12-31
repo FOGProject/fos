@@ -19,7 +19,7 @@ captureOsAssertSource() {
     [[ -n $fogCaptureSource ]] || return 0
     [[ $(readlink -f -- "$1") == "$fogCaptureSource" &&
         $(captureOsDiskSequence "$fogCaptureSource") == "$fogCaptureDiskSequence" ]] ||
-        handleError "The capture source changed after operating system detection. Start a new capture."
+        handleError "The capture source changed after operating system detection. Reconnect the original disk before starting a new capture." "" no-source-recovery
 }
 
 prepareCaptureOS() {

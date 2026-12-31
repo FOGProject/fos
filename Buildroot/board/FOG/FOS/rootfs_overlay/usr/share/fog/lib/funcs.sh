@@ -8355,10 +8355,12 @@ handleError() {
     closeLayer
     closeClearKeyPart
     closeLuks
-    # Before the hybrid MBR: sfdisk writes the MBR of a GPT disk too.
-    restoreSourceTableOnError
-    # fos#283: put back a hybrid MBR that a resizable capture made protective
-    restoreHybridSourceOnError
+    if [[ ${3-} != no-source-recovery ]]; then
+        # Before the hybrid MBR: sfdisk writes the MBR of a GPT disk too.
+        restoreSourceTableOnError
+        # fos#283: put back a hybrid MBR that a resizable capture made protective
+        restoreHybridSourceOnError
+    fi
     # The token must not outlive the task, report or no report.
     contentCleanup
     # The report token (fogproject#2549) ends with the task too.
@@ -8375,9 +8377,11 @@ handleError() {
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'
-    # The source of a resizable capture: after the message, because it is slow
-    growSourceBackOnError
-    finishSourceRecordOnError
+    if [[ ${3-} != no-source-recovery ]]; then
+        # The source of a resizable capture: after the message, because it is slow
+        growSourceBackOnError
+        finishSourceRecordOnError
+    fi
     # Last, so it is still on the screen while the computer waits (fogproject#4012).
     printClientAddresses
     if [[ -z $isdebug ]]; then

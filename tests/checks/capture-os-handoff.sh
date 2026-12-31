@@ -17,7 +17,13 @@ fog.osdetect() { printf '{"schema_version":1,"disk":"/dev/vda","status":"%s"}\n'
 dmidecode() { echo 'fixture-uuid'; }
 reportTokenField() { echo -n '&fogreporttoken=fixture'; }
 taskIdField() { printf '&taskid=%s' "$fogtaskid"; }
-handleError() { echo "$*"; exit 91; }
+handleError() {
+    if [[ $1 == 'The capture source changed'* ]]; then
+        [[ ${3-} == no-source-recovery ]] || exit 93
+    fi
+    echo "$*"
+    exit 91
+}
 callServer() {
     [[ $1 == */service/Pre_Stage1.php &&
         $2 == *'&captureos=prepare&capturetask=38&capturesource=/dev/vda&capturediskseq=17'* &&
