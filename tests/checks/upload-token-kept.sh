@@ -35,6 +35,9 @@ note() {
 # <file> <function, or - for none> <what it calls>
 #
 # bin/fog                a USB boot, and that one never asks with contentup=1
+# confirmHostByCards     runs in fetchHostInfo before the first request of the
+#                        boot, and once per boot: /tmp/foghost.mac or
+#                        /tmp/fog.nohost ends it
 # contentRefetch         a deploy only: fog.download and stageContentImage
 # continueIntoFirmware   after a completed deploy only
 # continueIntoTask       after a registration, into a deploy
@@ -47,6 +50,7 @@ bin/fog.download - contentRefetch
 bin/fog.man.reg - continueIntoTask
 bin/fog.replacehost - continueIntoTask
 etc/init.d/S99fog - continueIntoFirmware
+usr/share/fog/lib/funcs.sh confirmHostByCards hostinfo.php
 usr/share/fog/lib/funcs.sh contentRefetch fetchHostInfo
 usr/share/fog/lib/funcs.sh contentUpAskAgain readTaskInfo
 usr/share/fog/lib/funcs.sh continueIntoFirmware fetchHostInfo

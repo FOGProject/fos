@@ -13,6 +13,11 @@ if [[ $boottype == usb && ! -z $web ]]; then
     # kernel line.
     clearCmdlineContentNames
 fi
+# The task can be the one of another host (fos#377)
+if hostNotConfirmed; then
+    resultPause
+    exit 1
+fi
 # Over HTTPS on an HTTPS deploy, else over NFS (funcs.sh, fogproject#2545).
 # The source stays here, at the top level, so a declare in a script is global.
 # The secrets of the scripts (fogproject#2607) are fetched once, then set as

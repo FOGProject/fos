@@ -57,6 +57,8 @@ sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.
     -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
     -e "s#/tmp/fogcontent\.#$SANDBOX/fogcontent.#g" \
     -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
+    -e "s#/tmp/fog\.nohost#$SANDBOX/fog.nohost#g" \
+    -e "s#/tmp/fog\.unfinished#$SANDBOX/fog.unfinished#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"
@@ -642,7 +644,7 @@ sed -e '/^\[\[ ! -h \/dev\//d' \
 # s99 <kernel args> <server reply lines> -- prints the commands S99fog ran.
 s99() {
     rm -f "$SANDBOX/s99.log" "$SANDBOX/s99.hostinfo" "$SANDBOX/hinfo.txt" "$SANDBOX/hinfo.continue"
-    printf 'loglevel=3 web=http://fog.example/fog/ mac=%s %s\n' "$MAC" "$1" > "$CMD99"
+    printf 'loglevel=3 web=http://fog.example/fog/ mac=%s ftp= %s\n' "$MAC" "$1" > "$CMD99"
     (
         export PATH="$S99BIN:$STUBBIN:$PATH" SANDBOX KEY MAC
         export FAKE_HINFO="$(printf "[[ -z \$mac ]] && export mac='%s'\n%s" "$MAC" "$2")"

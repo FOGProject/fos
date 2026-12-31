@@ -366,6 +366,61 @@ have left one. So `loadTaskInfo()` leaves the marker with the word `boot`, and
 `fog.upload` asks once more. When that request also gets no key, the capture uses
 NFS, as before: a key failure never stops a first capture.
 
+## Amendment: the MAC of the request (fos#377)
+
+The boot menu can find the host by its hardware (`FOG_HOST_IDENTIFY_SMBIOS`).
+The network adapter can then belong to another host. With the MACs of the
+network cards, FOS got the settings, the image and the tokens of that other host.
+
+So `fetchHostInfo()` asks for the host of the `mac=` on the kernel line, which
+the boot menu writes for the host that it selected. The key request and the
+`hostinfo.php` request send the same MAC. `bootMenuMac()` reads it from
+`/proc/cmdline`, because a sourced reply can change `$mac`. A USB boot and a
+registration send the MACs of the network cards. The inventory of a deploy
+carries the token of the selected host, so it names that host too.
+
+An administrator can add a `mac=` in `FOG_KERNEL_ARGS` or in the arguments of the
+host. The server writes both before its own `mac=` and again after it. So neither
+the first nor the last one is safe. The `mac=` of the server is the one with
+`ftp=` or `fosscripts=` directly after it. If two are like that, an iPXE line
+still has the one of the server directly after `setmacto=` (and `ipv6boot=1`). A
+U-Boot line has no `setmacto=`.
+
+The `mac=` of the server can be empty on a task boot (`taskinfo=1`): the host has
+no primary MAC. Then its network card is an additional MAC of the host, or the
+card belongs to another host and the hardware found this one. FOS asks with the
+MACs of the cards and compares the reply with the kernel line
+(`confirmHostByCards()`):
+
+- `hostname=` identifies the host, because a host name is unique in FOG. The
+  server writes it on the line of 1.7, 1.8 and 1.9.
+- `type`, `mode`, `wipemode`, `img`, `imgid` and `osid` identify the task and its
+  image. `storage` identifies neither: the node can change.
+
+Each `hostinfo.php` request ends the tokens of the task, also when it asks for
+none. So FOS first asks `man.hostexists.php` for the name of the host, which
+changes nothing. When the name is another one, FOS asks nothing more, and a task
+that runs on the other host keeps its tokens. When registration is off, the
+server sends no name. Then the reply of `hostinfo.php` alone decides, and the
+other host loses its tokens, as before this change.
+
+If everything is the same, FOS makes the normal request with the MACs of the
+cards. If not, or when the server gives no answer, FOS does not run the task and
+says why on the screen. The same holds for a `mac=` that is not valid, or when two
+are possible. A line with no `hostname=`, or with a second one from an
+administrator, does not identify the host, so the task does not run.
+
+On a task boot `$mac` is always this MAC (`setTaskMac()`), so check-in, progress
+and the end of the task name the host that the token belongs to. A `mac=` of an
+administrator no longer changes the host of a task boot. On any other boot it
+works as before.
+
+There is no second request with the MACs of the cards when the server refuses
+the MAC of the kernel line. That request could get the task of the other host.
+The kernel line then stands, as for any other failure.
+
+Guarded by `tests/checks/hostinfo-booted-host.sh`.
+
 ## References
 
 - ADR-0011 (boot-time config channel), ADR-0020 (`fogpin=`), ADR-0003 (fail loud).

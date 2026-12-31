@@ -20,6 +20,8 @@
 . /usr/share/fog/lib/funcs.sh
 loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
+# The reply can hold a mac= of an administrator (fos#377)
+setTaskMac
 if [[ $mdraid == true ]]; then
     mdadm --auto-detect
     mdadm --assemble --scan

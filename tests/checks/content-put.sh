@@ -664,7 +664,7 @@ check "$RC" 99 'a readonly cuToken from the kernel line, with values present, st
 has "$OUT" "HANDLEERROR: The shell cannot hold the server's HTTPS upload values" 'the error says the shell cannot hold the values'
 
 # ---- 11. contentup=1: when, and only on the taskinfo call --------------------
-UPCMD='loglevel=3 mac=02:00:00:00:0e:11 img=win taskinfo=1 fogpin=abc type=up web=https://fog.example/fog/'
+UPCMD='loglevel=3 mac=02:00:00:00:0e:11 ftp= img=win taskinfo=1 fogpin=abc type=up web=https://fog.example/fog/'
 loadcase() { # loadcase <kernel line>   -> the fetchHostInfo arguments, one call per line
     case_run "$1" <<'EOF'
 fetchHostInfo() {
