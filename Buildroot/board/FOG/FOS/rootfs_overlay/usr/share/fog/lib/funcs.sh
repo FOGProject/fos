@@ -7668,7 +7668,8 @@ loadTaskInfo() {
     contentUpWanted && up="up"
     if readTaskInfo "$up"; then
         echo " * Task settings read from the server"
-    elif ! hostNotConfirmed; then
+    elif [[ ! -e /tmp/fog.nohost ]]; then
+        # Else bin/fog says why the task does not run
         echo " * Could not read the task settings from the server; using the boot settings"
         # Nothing was posted, so this boot got no token. But an earlier boot of
         # the task can have left one, and then an NFS capture would be lost. So
@@ -7878,38 +7879,65 @@ installDebugSshKeys() {
     done <<< "$addrs"
     return 0
 }
-# Prints what identifies the task of the kernel line: the name of the host, then
-# its type, mode, wipe mode and image. Returns 1 when the line does not name one
-# host. A host name is unique in FOG. The server writes hostname= after irqpoll,
-# or after mcastrdv= behind it. With a second hostname= on the line, from an
-# administrator, the reply does not show the name of the host.
+# Prints the host and the task of the settings: a host name is unique in FOG
+hostTask() {
+    taskKind "${hostname-}|${type-}|${img-}|${imgid-}|${osid-}|"
+}
+# Prints the hostTask() of the kernel line. Returns 1 when the line does not name
+# one host. The server writes hostname= after irqpoll, or after mcastrdv= behind
+# it. With a second hostname= on the line, from an administrator, the reply does
+# not show the name of the host.
+#
+# mode=debug and mode=onlydebug are no kind of task. The server writes them as
+# isdebug=yes in its reply (BootMenuBase::flattenKernelArgs()).
 kernelLineTask() {
-    local i key name="" found=0
+    local i found=0
+    local hostname="" type="" img="" imgid="" osid="" mode="" wipemode="" winuser=""
     local -a words=()
-    local -A last=()
     read -ra words < /proc/cmdline || :
     for i in "${!words[@]}"; do
-        key="${words[i]%%=*}"
+        [[ ${words[i],,} == mode=@(debug|onlydebug) ]] && continue
         case ${words[i]} in
             hostname=*)
                 found=$((found + 1))
-                [[ $i -gt 0 && ${words[i-1]} == @(irqpoll|mcastrdv=*) ]] && name="${words[i]#hostname=}"
+                [[ $i -gt 0 && ${words[i-1]} == @(irqpoll|mcastrdv=*) ]] && hostname="${words[i]#hostname=}"
                 ;;
-            type=*|mode=*|wipemode=*|img=*|imgid=*|osid=*)
-                last[$key]="${words[i]#*=}"
+            type=*|img=*|imgid=*|osid=*|mode=*|wipemode=*|winuser=*)
+                printf -v "${words[i]%%=*}" '%s' "${words[i]#*=}"
                 ;;
         esac
     done
-    [[ $found -eq 1 && -n $name ]] || return 1
-    printf '%s|' "$name" "${last[type]-}" "${last[mode]-}" "${last[wipemode]-}" "${last[img]-}" "${last[imgid]-}" "${last[osid]-}"
+    [[ $found -eq 1 && -n $hostname ]] || return 1
+    hostTask
 }
-# Prints the same of a hostinfo.php reply. $1 is the reply
-replyTask() {
-    (
-        unset hostname type mode wipemode img imgid osid
-        . <(hostInfoStatements split /dev/null <(printf '%s\n' "$1")) >/dev/null 2>&1
-        printf '%s|' "${hostname-}" "${type-}" "${mode-}" "${wipemode-}" "${img-}" "${imgid-}" "${osid-}"
-    )
+# Prints the name in the reply of man.hostexists.php. The sentence is in the
+# language of the server. The name is its last word, but not in Japanese. A name
+# has no space in it.
+registeredName() {
+    local name="${serverBody%% として*}"
+    printf '%s' "${name##*[[:space:]]}"
+}
+# Prints the MACs of the network cards that the server knows as the host $1,
+# separated with "|". man.hostexists.php changes nothing, and it looks at the
+# first MAC of a request before the others, so each card is a request of its own.
+# When registration is off, the server sends no text, and all cards count.
+# Returns 1 when the server gives no answer.
+cardsOfHost() {
+    local card try rc own=""
+    local -a cards=()
+    IFS='|' read -ra cards <<< "$(getMACAddresses)"
+    for card in "${cards[@]}"; do
+        for try in {1..26}; do
+            [[ $try -eq 1 ]] || usleep 5000000
+            callServer "${web}service/man.hostexists.php" "mac=$(echo "$card" | base64)" 30
+            rc=$?
+            [[ $rc -eq 1 ]] || break
+        done
+        [[ $rc -ne 1 ]] || return 1
+        # 2 is an empty reply: registration is off
+        [[ $rc -eq 2 || $(registeredName) == "$1" ]] && own+="${own:+|}$card"
+    done
+    printf '%s' "$own"
 }
 # Finds out if the server knows this computer by its network cards, on a task
 # boot whose kernel line has no valid MAC (fos#377). The boot menu found the host
@@ -7918,70 +7946,90 @@ replyTask() {
 #
 # So FOS asks with the MACs of the cards and compares the reply with the kernel
 # line. If the host and the task are the same, /tmp/foghost.mac names the computer
-# from here on, and the result is 0. If not, /tmp/fog.nohost holds the reason,
-# bin/fog does not run the task, and the result is 1.
+# from here on, and the result is 0. If not, /tmp/fog.nohost holds the reason and
+# what the administrator does, bin/fog does not run the task, and the result is 1.
 #
-# Each hostinfo.php request ends the tokens of the task, also when it asks for
-# none. So FOS first asks for the name of the host (man.hostexists.php), which
-# changes nothing, and a task that runs on the other host keeps its tokens. The
-# text is in the language of the server, so FOS looks only for the name in it.
-# When registration is off, the server sends no text, and the reply of
-# hostinfo.php alone decides. This boot has no token yet.
+# Each hostinfo.php request ends the tokens of the task. So FOS first asks which
+# cards are of the host (cardsOfHost()), and a task that runs on another host
+# keeps its tokens. When registration is off, the reply of hostinfo.php alone
+# decides.
 #
-# A lost key blocks the next one for 120 seconds, so FOS asks for longer than that.
+# The server refuses a key for some time while an earlier one is not used: 120
+# seconds after a lost key. Its text is in the language of the server, so each
+# answer without settings counts the same, and FOS asks for longer than that.
+# This loop and the one of goIsForThisTask() are apart, because the tests list
+# each caller of hostinfo.php.
 confirmHostByCards() {
-    local cards want name try rc why="The FOG server did not answer."
+    local want got="" name cards why next text="" try
     local +x key=""
     [[ -e /tmp/fog.nohost ]] && return 1
-    if ! want=$(kernelLineTask); then
-        why="The kernel line does not name one host."
-    else
-        name=$(tr -d '\\' <<< "${want%%|*}")
-        cards=$(getMACAddresses)
-        sysuuid=$(dmidecode -s system-uuid)
-        sysuuid=${sysuuid,,}
-        for try in {1..26}; do
-            [[ $try -eq 2 ]] && echo " * Waiting for the FOG server to confirm the task of this computer"
-            [[ $try -eq 1 ]] || usleep 5000000
-            callServer "${web}service/man.hostexists.php" "mac=$(echo "$cards" | base64)" 30
-            rc=$?
-            # 2 is an empty reply: registration is off
-            [[ $rc -eq 0 || $rc -eq 2 ]] || continue
-            if [[ $rc -eq 0 && ! " $serverBody " =~ [^A-Za-z0-9_-]"$name"[^A-Za-z0-9_-] ]]; then
-                why="The network cards do not belong to the host $name."
-                break
-            fi
-            callServer "${web}status/hostgetkey.php" "mac=$(echo "$cards" | base64)" 30 || continue
-            key="$serverBody"
-            if [[ ! $key =~ ^[0-9a-f]{128}$ ]]; then
-                key="${key//[^[:print:]]/ }"
-                why="The FOG server gave no task for the network cards: ${key:0:100}"
-                [[ $key == *"in use"* ]] && continue
-                break
-            fi
-            callServer "${web}service/hostinfo.php" "sysuuid=${sysuuid}&mac=$cards&hosttoken=$key&taskinfo=1" 30 || continue
-            if [[ "$(replyTask "$serverBody" | tr -d '\\')" == "$(tr -d '\\' <<< "$want")" ]]; then
-                serverBody=""
-                printf '%s\n' "$cards" > /tmp/foghost.mac
-                return 0
-            fi
-            why="The network cards belong to another host, or the task changed."
-            [[ $serverBody == *" export hostname="* ]] || why="The FOG server gave no task settings for the network cards."
-            break
-        done
-        # The reply can hold the join password.
-        serverBody=""
+    next="Give the host a primary MAC address in FOG, then boot this computer from the network again."
+    if [[ $(grep -oE '(^| )mac=[^ ]* (ftp|fosscripts)=' /proc/cmdline | sort -u | wc -l) -gt 1 ]]; then
+        next="Remove mac= from the kernel arguments of the host and from FOG_KERNEL_ARGS in the FOG Settings, then boot this computer from the network again."
     fi
-    printf '%s\n' "$why" > /tmp/fog.nohost
+    if ! want=$(kernelLineTask); then
+        why="The kernel line has no hostname= of the FOG server."
+        if [[ $(grep -oE '(^| )hostname=' /proc/cmdline | wc -l) -gt 1 ]]; then
+            why="The kernel line has more than one hostname=."
+            next="Remove hostname= from the kernel arguments of the host and from FOG_KERNEL_ARGS in the FOG Settings, then boot this computer from the network again."
+        fi
+    else
+        name="${want%%|*}"
+        echo " * Asking the FOG server if the task is for this computer. Without an answer this takes some minutes."
+        if ! cards=$(cardsOfHost "$name"); then
+            why="The FOG server did not answer."
+            next="Check the network and the FOG server, then boot this computer from the network again."
+        elif [[ -z $cards ]]; then
+            why="No network card of this computer has a MAC address of the host $name."
+        else
+            sysuuid=$(dmidecode -s system-uuid)
+            sysuuid=${sysuuid,,}
+            for try in {1..26}; do
+                [[ $try -eq 1 ]] || usleep 5000000
+                text=""
+                callServer "${web}status/hostgetkey.php" "mac=$(echo "$cards" | base64)" 30 || continue
+                key="$serverBody"
+                if [[ ! $key =~ ^[0-9a-f]{128}$ ]]; then
+                    text="${key//[^[:print:]]/ }"
+                    continue
+                fi
+                callServer "${web}service/hostinfo.php" "sysuuid=${sysuuid}&mac=$cards&hosttoken=$key&taskinfo=1" 30 || continue
+                grep -q '^\[\[ -z \$mac \]\] && export mac=' <<< "$serverBody" || continue
+                got=$(taskKindIn <(hostInfoStatements split /dev/null <(printf '%s\n' "$serverBody")) hostTask)
+                break
+            done
+            # The reply can hold the join password
+            serverBody=""
+            if [[ -n $got ]]; then
+                if [[ $got == "$want" ]]; then
+                    printf '%s\n' "$cards" > /tmp/foghost.mac
+                    return 0
+                fi
+                why="No network card of this computer has a MAC address of the host $name."
+                if [[ ${got%%|*} == "$name" ]]; then
+                    why="FOG has another task for the host $name now."
+                    next="Boot this computer from the network again. The boot menu then starts the new task."
+                fi
+            else
+                why="The FOG server gave no task settings for the host $name${text:+: ${text:0:100}}"
+                next="Check the task and the MAC addresses of the host in FOG, then boot this computer from the network again."
+                if [[ $serverCurlRc -ne 0 ]]; then
+                    why="The FOG server did not answer."
+                    next="Check the network and the FOG server, then boot this computer from the network again."
+                fi
+            fi
+        fi
+    fi
+    printf ' * %s\n' "$why" "$next" > /tmp/fog.nohost
     touch /tmp/fog.unfinished
     return 1
 }
 # Says why the task does not run. Returns 1 when it can run.
 hostNotConfirmed() {
     [[ -e /tmp/fog.nohost ]] || return 1
-    echo -e "\n * This task does not run: FOG gave no MAC address for this computer, and FOS cannot confirm that the task is for it."
-    echo " * $(< /tmp/fog.nohost)"
-    echo -e " * Nothing was changed. Give the host a primary MAC address in FOG, then boot from the network again.\n"
+    echo -e "\n * This task does not run, and nothing was changed on this computer."
+    # Not echo -e: the file can hold a text of the server
+    printf '%s\n\n' "$(< /tmp/fog.nohost)"
 }
 # Fetches this host's key and then its hostinfo reply into /tmp/hinfo.txt.
 #
@@ -8651,15 +8699,18 @@ taskStarted() {
 }
 # Prints what a wipe or a password reset does: the mode, the kind of wipe and the
 # account. The kernel line and the server can write one value in two ways.
+#
+# $1 is more text to write in the one way, before it (optional)
 taskKind() {
-    local kind="${mode-}|${wipemode-}|${winuser-}"
+    local kind="${1-}${mode-}|${wipemode-}|${winuser-}"
     kind="${kind//\\/}"
     kind="${kind//"+_+"/ }"
     printf '%s' "${kind/|fastwipe|/|fast|}"
 }
-# Prints the taskKind() of the settings in file $1, without the current ones
+# Prints the taskKind() of the settings in file $1, without the current ones. $2
+# is the function that prints, taskKind when empty
 taskKindIn() {
-    (unset mode wipemode winuser; . "$1" >/dev/null 2>&1; taskKind)
+    (unset hostname type img imgid osid mode wipemode winuser; . "$1" >/dev/null 2>&1; "${2:-taskKind}")
 }
 # Checks that the go of taskStarted is for this task. Returns 0 when it is, 1 when
 # the server has another task now, 2 when the server gives no task settings.

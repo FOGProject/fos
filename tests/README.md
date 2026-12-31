@@ -771,7 +771,8 @@ tests/checks/hostinfo-booted-host.sh
                               # added a mac= to the line (iPXE and U-Boot). USB
                               # and a registration send the MACs of the network
                               # cards. A task boot whose line has no valid MAC
-                              # asks with the cards, and runs only when the
+                              # asks which cards are of the host, in each
+                              # language of the server, and runs only when the
                               # reply is for the host and the task of the line
                               # (lines and replies of 1.7.0, 1.8.1 and 1.9). The
                               # key, hostinfo.php, the inventory of a deploy and

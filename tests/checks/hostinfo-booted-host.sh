@@ -62,8 +62,12 @@ printf '#!/bin/bash\necho 45220000-0000-4000-8000-0000000000C3\n' > "$SANDBOX/bi
 printf '#!/bin/bash\nexit 0\n' > "$SANDBOX/bin/usleep"
 printf '#!/bin/bash\n: > "$SANDBOX/ran.fwupdate"\n' > "$SANDBOX/bin/fog.fwupdate"
 printf '#!/bin/bash\n: > "$SANDBOX/ran.download"\n' > "$SANDBOX/bin/fog.download"
-# The two pages. Each logs the MAC of the request. A key is good only for the host
+# The pages. Each logs the MAC of the request. A key is good only for the host
 # that got it. $REFUSE is a MAC that finds no host (a pending one, for example).
+#
+# hostgetkey.php and hostinfo.php look at all MACs, and the host that has one as
+# its primary MAC wins: the owner. man.hostexists.php looks at the first MAC, and
+# at the others only when no host has it.
 cat > "$SANDBOX/bin/fog.curl" <<'EOF2'
 #!/bin/bash
 out="" data="" url=""
@@ -87,6 +91,12 @@ case $url in
     */status/hostgetkey.php)
         mac=$(base64 -d <<< "${data#mac=}")
         echo "key $mac" >> "$SANDBOX/asked"
+        # A key is in use for the first $BUSY requests, or always. The text is in
+        # the language of the server.
+        if [[ $(grep -c '^key' "$SANDBOX/asked") -le ${BUSY:-0} ]]; then
+            printf 'ホストトークンは現在使用中です\n\n\n\n200'
+            exit 0
+        fi
         case $(host "$mac") in
             owner) printf 'aa%.0s' {1..64} ;;
             selected) printf 'bb%.0s' {1..64} ;;
@@ -99,29 +109,36 @@ case $url in
         mac=${data#*&mac=}
         mac=${mac%%&*}
         host=$(host "$mac")
-        # The comparing request reads the reply from the body
-        if [[ -z $out ]]; then
-            echo "compare $mac" >> "$SANDBOX/asked"
-            if [[ -f $NOANSWER ]]; then rm -f "$NOANSWER"; exit 28; fi
-            cat "${COMPARE:-$FIX/$host.txt}"
-            printf '\n\n\n\n200'
-            exit 0
-        fi
         echo "hostinfo $mac" >> "$SANDBOX/asked"
+        if [[ -f $NOANSWER ]]; then rm -f "$NOANSWER"; exit 28; fi
+        # callServer() reads the reply from the output, with headers and a status
+        body=$out
+        out=${out:-$SANDBOX/body}
         case $host:$data in
-            owner:*"&hosttoken=aa"*|selected:*"&hosttoken=bb"*) cat "$FIX/$host.txt" > "$out" ;;
+            owner:*"&hosttoken=aa"*|selected:*"&hosttoken=bb"*) cat "${COMPARE:-$FIX/$host.txt}" > "$out" ;;
             *) printf 'Invalid token passed for host' > "$out" ;;
         esac
+        # The comparing request (no -o), and those with the confirmed cards
+        if [[ $data != sysuuid=45220000-0000-4000-8000-0000000000c3\&* || ( ( -z $body || -f $SANDBOX/tmp/foghost.mac ) && $data != *"&taskinfo=1"* ) ]]; then
+            echo "BAD-REQUEST" >> "$SANDBOX/asked"
+            printf 'Invalid request' > "$out"
+        fi
+        [[ -z $REPLYDEBUG ]] || printf "%s export isdebug='yes'\n" '[[ -z $isdebug ]] &&' >> "$out"
         # The server puts the arguments of the administrator in the reply too
         [[ -z $REPLYMAC ]] || printf "%s export mac='%s'\n" '[[ -z $mac ]] &&' "$REPLYMAC" >> "$out"
+        [[ -n $body ]] || { cat "$out"; printf '\n\n\n\n200'; }
         ;;
     */service/man.hostexists.php)
-        # The texts of 1.7.0, 1.8.1 and 1.9. $NOREG: registration is off
+        # $NOREG: registration is off. $SAYS: the sentence of 1.7.0, 1.8.1 and
+        # 1.9 in the language of the server
         mac=$(base64 -d <<< "${data#mac=}")
         echo "name $mac" >> "$SANDBOX/asked"
-        case ${NOREG:-$(host "$mac")} in
-            owner) printf 'This machine already registered as %s' "${OWNERNAME:-zz-nic}" ;;
-            selected) printf 'This machine already registered as zz-other' ;;
+        [[ -z $SERVERDOWN ]] || exit 7
+        first=$(host "${mac%%|*}")
+        SAYS="${SAYS:-This machine already registered as %s}"
+        case ${NOREG:-${first:-$(host "$mac")}} in
+            owner) printf "$SAYS" "${OWNERNAME:-zz-nic}" ;;
+            selected) printf "$SAYS" "${SELECTEDNAME:-zz-other}" ;;
             1) ;;
             *) printf '#!ok' ;;
         esac
@@ -208,19 +225,22 @@ check "$ASKED" "$(pair "$SELECTED")" "3c. the mac= of an administrator names no 
 # The lines of bin/fog that stop the task
 sed -n '/^if hostNotConfirmed; then$/,/^fi$/p' "$OVERLAY/bin/fog" > "$SANDBOX/gate"
 GATE='resultPause() { :; }; (. "$SANDBOX/gate"; echo runs)'
-none() { # none <kernel line> <text>: with the cards of the owner, then its own
+NOTOURS="No network card of this computer has a MAC address of the host zz-other."
+# none <kernel line> <text> [next step]: with the cards of the owner, then its own
+none() {
     run "$1" "$OWNER" 'loadTaskInfo; setTaskMac; echo "mac=[$mac]"; '"$GATE"
     check "$ASKED$(setting img)" "name $OWNER" "$2: nothing asks for the task of the owner, so its tokens stay"
-    [[ $OUT == *"mac=[]"*"This task does not run"*"do not belong to the host zz-other"* && $OUT != *runs* && -e $SANDBOX/tmp/fog.unfinished ]]
+    [[ $OUT == *"mac=[]"*"This task does not run"*"$NOTOURS"*"${3:-Give the host a primary MAC address}"* && $OUT != *runs* && -e $SANDBOX/tmp/fog.unfinished ]]
     check $? 0 "$2: the task does not run, and the screen says why"
+    check "$(grep -c 'This task does not run' <<< "$OUT")" 1 "$2: once"
     run "$1" "$SELECTED" 'loadTaskInfo; setTaskMac; echo "mac=[$mac]"; '"$GATE"
-    check "$ASKED $(setting img)" "name $SELECTED key $SELECTED compare $SELECTED $(pair "$SELECTED") rightimage" "$2: with an additional MAC of the host the task runs"
+    check "$ASKED $(setting img)" "name $SELECTED $(pair "$SELECTED") $(pair "$SELECTED") rightimage" "$2: with an additional MAC of the host the task runs"
     [[ $OUT == *"mac=[$SELECTED]"*runs ]]
     check $? 0 "$2: and its posts name that MAC"
 }
-refused() { # refused <kernel line> <text>: the line names no host, no request
+refused() { # refused <kernel line> <screen> <text>: the line names no host, no request
     run "$1" "$SELECTED" "loadTaskInfo; $GATE"
-    check "$ASKED$([[ $OUT == *"does not name one host"* && $OUT != *runs* ]] && echo stopped)" stopped "$2"
+    check "$ASKED$([[ $OUT == *$2* && $OUT != *runs* ]] && echo stopped)" stopped "$3"
 }
 for bad in 'mac=' 'mac=foo' 'mac=02:45:22:00:00' "mac=$SELECTED:04" 'xmac=02:45:22:00:00:03' 'mac=${net0/mac}' "mac=$SELECTED|$OWNER" "mac=${SELECTED//:/-}"; do
     none "${LINE/mac=$SELECTED/$bad}" "3d. $bad"
@@ -231,12 +251,32 @@ run "$NOMAC" "$OWNER" 'echo "[$mac]"'
 check "$OUT" '[]' '3e. a host with no MAC: no post goes out with the MACs of the cards before the server confirms them'
 run "$NOMAC" "$OWNER" 'loadTaskInfo >/dev/null; : > "$SANDBOX/asked"; contentRefetch; contentUpAskAgain; goIsForThisTask; . "$SANDBOX/funcs.sh"; echo "[$mac]"'
 check "$ASKED$OUT" '[]' '3e. after that answer, no other caller asks'
-refused "${NOMAC/hostname=zz-other/}" '3e. a line with no hostname= names no host'
-refused "$NOMAC hostname=zz-other" '3e. a hostname= of an administrator hides the name of the host'
-for other in type=up mode=wipe imgid=9 osid=1 img=another; do
+refused "${NOMAC/hostname=zz-other/}" "no hostname= of the FOG server" '3e. a line with no hostname= names no host'
+refused "$NOMAC hostname=zz-other" "more than one hostname=*Remove hostname= from" '3e. a hostname= of an administrator hides the name of the host'
+for other in type=up mode=wipe imgid=9 osid=1 img=another winuser=x; do
     run "$NOMAC $other" "$SELECTED" "loadTaskInfo; $GATE"
-    [[ $OUT == *"or the task changed"* && $OUT != *runs* ]]
+    [[ $OUT == *"FOG has another task for the host zz-other now."*"starts the new task."* && $OUT != *"primary MAC"* && $OUT != *runs* ]]
     check $? 0 "3e. another task of the same host does not run: $other"
+    check "$(ls "$SANDBOX/tmp" | paste -sd ' ')" 'fog.nohost fog.unfinished' "3e. and leaves no token and no MAC: $other"
+done
+# mode=debug in the arguments of the host or in FOG_KERNEL_ARGS: the reply has
+# isdebug=yes in its place
+export REPLYDEBUG=1
+for debug in mode=debug mode=onlydebug MODE=x; do
+    run "${NOMAC/ mac= / $debug mac= } $debug" "$SELECTED" "loadTaskInfo; $GATE"
+    [[ $OUT == *runs ]]
+    check $? 0 "3e. $debug in the kernel arguments: the task runs"
+done
+unset REPLYDEBUG
+
+# Two network cards: an additional MAC of the host, and the primary one of the
+# owner. hostgetkey.php finds the owner by both, man.hostexists.php the host.
+for cards in "$SELECTED|$OWNER" "$OWNER|$SELECTED" "02:45:22:00:00:09|$SELECTED|$OWNER"; do
+    run "$NOMAC" "$cards" 'loadTaskInfo; . "$SANDBOX/funcs.sh"; echo "[$mac]"; '"$GATE"
+    names=$(sed 's/^/name /; s/|/ name /g' <<< "$cards")
+    check "$ASKED $(setting img)" "$names $(pair "$SELECTED") $(pair "$SELECTED") rightimage" "3e. cards $cards: only the MAC of the host asks for the task"
+    [[ $OUT == *"[$SELECTED]"*runs ]]
+    check $? 0 "3e. cards $cards: the task runs, and the posts name that MAC"
 done
 
 # The lines and the replies of three servers
@@ -248,26 +288,38 @@ for v in 1.7.0 1.8.1 1.9; do
         [[ $name == *-shared-* ]] && cards="$OWNER"
         run "$(cat "$f")" "$cards" "loadTaskInfo; $GATE"
         if [[ $name == *-shared-* ]]; then
-            [[ $ASKED == "name $OWNER" && $OUT == *"do not belong to the host zz-other"* && $OUT != *runs* ]]
+            [[ $ASKED == "name $OWNER" && $OUT == *"$NOTOURS"* && $OUT != *runs* ]]
             check $? 0 "3e. $v $name: stopped"
             # With registration off, the reply of hostinfo.php decides
             export NOREG=1
             run "$(cat "$f")" "$cards" "loadTaskInfo; $GATE"
             unset NOREG
-            [[ $ASKED == "name $OWNER key $OWNER compare $OWNER" && $OUT == *"belong to another host"* && $OUT != *runs* ]]
+            [[ $ASKED == "name $OWNER $(pair "$OWNER")" && $OUT == *"$NOTOURS"* && $OUT != *runs* ]]
             check $? 0 "3e. $v $name, registration off: stopped"
         else
-            [[ $ASKED == "name $SELECTED key $SELECTED compare $SELECTED $(pair "$SELECTED")" && $OUT == *runs ]]
+            [[ $ASKED == "name $SELECTED $(pair "$SELECTED") $(pair "$SELECTED")" && $OUT == *runs ]]
             check $? 0 "3e. $v $name: runs"
         fi
     done
 done
 unset COMPARE
-# A name that only contains the one of the kernel line is another host
-export OWNERNAME=zz-other-2
-run "$NOMAC" "$OWNER" "loadTaskInfo; $GATE"
-check "$ASKED" "name $OWNER" '3e. zz-other-2 is not zz-other'
-unset OWNERNAME
+# The full name, in each sentence that a translation of the server has. A name can
+# hold . ! @ # $ % ^ ( ) - ' { } ~ and can be a word of the sentence.
+for SAYS in 'This machine already registered as %s' 'Cette machine est déjà enregistrée sous le nom de %s' 'Ta maszyna jest już zarejestrowana jako %s' 'このマシンは既に %s として登録されています'; do
+    export SAYS OWNERNAME
+    for OWNERNAME in zz-other-2 zz-other.2 'zz-other!' "zz-other'" 'x@zz-other' ZZ-OTHER; do
+        run "$NOMAC" "$OWNER" "loadTaskInfo; $GATE"
+        check "$ASKED" "name $OWNER" "3e. $OWNERNAME is not zz-other (${SAYS:0:12})"
+    done
+    unset OWNERNAME
+    for name in This Ta de zz.2 'a!@#%^()~{}'; do
+        run "${NOMAC/hostname=zz-other/hostname=$name}" "$OWNER" "loadTaskInfo; $GATE"
+        check "$ASKED" "name $OWNER" "3e. the owner is not a host with the name $name (${SAYS:0:12})"
+        SELECTEDNAME="$name" run "${NOMAC/hostname=zz-other/hostname=$name}" "$SELECTED" "loadTaskInfo"
+        check "${ASKED%% hostinfo*}" "name $SELECTED key $SELECTED" "3e. the host with the name $name is found (${SAYS:0:12})"
+    done
+done
+unset SAYS
 export NOREG=1
 run "$NOMAC" "$SELECTED" "loadTaskInfo; $GATE"
 [[ $OUT == *runs ]]
@@ -278,11 +330,20 @@ unset NOREG
 export NOANSWER="$SANDBOX/noanswer"
 : > "$NOANSWER"
 run "$NOMAC" "$SELECTED" "loadTaskInfo; $GATE"
-[[ $OUT == *"Waiting for the FOG server"*runs ]]
+[[ $ASKED == "name $SELECTED $(pair "$SELECTED") $(pair "$SELECTED") $(pair "$SELECTED")" && $OUT == *runs ]]
 check $? 0 '3e. an answer that is lost once: FOS asks again'
 unset NOANSWER
+BUSY=25 run "$NOMAC" "$SELECTED" "loadTaskInfo; $GATE"
+[[ $OUT == *runs ]]
+check "$? $(grep -c '^key' "$SANDBOX/asked")" '0 27' '3e. a key that is in use for a time: FOS asks until it gets one'
+BUSY=99 run "$NOMAC" "$SELECTED" "loadTaskInfo; $GATE"
+[[ $OUT == *"gave no task settings for the host zz-other: "*"Check the task and the MAC addresses"* && $OUT != *"primary MAC"* && $OUT != *runs* ]]
+check "$? $(grep -c '^key' "$SANDBOX/asked")" '0 26' '3e. a key that stays in use: FOS stops after 26 requests'
+SERVERDOWN=1 run "$NOMAC" "$SELECTED|$OWNER" "loadTaskInfo; $GATE"
+[[ $OUT == *"The FOG server did not answer."*"Check the network and the FOG server"* && $OUT != *"primary MAC"* && $OUT != *runs* ]]
+check "$? $(grep -c '^name' "$SANDBOX/asked")" '0 26' '3e. no answer at all: FOS stops after 26 requests, and says what to check'
 run "$NOMAC" 02:45:22:00:00:0a "loadTaskInfo; $GATE"
-[[ $ASKED == "name 02:45:22:00:00:0a" && $OUT == *"do not belong to the host zz-other"* && $OUT != *runs* ]]
+[[ $ASKED == "name 02:45:22:00:00:0a" && $OUT == *"$NOTOURS"* && $OUT != *runs* ]]
 check $? 0 '3e. the server does not know the cards: the task does not run'
 NOREG=1 run "$NOMAC" 02:45:22:00:00:0a "loadTaskInfo; $GATE"
 [[ $OUT == *"Invalid Host"* && $OUT != *runs* ]]
@@ -324,8 +385,8 @@ done
 copied="mac=$OWNER ftp=192.0.2.1"
 run "$(bootline ipxe "$copied")" "$OWNER" 'loadTaskInfo'
 check "$ASKED" "$(pair "$SELECTED")" '3h. iPXE: the mac= after setmacto= is the one of the server'
-none "$(bootline uboot "$copied")" '3i. U-Boot: nothing on the line tells the two apart'
-none "$(bootline ipxe "setmacto=$OWNER $copied")" '3j. iPXE, with the setmacto= copied too'
+none "$(bootline uboot "$copied")" '3i. U-Boot: nothing on the line tells the two apart' 'Remove mac= from'
+none "$(bootline ipxe "setmacto=$OWNER $copied")" '3j. iPXE, with the setmacto= copied too' 'Remove mac= from'
 
 # ---- 3k. the inventory of a deploy goes to the host of the token ------------------
 # The lines of fog.download around the inventory, with a double of it.
