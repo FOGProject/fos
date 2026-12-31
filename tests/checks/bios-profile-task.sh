@@ -74,7 +74,8 @@ loadTaskInfo() {
 }
 fetchHostInfo() {
     hostInfoMac=02:00:00:00:00:02
-    printf 'mode=biosprofile\nshutdown=1\n' >"$fixture_dir/hinfo.txt"
+    printf '%s\n' '[[ -z $mac ]] && export mac=02:00:00:00:00:02' \
+        'mode=biosprofile' 'shutdown=1' >"$fixture_dir/hinfo.txt"
 }
 setTaskMac() { mac=02:00:00:00:00:01; export mac; }
 hostNotConfirmed() { [[ ${fixture_wrong_host:-0} == 1 ]]; }

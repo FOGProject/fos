@@ -3837,6 +3837,9 @@ contentIsStream() {
 # /dev/null as the hinfo.continue side, so only /tmp/fogcontent.vars is written
 # and /tmp/hinfo.continue (it carries export mode= after a registration) is not
 # touched.
+# The task number keeps the reply for this task when the host has two active
+# tasks (fogproject#4587). When the task is gone, the reply has no values. A
+# debug task asks for a deploy instead, see taskIdField().
 #
 # Returns 0 with new values, 1 when the re-fetch itself failed, 2 when the
 # server sends the four values empty (it offers nothing, so NFS), and 3 when
@@ -3849,7 +3852,7 @@ contentRefetch() {
     [[ $fwContentAdmission == 1 ]] && firmwareContent="&firmwarecontent=1$(reportTokenField)"
     rm -f /tmp/fogcontent.vars /tmp/fogcontent.hdr
     clearContentVars
-    if ! fetchHostInfo strict "&taskinfo=1&content=1$firmwareContent"; then
+    if ! fetchHostInfo strict "&taskinfo=1&content=1$firmwareContent$(taskIdField down)"; then
         rm -f /tmp/hinfo.txt
         return 1
     fi
@@ -7719,9 +7722,13 @@ reportTokenField() {
 # task: a person can make a new task in FOG and type "fog" again in the same boot,
 # and the number is then the one of the old task.
 #
-# $1 is "debug" for a request that needs the number in a debug task too (optional)
+# $1 is "debug" for a request that needs the number in a debug task too, or "up"
+# or "down" for one that sends this type there, as the check-in does (optional)
 taskIdField() {
-    [[ ${1-} != debug && ( ${isdebug-} == [Yy]?([Ee][Ss]) || ${mode-} == *debug* ) ]] && return 0
+    if [[ ${1-} != debug && ( ${isdebug-} == [Yy]?([Ee][Ss]) || ${mode-} == *debug* ) ]]; then
+        [[ ${1-} == up || ${1-} == down ]] && printf '&type=%s' "$1"
+        return 0
+    fi
     [[ ${fogtaskid-} =~ ^[1-9][0-9]*$ ]] || return 0
     printf '&taskid=%s' "$fogtaskid"
 }
@@ -7769,6 +7776,7 @@ loadTaskInfo() {
 # reply, and leaves /tmp/hinfo.continue as it was.
 #
 # $1 is "up" to ask for the capture upload token too (optional)
+# $2 names the task, as taskIdField() prints it (optional)
 readTaskInfo() {
     local up=""
     local rc=1
@@ -7788,7 +7796,7 @@ readTaskInfo() {
     # moved into place. The stop is not here, because handleError() at the
     # level of loadTaskInfo() ends S99fog before its reboot.
     [[ $1 == up ]] && up="&contentup=1"
-    if fetchHostInfo strict "&taskinfo=1&content=1$up" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+    if fetchHostInfo strict "&taskinfo=1&content=1$up${2-}" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
         writeHostInfoOverride
         rm -f /tmp/fogcontentup.asked
         rc=0
@@ -7811,11 +7819,15 @@ readTaskInfo() {
 # the capture uses NFS as before: a key failure never stops a first capture.
 # A request that fails after the post stops it in readContentUpVars().
 #
+# The task number keeps the reply for this task when the host has two active
+# tasks (fogproject#4587). A debug task asks for a capture instead, so the token
+# goes to the task that its check-in and checkout use, see taskIdField().
+#
 # The marker goes last: a failed or interrupted request leaves it, and the next
 # run asks again.
 contentUpAskAgain() {
     [[ -e /tmp/fogcontentup.ended ]] || return 0
-    readTaskInfo up || [[ $(< /tmp/fogcontentup.ended) == boot ]] || handleError "FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again."
+    readTaskInfo up "$(taskIdField up)" || [[ $(< /tmp/fogcontentup.ended) == boot ]] || handleError "FOG could not get new upload settings from the server, so nothing was captured. Check the network and that the task is still active, then start the capture again."
     rm -f /tmp/fogcontentup.ended
 }
 # True when storage= starts with a dotted IPv4 address, <address>:/images/...
@@ -8110,6 +8122,24 @@ confirmHostByCards() {
     printf ' * %s\n' "$why" "$next" > /tmp/fog.nohost
     touch /tmp/fog.unfinished
     return 1
+}
+# Writes the reason for hostNotConfirmed() when the server gave a USB boot no task
+# settings (fogproject#4547). Call it directly after fetchHostInfo(). The text of
+# the key page goes first: without a key, hostinfo.php only names the bad key.
+noTaskSettings() {
+    local text="" why next
+    [[ -e /tmp/fog.nohost ]] && return 0
+    [[ $serverBody =~ ^[0-9a-f]{128}$ ]] || text="$serverBody"
+    [[ -z $text && -f /tmp/hinfo.txt ]] && text=$(tr -d '\0' < /tmp/hinfo.txt)
+    text="${text//[^[:print:]]/ }"
+    why="The FOG server gave no task settings for this computer${text:+: ${text:0:300}}"
+    next="Check in FOG that this computer is registered and has a task, then boot it again."
+    if [[ -z $text && ! -e /tmp/hinfo.txt ]]; then
+        why="The FOG server did not answer."
+        next="Check the network and the FOG server, then boot this computer again."
+    fi
+    printf ' * %s\n' "$why" "$next" > /tmp/fog.nohost
+    touch /tmp/fog.unfinished
 }
 # Says why the task does not run. Returns 1 when it can run.
 hostNotConfirmed() {

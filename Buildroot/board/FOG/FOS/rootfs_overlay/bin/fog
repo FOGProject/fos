@@ -5,9 +5,20 @@ if [[ $boottype == usb && ! -z $web ]]; then
     # The key and hostinfo requests are shared with continueIntoTask() in
     # funcs.sh. It sets $sysuuid, says so when no key came back, and writes the
     # reply to /tmp/hinfo.txt with mode 0600.
+    # A person can type "fog" again in a debug task, so the old reason goes first.
+    rm -f /tmp/fog.nohost
     fetchHostInfo
     mac="$hostInfoMac"
-    [[ -f /tmp/hinfo.txt ]] && . /tmp/hinfo.txt
+    # A refusal is a sentence, not shell (fogproject#4547). funcs.sh sources the
+    # file again in every script, so a reply with no settings goes. Without a
+    # mode or a type there is no task then. With one, it runs as before: the USB
+    # menu has entries that register this computer.
+    if grep -qs '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+        . /tmp/hinfo.txt
+    else
+        [[ -z $mode && -z $type ]] && noTaskSettings
+        rm -f /tmp/hinfo.txt
+    fi
     # The reply carries the four fogcontent* names empty, because this request
     # does not ask for them. Unset them again, as funcs.sh does after the
     # kernel line.

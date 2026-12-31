@@ -605,7 +605,8 @@ usb_run() { # <reply line or ->
 $([[ $1 == - ]] && echo 'export NFS_MOUNT_FAIL=1')
 bash \"\$SANDBOX/fogmain.usb\""
 }
-usb_run "export fosscripts='3'; export storage='10.0.0.5:/images/'"
+# Every server sends the mac line, and bin/fog reads no reply without it
+usb_run "[[ -z \$mac ]] && export mac=''; export fosscripts='3'; export storage='10.0.0.5:/images/'"
 check "$RC" 0 'USB boot, fosscripts in the reply: bin/fog goes on'
 has "$EV" "SCRIPTS postinit 3" 'USB boot, fosscripts in the reply: the post-init tree of that group is fetched'
 has "$EV" "POSTINIT path=[$SI/postinitscripts/] from=server" 'USB boot, fosscripts in the reply: the server copy runs'
