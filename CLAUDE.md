@@ -194,6 +194,7 @@ tests/checks/capture-cut-off.sh        # power lost in a resizable capture: the 
 tests/checks/partition-table-read.sh # the source's partition table is read up to three times during a capture; no good read or a cut file stops it before this step writes to the disk; a disk without partitions goes on
 tests/checks/boot-loader-copy.sh # d<N>.mbr has everything before the first partition (1 MiB at most) for 512 and 4096 byte sectors, and a deploy writes it up to the first partition, also a sparse file; without a sector size both stop; an old GPT header on an MBR disk does not make the image a GPT one; needs sgdisk (gdisk), sfdisk (fdisk), else it fails
 tests/checks/source-file-systems-back.sh # the same with real NTFS and ext4 file systems on image files: after any error of a resizable capture they fill their partitions again, or one line says what to do; the boot loader file of the image keeps the sectors after the GPT; needs ntfs-3g, e2fsprogs, gdisk, fdisk, util-linux, bc and gawk (Debian names), else it fails
+tests/checks/inventory-answer.sh # fog.inventory shows what the server answered: Done, or the reason of a refusal (fos#375)
 tests/checks/overlap-and-tiny-partitions.sh # two-way overlap test, 1-sector partitions in filldisk, refused move kept in place (fos#286)
 tests/checks/mbr-extended.sh  # MBR extended/logical layouts: emission order, EBR gaps, container sizing
 tests/checks/hybrid-mbr.sh    # GPT hybrid MBR: capture records d<N>.hybrid, d<N>.mbr stays protective, a resizable capture puts the source table back; deploy rebuild (fos#283)

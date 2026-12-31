@@ -126,7 +126,10 @@ done
 # how a missing inventory goes unnoticed until someone looks for the host.
 [[ -n $res ]] && sent=1
 if [[ $sent -eq 1 ]]; then
-    echo "Done"
+    # The server's own words: "Done", or why it refused (fos#375). "Done" can be
+    # translated, so there is nothing to compare it with.
+    res="${res//[[:cntrl:]]/ }"
+    echo "${res:0:200}"
 else
     echo " * Continuing without inventory"
 fi
