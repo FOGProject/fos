@@ -62,7 +62,9 @@ checkin() {
         fi
         if [[ $count -ge 12 ]]; then
             echo "Failed"
-            [[ $poststring == *'&taskid='* ]] && handleError "This task is no longer active in FOG: it was canceled, or FOG has another task for this computer now. So FOS stops, and it does not change the disk. If FOG has another task, it starts at the next network boot. The server answered: $serverBody" noreport
+            # Not "does not change the disk": the firmware step can have written
+            # the EFI system partition before this check-in.
+            stopIfTaskGone "So FOS stops, and it does not write the image."
             handleError "The server refused the check-in for one minute, so FOS stops. It answered: $serverBody"
         fi
         if [[ $res == "##@WAIT "* ]]; then

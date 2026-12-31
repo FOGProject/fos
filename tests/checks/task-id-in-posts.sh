@@ -8,10 +8,13 @@
 # check-in, the checkout and the error report named only the host, so the server
 # took them for the newer task: it started, completed or ended the wrong one. They
 # send taskid= now, and a server that knows the field answers X-FOG-Task: none.
+# The same holds for the check-ins of the other tasks, their end and the blame.
 #
-# The shipped fog.checkin (from checkin() on), fog.imgcomplete, callServer(),
-# handleError() and fog.curl run. Only curl is a double. It records the URL, the
-# body and the --data-urlencode fields of each call.
+# The shipped fog.checkin (from checkin() on), fog.imgcomplete,
+# fog.nonimgcomplete, fog.checkmount, the check-in loops of the other tasks and
+# of the firmware step, callServer(), handleError() and fog.curl run. Only curl
+# is a double. It records the URL, the body and the --data-urlencode fields of
+# each call.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
@@ -36,6 +39,17 @@ sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
 awk '/^checkin\(\) \{$/ {on=1} on {print}' "$REPO_BIN/fog.checkin" > "$SANDBOX/fog.checkin"
 sed "s#/tmp/#$SANDBOX/tmp/#g" "$REPO_BIN/fog.imgcomplete" > "$SANDBOX/fog.imgcomplete"
 [[ -s $SANDBOX/fog.checkin && -s $SANDBOX/fog.imgcomplete ]] || { echo "ERROR: no scripts" >&2; exit 2; }
+sed "s#/tmp/#$SANDBOX/tmp/#g" "$REPO_BIN/fog.nonimgcomplete" > "$SANDBOX/fog.nonimgcomplete"
+# There is no .mntcheck, so it blames the node.
+sed "s#/images/#$SANDBOX/no-images/#g" "$REPO_BIN/fog.checkmount" > "$SANDBOX/fog.checkmount"
+# The check-in loop alone, without the disks before it and the test after it.
+for name in firmware surfacetest perftest diskdiag netdiscovery; do
+    awk '/^dots "Attempting to checkin"$/ {on=1} on {print} on && /^done$/ {exit}' "$REPO_BIN/fog.$name" > "$SANDBOX/fog.$name"
+    [[ $(tail -n 1 "$SANDBOX/fog.$name") == done ]] || { echo "ERROR: no check-in in fog.$name" >&2; exit 2; }
+done
+sed -n -e '/^fwCheckIn() {$/,/^}$/p' -e '/^fwStageCheckIn() {$/,/^}$/p' \
+    "$REPO_LIB/fwupd-funcs.sh" > "$SANDBOX/fwcheckin.sh"
+[[ $(grep -c '() {$' "$SANDBOX/fwcheckin.sh") -eq 2 ]] || { echo "ERROR: no firmware check-in" >&2; exit 2; }
 
 # fog.curl with its TLS state seeded "verified": no probe call, plain curl.
 sed "s#^statefile=.*#statefile=\"$SANDBOX/fog.tls\"#" "$REPO_BIN/fog.curl" > "$STUBBIN/fog.curl"
@@ -102,6 +116,7 @@ run() {
         export PATH="$STUBBIN:$PATH"
         [[ -z $EXPORTED ]] || export fogtaskid="$EXPORTED"
         . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+        . "$SANDBOX/fwcheckin.sh"
         dots() { :; }
         debugPause() { :; }
         usleep() { [[ $(wc -l < "$SANDBOX/calls") -lt 60 ]] || exit 8; }
@@ -109,6 +124,8 @@ run() {
         for setting in "$@"; do
             printf -v "${setting%%=*}" '%s' "${setting#*=}"
         done
+        # A sourced script reads the arguments of its caller.
+        set --
         eval "$cmd"
     )
     RC=$?
@@ -118,6 +135,7 @@ run() {
 LINE="" CONTINUE="" EXPORTED=""
 CHECKIN='. "$SANDBOX/fog.checkin"'
 CHECKOUT='. "$SANDBOX/fog.imgcomplete"'
+FINISH='. "$SANDBOX/fog.nonimgcomplete"'
 # The taskid values of all calls and reports, each one once.
 ids() { grep -oh 'taskid=[^& ]*' "$SANDBOX/calls" "$SANDBOX/reports" | sort -u | tr '\n' ' '; }
 
@@ -178,7 +196,7 @@ echo "none|$GONE" > "$SANDBOX/plan"
 run "$CHECKIN; echo WENT ON" fogtaskid=41
 err=""
 [[ $RC -eq 1 && $CALLS -eq 12 && $OUT != *"WENT ON"* ]] || err="rc=$RC calls=$CALLS"
-[[ $OUT == *"This task is no longer active in FOG: it was canceled, or FOG has another task for this computer now. So FOS stops, and it does not change the disk. If FOG has another task, it starts at the next network boot. The server answered: $GONE"* ]] \
+[[ $OUT == *"This task is no longer active in FOG: it was canceled, or FOG has another task for this computer now. So FOS stops, and it does not write the image. If FOG has another task, it starts at the next network boot. The server answered: $GONE"* ]] \
     || err="$err wrong text"
 [[ $REPORTS -eq 0 ]] || err="$err it sent a report: $(< "$SANDBOX/reports")"
 note "5. a task that is gone stops at the check-in, with no report" "$err"
@@ -238,6 +256,108 @@ for cmd in 'handleError "It broke"' 'handleWarning "It broke"'; do
     [[ $REPORTS -eq 1 && $(< "$SANDBOX/reports") == *" fogtoken@- taskid=41" ]] || err="$err [$cmd: $(< "$SANDBOX/reports")]"
 done
 note "10. an error and a warning name their task" "$err"
+
+# --- 11. a server that ignores the number ------------------------------------
+# It completes, or refuses, by host alone, and sends no X-FOG-Task.
+err=""
+echo '|##' > "$SANDBOX/plan"
+for cmd in "$CHECKOUT" "$FINISH"; do
+    run "$cmd; echo WENT ON" fogtaskid=41
+    [[ $RC -eq 0 && $CALLS -eq 1 && $REPORTS -eq 0 && $OUT == *"WENT ON" ]] || err="$err [$cmd: rc=$RC calls=$CALLS]"
+done
+echo '|No Active Task found' > "$SANDBOX/plan"
+for cmd in "$CHECKOUT" "$FINISH"; do
+    run "$cmd" fogtaskid=41
+    [[ $RC -eq 1 && $CALLS -eq 11 && $REPORTS -eq 1 && $OUT == *"Could not complete tasking"* ]] || err="$err [$cmd refused: rc=$RC calls=$CALLS reports=$REPORTS]"
+done
+note "11. a server that ignores the number: every checkout is as before" "$err"
+
+# --- 12-14. every other check-in, the end of a task and the blame ------------
+# "<command>|<calls until it stops>|<text>|<old error>"
+declare -A LOOPS=(
+    [fwCheckIn]="fwCheckIn|11|So FOS stops, and it does not write firmware.|Could not checkin"
+    [fog.firmware]=". $SANDBOX/fog.firmware|11|So FOS stops, and it does not read the firmware.|Could not checkin"
+    [fog.surfacetest]=". $SANDBOX/fog.surfacetest|11|So FOS stops, and it does not run the test.|Could not checkin"
+    [fog.perftest]=". $SANDBOX/fog.perftest|11|So FOS stops, and it does not run the test.|Could not checkin"
+    [fog.diskdiag]=". $SANDBOX/fog.diskdiag|11|So FOS stops, and it does not run the test.|Could not checkin"
+    [fog.netdiscovery]=". $SANDBOX/fog.netdiscovery|11|So FOS stops, and it does not run the discovery.|Could not checkin"
+    [fog.nonimgcomplete]="$FINISH|11|FOS finished its work, but FOG did not confirm that the task is complete. Look at the task in FOG.|Could not complete tasking"
+    [fog.checkmount]=". $SANDBOX/fog.checkmount|10|FOS also did not find .mntcheck in the image folder of the storage node. So FOS stops, and it does not write the image.|Error during failure notification"
+)
+sent="" gone="" old=""
+for name in "${!LOOPS[@]}"; do
+    IFS='|' read -r cmd calls text before <<< "${LOOPS[$name]}"
+    case $name in
+        fog.nonimgcomplete) echo '|##' ;;
+        fog.checkmount) echo '|##' ;;
+        *) echo '|##@GO' ;;
+    esac > "$SANDBOX/plan"
+    run "$cmd" fogtaskid=41
+    # Only the blame ends with an error when the server took it.
+    want=0
+    [[ $name != fog.checkmount ]] || want=1
+    [[ $RC -eq $want && $CALLS -eq 1 && $(ids) == "taskid=41 " && $REPORTS -eq $want ]] || sent="$sent [$name: rc=$RC $(< "$SANDBOX/calls")]"
+    run "$cmd" fogtaskid=
+    [[ $RC -eq $want && $CALLS -eq 1 && -z $(ids) ]] || sent="$sent [$name, no number: rc=$RC $(< "$SANDBOX/calls")]"
+    run "$cmd" fogtaskid=41 isdebug=yes
+    [[ $CALLS -eq 1 && -z $(ids) ]] || sent="$sent [$name, debug: $(< "$SANDBOX/calls")]"
+    echo "none|$GONE" > "$SANDBOX/plan"
+    run "$cmd; echo WENT ON" fogtaskid=41
+    [[ $RC -eq 1 && $CALLS -eq $calls && $REPORTS -eq 0 && $OUT != *"WENT ON"*
+        && $OUT == *"FOG has another task for this computer now. $text If FOG has another task, it starts at the next network boot. The server answered: $GONE"* ]] \
+        || gone="$gone [$name: rc=$RC calls=$CALLS reports=$REPORTS]"
+    run "$cmd; echo WENT ON" fogtaskid=
+    [[ $RC -eq 1 && $CALLS -eq $calls && $REPORTS -eq 1 && $OUT == *"$before"* ]] || old="$old [$name: rc=$RC calls=$CALLS reports=$REPORTS]"
+done
+note "12. every check-in, the end of a task and the blame send the task ID" "$sent"
+note "13. each one stops when the task is gone, with no report" "$gone"
+note "14. without a number each one fails as before" "$old"
+
+# --- 15. the check-in of the firmware step of a multicast deploy -------------
+STAGE='fwStageCheckIn; echo "ANSWER $?"'
+err=""
+echo '|##@GO' > "$SANDBOX/plan"
+run "$STAGE" fogtaskid=41
+[[ $CALLS -eq 1 && $(ids) == "taskid=41 " && $OUT == *"ANSWER 0" ]] || err="go: $(< "$SANDBOX/calls")"
+echo "none|$GONE" > "$SANDBOX/plan"
+run "$STAGE" fogtaskid=41
+[[ $RC -eq 1 && $CALLS -eq 10 && $REPORTS -eq 0 && $OUT == *"So FOS stops, and it writes no firmware and no image."* && $OUT != *ANSWER* ]] \
+    || err="$err gone: rc=$RC calls=$CALLS reports=$REPORTS"
+run "$STAGE" fogtaskid=
+[[ $RC -eq 0 && $CALLS -eq 10 && $OUT == *"ANSWER 1" ]] || err="$err gone, no number: rc=$RC calls=$CALLS"
+# Firmware never stops a deploy: the check-in that follows decides.
+{ echo '|busy'; echo "none|$GONE"; } > "$SANDBOX/plan"
+run "$STAGE" fogtaskid=41
+[[ $RC -eq 0 && $CALLS -eq 10 && $OUT == *"ANSWER 1" ]] || err="$err one other answer: rc=$RC calls=$CALLS"
+note "15. the firmware step of a multicast deploy stops only when the task is gone" "$err"
+
+# --- 16. a firmware result keeps its number ----------------------------------
+echo '|##' > "$SANDBOX/plan"
+err=""
+for value in isdebug= isdebug=yes; do
+    run "$FINISH" fogtaskid=41 fwOutcome=updated fwOutcomeText=x "$value"
+    [[ $(grep -c '&taskid=41&firmware_result=updated&' "$SANDBOX/calls") -eq 1 && $(grep -o 'taskid=' "$SANDBOX/calls" | wc -l) -eq 1 ]] \
+        || err="$err [$value: $(< "$SANDBOX/calls")]"
+done
+note "16. a firmware result has the task ID one time, also in a debug task" "$err"
+
+# --- 17. a deploy that goes on into the firmware update ----------------------
+# The server names the new task, or an older one names none. The number of the
+# deploy must not go to the firmware task.
+cat > "$STUBBIN/fog.fwupdate" <<'STUB'
+#!/bin/bash
+. "$SANDBOX/funcs.sh" >/dev/null 2>&1
+echo "FIRMWARE [${fogtaskid-}] mode=$mode"
+STUB
+chmod +x "$STUBBIN/fog.fwupdate"
+# The lines have the form that hostinfo.php prints.
+NEXT='fetchHostInfo() { for f in $ANSWERED; do echo "[[ -z \$${f%%=*} ]] && export ${f%%=*}='"'"'${f#*=}'"'"'"; done > "$SANDBOX/tmp/hinfo.txt"; }; : > "$SANDBOX/tmp/next.fog"; continueIntoFirmware'
+err=""
+CONTINUE="export fogtaskid='41'" run "$NEXT" "ANSWERED=osid=9"
+[[ $OUT == *"FIRMWARE [] mode=fwupdate"* ]] || err="no number in the reply: $OUT"
+CONTINUE="export fogtaskid='41'" run "$NEXT" "ANSWERED=osid=9 fogtaskid=42"
+[[ $OUT == *"FIRMWARE [42] mode=fwupdate"* ]] || err="$err a number in the reply: $OUT"
+note "17. the firmware update after a deploy never uses the number of the deploy" "$err"
 
 echo
 echo "passed: $PASS   failed: $FAIL"

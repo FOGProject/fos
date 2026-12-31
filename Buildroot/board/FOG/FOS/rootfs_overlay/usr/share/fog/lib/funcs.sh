@@ -7469,6 +7469,8 @@ continueIntoFirmware() {
     local marker="${1:-/tmp/next.fog}"
     [[ -f $marker ]] || return 0
     rm -f "$marker" /tmp/hinfo.continue /tmp/fogcontent.vars
+    # The number of the deploy. A reply without one must not leave it in place.
+    unset -v fogtaskid
     if [[ -z $web ]] || ! fetchHostInfo strict; then
         rm -f /tmp/hinfo.txt
         echo " * The firmware update runs at the next network boot"
@@ -7702,10 +7704,24 @@ reportTokenField() {
 # Nothing without a number: an older server sends none. Also nothing in a debug
 # task: a person can make a new task in FOG and type "fog" again in the same boot,
 # and the number is then the one of the old task.
+#
+# $1 is "debug" for a request that needs the number in a debug task too (optional)
 taskIdField() {
-    [[ ${isdebug-} == [Yy]?([Ee][Ss]) || ${mode-} == *debug* ]] && return 0
+    [[ ${1-} != debug && ( ${isdebug-} == [Yy]?([Ee][Ss]) || ${mode-} == *debug* ) ]] && return 0
     [[ ${fogtaskid-} =~ ^[1-9][0-9]*$ ]] || return 0
     printf '&taskid=%s' "$fogtaskid"
+}
+# Stops FOS when the last answer of the server says that the task of this boot is
+# gone (fogproject#4576). It does nothing for every other answer, and nothing for
+# a request that carried no number.
+#
+# No report: a server that does not read its task ID would end the task that took
+# its place.
+#
+# $1 is what that means for this computer
+stopIfTaskGone() {
+    [[ $serverTask == none && -n $serverBody && -n $(taskIdField) ]] || return 0
+    handleError "This task is no longer active in FOG: it was canceled, or FOG has another task for this computer now. $1 If FOG has another task, it starts at the next network boot. The server answered: $serverBody" noreport
 }
 # Reads the task settings from the server when the kernel line has taskinfo=1.
 #
@@ -8721,7 +8737,8 @@ resultPause() {
 # answer does not count for a canceled task: FOS asks again.
 #
 # $fogtaskid comes from hostinfo.php of a newer server. With it the server also
-# answers "gone" when another task replaced this one.
+# answers "gone" when another task replaced this one. A debug task sends it too:
+# goIsForThisTask() trusts the go for this ID, and the disk is changed after it.
 taskStarted() {
     local try gone=0 silent=0
     local maxSilent="${1:-3}"
@@ -8732,7 +8749,7 @@ taskStarted() {
         [[ $try -eq 1 ]] || usleep 5000000
         # 30 seconds at most: a server that takes the request and never answers
         # must not hold the task.
-        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)${fogtaskid:+&taskid=$fogtaskid}" 30
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$(taskIdField debug)" 30
         if [[ $serverBody == "##@GO" ]]; then
             echo "Done"
             debugPause
@@ -8805,8 +8822,8 @@ goIsForThisTask() {
 # somebody may have canceled the task, so FOS changes nothing (fogproject#4450).
 # It asks for at least 55 seconds, so a short network problem stops no task.
 #
-# Not handleError: its report has no task ID, so the server would fail the task
-# that replaced this one. A task with no answer stays in FOG, and starts again
+# Not handleError: a server that does not read the task ID of its report would
+# fail the task that replaced this one. A task with no answer stays in FOG, and starts again
 # at the next network boot.
 #
 # $1 is what FOS did not do
