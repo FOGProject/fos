@@ -8097,6 +8097,24 @@ confirmHostByCards() {
     touch /tmp/fog.unfinished
     return 1
 }
+# Writes the reason for hostNotConfirmed() when the server gave a USB boot no task
+# settings (fogproject#4547). Call it directly after fetchHostInfo(). The text of
+# the key page goes first: without a key, hostinfo.php only names the bad key.
+noTaskSettings() {
+    local text="" why next
+    [[ -e /tmp/fog.nohost ]] && return 0
+    [[ $serverBody =~ ^[0-9a-f]{128}$ ]] || text="$serverBody"
+    [[ -z $text && -f /tmp/hinfo.txt ]] && text=$(tr -d '\0' < /tmp/hinfo.txt)
+    text="${text//[^[:print:]]/ }"
+    why="The FOG server gave no task settings for this computer${text:+: ${text:0:300}}"
+    next="Check in FOG that this computer is registered and has a task, then boot it again."
+    if [[ -z $text && ! -e /tmp/hinfo.txt ]]; then
+        why="The FOG server did not answer."
+        next="Check the network and the FOG server, then boot this computer again."
+    fi
+    printf ' * %s\n' "$why" "$next" > /tmp/fog.nohost
+    touch /tmp/fog.unfinished
+}
 # Says why the task does not run. Returns 1 when it can run.
 hostNotConfirmed() {
     [[ -e /tmp/fog.nohost ]] || return 1
