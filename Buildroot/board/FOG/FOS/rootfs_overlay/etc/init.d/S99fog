@@ -20,9 +20,14 @@
 . /usr/share/fog/lib/funcs.sh
 # mode=bootdiag is a report of this boot (fos#402), not a task. It asks the
 # server for nothing, and it runs before anything assembles or releases a RAID.
+# init opens a root shell when this script ends, so it restarts in place of that.
 if [[ $mode == bootdiag ]]; then
+    trap '' INT QUIT TSTP
     fog.bootdiag
-    exit 0
+    echo "This computer restarts in 60 seconds."
+    sleep 60
+    reboot -f
+    while :; do sleep 60; done
 fi
 loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue

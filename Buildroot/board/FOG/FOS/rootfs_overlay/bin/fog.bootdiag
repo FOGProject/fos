@@ -609,15 +609,25 @@ saveMenu() {
     done
 }
 
+# One screen at a time. Not with less: it can open any other file.
 showReport() {
-    if [[ -t 0 && -t 1 ]] && command -v less >/dev/null 2>&1; then
-        less "$report"
-    else
-        cat "$report"
-    fi
+    local line key count=0 rows=""
+    [[ -t 0 && -t 1 ]] && read -r rows _ < <(stty size 2>/dev/null)
+    [[ $rows =~ ^[1-9][0-9]*$ ]] || { cat "$report"; return; }
+    while IFS= read -r -u 3 line; do
+        printf '%s\n' "$line"
+        let count+=1
+        if [[ $count -ge $((rows - 1)) ]]; then
+            read -r -p "Enter = next screen, q = back to the menu: " key || return
+            [[ $key == [qQ] ]] && return
+            count=0
+        fi
+    done 3< <(fold -w 79 "$report")
 }
 
-# No default and no timeout. The end of the input ends the loop.
+# No default and no timeout. The end of the input ends the loop. There is no
+# shell here: anyone at the computer can start the report, and a debug task
+# from the FOG server gives a shell to a person who may have one.
 reportMenu() {
     local choice
     while :; do
@@ -625,30 +635,25 @@ reportMenu() {
         echo "Boot report: $report"
         echo "  1) Save it to a USB drive"
         echo "  2) Show it on the screen"
-        echo "  3) Open a shell"
-        echo "  4) Restart"
-        echo "  5) Power off"
+        echo "  3) Restart"
+        echo "  4) Power off"
         echo -n "Type a number: "
         read -r choice || break
         case $choice in
             1) saveMenu || break ;;
             2) showReport ;;
             3)
-                echo "Type exit to go back to the menu."
-                bash
-                ;;
-            4)
                 reboot -f
                 return 0
                 ;;
-            5)
+            4)
                 poweroff || reboot -f
                 return 0
                 ;;
         esac
     done
     echo
-    echo "There is no keyboard input. The report stays in $report"
+    echo "There is no keyboard input."
 }
 
 shopt -s extglob

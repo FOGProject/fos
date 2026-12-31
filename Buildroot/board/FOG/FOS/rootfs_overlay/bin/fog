@@ -1,7 +1,7 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
-# A person can type "fog" in the shell of the boot report (fos#402). The report
-# asks the server for nothing, so it starts before the requests below.
+# The boot report (fos#402) asks the server for nothing, so a typed "fog" starts
+# it before the requests below.
 [[ $mode == bootdiag ]] && exec fog.bootdiag
 ### If USB Boot device we need a way to get the kernel args properly
 if [[ $boottype == usb && ! -z $web ]]; then

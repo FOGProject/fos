@@ -458,13 +458,19 @@ for typed in '' '1\n' '9\n' '1\n9\n' '1\nr\n'; do
 done
 
 # 10. The other choices.
-boot '2\n3\n4\n'
+boot '2\n3\n'
 why=""
 [[ $out == *"== Console text =="* ]] || why="the report was not shown"
-[[ $calls == *shell* ]] || why="$why; no shell"
 [[ $calls == *"reboot -f"* ]] || why="$why; no restart"
-note "show, shell and restart" "$why"
-boot '5\n'
+note "show and restart" "$why"
+# Anyone at the computer can start the report, so nothing in it opens a shell,
+# and no viewer can open another file.
+boot '3x\nshell\nbash\n!sh\n5\n4\n'
+why=""
+[[ $calls == *shell* || ${out,,} == *shell* ]] && why="a shell"
+grep -vE '^[[:space:]]*#' "$SCRIPT" | grep -qE '(^|[[:space:];&|])(less|more|vi|bash|sh)([[:space:]]|$)' && why="$why; the script starts a shell or a viewer"
+note "the report has no shell" "$why"
+boot '4\n'
 note "power off" "$([[ $calls == *poweroff* && $calls != *reboot* ]] || echo "$calls")"
 
 # --- S40network -------------------------------------------------------------
@@ -540,6 +546,8 @@ mkdir -p "$S99BOX/bin"
 for name in fog fog.bootdiag fog.debug mdadm reboot poweroff loadkeys; do
     printf '#!/bin/bash\necho "%s" >> "%s"\n' "$name" "$S99BOX/log" > "$S99BOX/bin/$name"
 done
+# The script waits after its restart for ever. This ends it in the test.
+printf '#!/bin/bash\necho "sleep" >> "%s"\ngrep -q reboot "%s" && kill -9 $PPID\n' "$S99BOX/log" "$S99BOX/log" > "$S99BOX/bin/sleep"
 chmod +x "$S99BOX/bin/"*
 for name in loadTaskInfo setTaskMac assembleFirmwareRaid usbDebugTask readEndSettings continueIntoFirmware resolveShutdown; do
     echo "$name() { echo $name >> '$S99BOX/log'; return 1; }"
@@ -554,12 +562,14 @@ s99() {
 }
 for extra in mdraid=true isdebug=yes; do
     got=$(s99 mode=bootdiag "$extra")
-    note "mode=bootdiag runs only the report, before loadTaskInfo and mdadm ($extra)" "$([[ $got == "fog.bootdiag " ]] || echo "$got")"
+    note "mode=bootdiag runs only the report, before loadTaskInfo and mdadm ($extra)" "$([[ $got == "fog.bootdiag "* && $got != *loadTaskInfo* && $got != *mdadm* && $got != *fog.debug* ]] || echo "$got")"
+    # init opens a root shell when S99fog ends
+    note "S99fog restarts and does not end after the report ($extra)" "$([[ $got == "fog.bootdiag sleep reboot sleep " ]] || echo "$got")"
 done
 got=$(s99 mode=down)
 note "another mode goes on as before" "$([[ $got == *loadTaskInfo*mdadm*fog* && $got != *bootdiag* ]] || echo "$got")"
 
-# A person can type "fog" in the shell of the report. It asks the server nothing.
+# A typed "fog" in this mode asks the server nothing.
 for name in fetchHostInfo usbDebugTask hostNotConfirmed fetchFosSecrets preparePostInitScripts finishPostInitScripts removeFosSecrets; do
     echo "$name() { echo $name >> '$S99BOX/log'; return 1; }"
 done >> "$S99BOX/funcs.sh"
