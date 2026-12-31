@@ -236,7 +236,7 @@ maskReport() {
     function placeholder(v,    low) {
         low = tolower(v)
         if (length(v) < 4 || v ~ /^0+[0-9]$/) return 1
-        if (low ~ /^(none|not specified|not applicable|to be filled by o\.e\.m\.|default string|system serial number|chassis serial number|base board serial number|123456789|0123456789)$/) return 1
+        if (low ~ /^(none|unknown|invalid|empty|not available|not specified|not applicable|to be filled by o\.e\.m\.|default string|system serial number|chassis serial number|base board serial number|123456789|0123456789)$/) return 1
         low = v
         gsub(substr(v, 1, 1), "", low)
         return low == ""
@@ -647,7 +647,8 @@ reportMenu() {
                 return 0
                 ;;
             4)
-                poweroff || reboot -f
+                # -f: init acts on a plain poweroff only after S99fog ends
+                poweroff -f || reboot -f
                 return 0
                 ;;
         esac

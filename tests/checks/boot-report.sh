@@ -151,7 +151,7 @@ case "\$2" in
     system-uuid) echo "$UUID" ;;
     bios-version) echo "1.2.3.4" ;;
     baseboard-serial-number) echo "Default string" ;;
-    chassis-serial-number) echo "7ABCDZ2" ;;
+    chassis-serial-number) printf '%s\n' "7ABCDZ2" "Unknown" ;;
     *) echo "value of \$2" ;;
 esac
 EOF
@@ -313,6 +313,7 @@ note "serial numbers are masked, a PCI address is not" "$why"
 why=""
 has "pci: [8086:0001] at 100000, address:ip-" || why="$why $(grep 'pci: \[' "$REPORT")"
 has "gpe6F: 100000" || why="$why; the ACPI count is gone"
+has "] Unknown kernel command line parameters" || why="$why; the word Unknown is gone"
 has "memory 0x0000000100000000," || why="$why; a memory address is damaged"
 note "a short serial number does not damage the rest of the report" "$why"
 
@@ -471,7 +472,7 @@ why=""
 grep -vE '^[[:space:]]*#' "$SCRIPT" | grep -qE '(^|[[:space:];&|])(less|more|vi|bash|sh)([[:space:]]|$)' && why="$why; the script starts a shell or a viewer"
 note "the report has no shell" "$why"
 boot '4\n'
-note "power off" "$([[ $calls == *poweroff* && $calls != *reboot* ]] || echo "$calls")"
+note "power off" "$([[ $calls == *"poweroff -f"* && $calls != *reboot* ]] || echo "$calls")"
 
 # --- S40network -------------------------------------------------------------
 
