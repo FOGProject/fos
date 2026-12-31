@@ -30,6 +30,7 @@ count=0
 res=""
 dots "Updating Database"
 while [[ $res != "##" ]]; do
+    [[ $type != [Uu][Pp] ]] || captureOsAssertSource "${hd:-$fogCaptureSource}"
     # Called directly, NOT in $( ), because it sets serverBody/serverReason and
     # a subshell would discard both. This used to print $res as the error, so an
     # empty reply was reported as an empty error and there was nothing to

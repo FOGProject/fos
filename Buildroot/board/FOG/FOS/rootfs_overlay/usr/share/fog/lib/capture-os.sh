@@ -58,6 +58,7 @@ prepareCaptureOS() {
     encoded=$(jq -Rsr @uri <<< "$result") || handleError "Could not encode the capture operating system result."
     uuid=$(dmidecode -s system-uuid)
     local +x post="sysuuid=${uuid,,}&mac=$mac&type=up$(captureOsFields prepare)&capturereport=$encoded"
+    post+="$(taskIdField debug)"
     [[ -z $fogtoken ]] || post+="&fogtoken=$fogtoken"
     callServer "${web}service/Pre_Stage1.php" "$post"
     if [[ $serverBody =~ ^'##@OS '([1-9][0-9]*)$ ]]; then

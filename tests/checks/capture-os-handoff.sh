@@ -16,11 +16,12 @@ readlink() { printf '%s\n' "${*: -1}"; }
 fog.osdetect() { printf '{"schema_version":1,"disk":"/dev/vda","status":"%s"}\n' "${status:-unknown}"; }
 dmidecode() { echo 'fixture-uuid'; }
 reportTokenField() { echo -n '&fogreporttoken=fixture'; }
+taskIdField() { printf '&taskid=%s' "$fogtaskid"; }
 handleError() { echo "$*"; exit 91; }
 callServer() {
     [[ $1 == */service/Pre_Stage1.php &&
         $2 == *'&captureos=prepare&capturetask=38&capturesource=/dev/vda&capturediskseq=17'* &&
-        $2 == *'&fogreporttoken=fixture&capturereport='* ]] || exit 92
+        $2 == *'&fogreporttoken=fixture&capturereport='*'&taskid=38' ]] || exit 92
     serverBody="$reply"
 }
 
@@ -33,6 +34,9 @@ prepareCaptureOS
 captureOsAssertSource /dev/vda
 rc=0
 ( sequence=18; captureOsAssertSource /dev/vda ) >/dev/null || rc=$?
+[[ $rc == 91 ]]
+rc=0
+( captureOsAssertSource /dev/vdb ) >/dev/null || rc=$?
 [[ $rc == 91 ]]
 rc=0
 ( sources='/dev/vda /dev/vdb'; prepareCaptureOS ) >/dev/null || rc=$?
