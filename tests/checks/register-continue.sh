@@ -188,9 +188,10 @@ note "1b. continueIntoTask drops hostadpass and hostproductkey" "$err"
 # --- 2. the key and hostinfo calls are made the way bin/fog makes them -----
 err=""
 b64=$(echo "$MAC" | base64)
-grep -Fxq "http://fog.example/fog/status/hostgetkey.php mac=$b64" "$SANDBOX/keycalls" 2>/dev/null \
+hardware='&waiting_uuid=44454C4C-4C00-1034-8044-C4C04F435431&waiting_serial=44454C4C-4C00-1034-8044-C4C04F435431'
+grep -Fxq "http://fog.example/fog/status/hostgetkey.php mac=$b64$hardware" "$SANDBOX/keycalls" 2>/dev/null \
     || err="hostgetkey was not asked for the base64 MAC: $(cat "$SANDBOX/keycalls" 2>/dev/null)"
-grep -Fxq "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY&content=1&report=1" "$SANDBOX/hostinfo.calls" 2>/dev/null \
+grep -Fxq "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431$hardware&mac=$MAC&hosttoken=$KEY&content=1&report=1" "$SANDBOX/hostinfo.calls" 2>/dev/null \
     || err="$err; hostinfo did not get the key: $(cat "$SANDBOX/hostinfo.calls" 2>/dev/null)"
 note "2. the key is fetched with the MAC and sent to hostinfo" "$err"
 
@@ -467,7 +468,7 @@ note "17d. hinfo.continue is 0600 (umask 022) and hinfo.txt is removed" "$err"
 # through the boot menu. Check 2 pins the registration call without taskinfo=1.
 # Both calls carry content=1: their reply goes through writeHostInfoOverride().
 err=""
-grep -Fxq "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY&taskinfo=1&content=1&report=1" "$SANDBOX/hostinfo.calls" 2>/dev/null \
+grep -Fxq "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431$hardware&mac=$MAC&hosttoken=$KEY&taskinfo=1&content=1&report=1" "$SANDBOX/hostinfo.calls" 2>/dev/null \
     || err="hostinfo was not told taskinfo=1: $(cat "$SANDBOX/hostinfo.calls" 2>/dev/null)"
 note "17d2. loadTaskInfo sends taskinfo=1 to hostinfo" "$err"
 
