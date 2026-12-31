@@ -626,7 +626,7 @@ and add a new ADR for any similarly hard-to-reverse decision:
 - **0024 — Intel RST remapped NVMe.** On chipsets before 11th gen, BIOS "RAID
   On" hides each NVMe inside the SATA controller, and mainline cannot see it
   (fogproject#2269, Precision 3640). `linux.patch` carries the downstream
-  `intel-nvme-remap` driver (CachyOS 6.18 copy) plus the Endless fixup
+  `intel-nvme-remap` driver (CachyOS copy, rebased on 7.3) plus the Endless fixup
   `nr_res->parent = res->parent`. Without that line, some machines oops in
   `release_resource()` and do not boot. The driver acts only when the
   controller hides an NVMe; `ahci` binds as before otherwise. The NVMe shares
