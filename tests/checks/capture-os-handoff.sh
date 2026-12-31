@@ -68,4 +68,33 @@ prepareCaptureOS
 fogcaptureos=0 fogcaptureauto=0
 prepareCaptureOS
 [[ -z $fogCaptureSource ]]
+
+exerciseErrorRecovery() (
+    # Load the real handler with doubles for its system and reporting calls.
+    eval "$(sed -n '/^handleError() {$/,/^}$/p' "$OVL/usr/share/fog/lib/funcs.sh")"
+    forgetLuksPass() { :; }
+    touch() { :; }
+    resetTerminal() { :; }
+    closeLayer() { :; }
+    closeClearKeyPart() { :; }
+    closeLuks() { :; }
+    contentCleanup() { :; }
+    rm() { :; }
+    removeFosSecrets() { :; }
+    printClientAddresses() { :; }
+    debugPause() { :; }
+    restoreSourceTableOnError() { echo source-recovery; }
+    restoreHybridSourceOnError() { echo source-recovery; }
+    growSourceBackOnError() { echo source-recovery; }
+    finishSourceRecordOnError() { echo source-recovery; }
+    isdebug=yes
+    handleError 'Fixture capture stopped' noreport "$1"
+)
+
+rc=0
+output=$(exerciseErrorRecovery no-source-recovery) || rc=$?
+[[ $rc == 1 && $output != *source-recovery* ]]
+rc=0
+output=$(exerciseErrorRecovery '') || rc=$?
+[[ $rc == 1 && $(grep -c '^source-recovery$' <<< "$output") == 4 ]]
 echo 'Capture OS preflight and source binding checks passed'
