@@ -53,7 +53,7 @@ SPACESERIAL="WD 57 5831 ABC"
 SERIAL="PF2ABCDE"
 USBSERIAL="4C530001230101117392"
 UUID="4c4c4544-0042-3510-8052-b4c04f333233"
-CMDLINE="BOOT_IMAGE=/bzImage mode=bootdiag loglevel=4 irqpoll acpi=off root=/dev/ram0 web=https://10.9.8.7/fog/ fogtoken=$TOKEN password=$PASSWORD winpass=$SHORTPW newthing=$UNKNOWN note=\"$SPACED\" odd/name=$ODD pw=ab\"$PARTQUOTE\" hostname=ACCOUNTS-PC7 storage=nas7.acme.example:/images/ mac=52:54:00:ab:cd:ef keymap=us"
+CMDLINE="BOOT_IMAGE=/bzImage mode=bootdiag loglevel=4 irqpoll acpi=off root=/dev/ram0 web=https://10.9.8.7/fog/ fogtoken=$TOKEN password=$PASSWORD winpass=$SHORTPW newthing=$UNKNOWN note=\"$SPACED\" odd/name=$ODD pw=ab\"$PARTQUOTE\" hostname=ACCOUNTS-PC7 storage=nas7.acme.example:/images/ web=https://fogsrv.corp.example/fog/ mac=52:54:00:ab:cd:ef keymap=us"
 echo "$CMDLINE" > "$SANDBOX/proc/cmdline"
 echo "ACCOUNTS-PC7" > "$SANDBOX/proc/sys/kernel/hostname"
 printf '           CPU0\n  9:       4242   IO-APIC   9-fasteoi   acpi\n' > "$SANDBOX/proc/interrupts"
@@ -71,7 +71,7 @@ ln -s "$SYS/drivers/r8152" "$usb/2-1:1.0/driver"
 echo 1d6b > "$SYS/bus/usb/devices/usb1/idVendor"; echo 0002 > "$SYS/bus/usb/devices/usb1/idProduct"
 echo "0000:00:14.0" > "$SYS/bus/usb/devices/usb1/serial"
 # Serial numbers: one with spaces, and short ones that are also in other text
-for value in "$SPACESERIAL" 0001 100000; do
+for value in "$SPACESERIAL" 0001 100000 00000001; do
     mkdir -p "$SYS/bus/usb/devices/4-${value//[^0-9]/}"
     echo "$value" > "$SYS/bus/usb/devices/4-${value//[^0-9]/}/serial"
 done
@@ -94,7 +94,10 @@ cat > "$SANDBOX/dmesg.txt" <<EOF
 [    1.500000] DMI: LENOVO 20XW/20XW, BIOS 1.2.3.4 01/02/2026
 [    2.000000] usb usb1: SerialNumber: 0000:00:14.0
 [    2.100000] usb 2-1: SerialNumber: 000001000000
+[    0.020000] Kernel command line: newthing=$UNKNOWN note="two words
+[    0.020001] Kernel command line: secret" irqpoll other="plum tree
 [    2.200000] usb 3-1: SerialNumber: ZZTOPSERIAL9
+[    2.205000] name LAPTOP-7ABCDZ2, memory 0x0000000100000000, seen fogsrv.corp.example and mail.corp.example
 [    2.210000] usb 3-2: SerialNumber: $SPACESERIAL
 [    2.220000] usb 3-3: SerialNumber: Gone Stick, 998877
 [    2.230000] ata1: disk ${SPACESERIAL,,} on nas7.acme.example, mail.acme.example
@@ -148,6 +151,7 @@ case "\$2" in
     system-uuid) echo "$UUID" ;;
     bios-version) echo "1.2.3.4" ;;
     baseboard-serial-number) echo "Default string" ;;
+    chassis-serial-number) echo "7ABCDZ2" ;;
     *) echo "value of \$2" ;;
 esac
 EOF
@@ -283,12 +287,19 @@ for pattern in 'Command line:.*winpass=(hidden)' 'Unknown kernel.*winpass=(hidde
 done
 note "name=value is filtered in dmesg too" "$why"
 
+# 2c. The kernel cuts a long command line, also inside quotes.
+why=""
+grep -E '^\[    0\.02000[01]\]' "$REPORT" | grep -qE 'two|words|secret|plum|tree' && why="$(grep -E '^\[    0\.02000' "$REPORT")"
+has "0.020001] Kernel command line: (hidden)\" irqpoll other=(hidden)" || why="$why; the second line is not as expected"
+note "a value that the kernel cut over two lines is hidden" "$why"
+
 # 3. Each mask.
 why=""
 has "$SERIAL" && why="$why system serial;"
 has "$USBSERIAL" && why="$why USB serial from sysfs;"
+has "7ABCDZ2" && why="$why a short serial of the computer in a longer word;"
 has "ZZTOPSERIAL9" && why="$why SerialNumber: in dmesg;"
-has "000001000000" && why="$why numeric SerialNumber:;"
+has "SerialNumber: 000001000000" && why="$why numeric SerialNumber:;"
 has "S4EWNX0DISKSERIAL" && why="$why disk serial from lsblk;"
 has "0025385b21404321" && why="$why unique ID of a disk;"
 has "SerialNumber: (serial)" || why="$why no (serial) mark;"
@@ -302,10 +313,11 @@ note "serial numbers are masked, a PCI address is not" "$why"
 why=""
 has "pci: [8086:0001] at 100000, address:ip-" || why="$why $(grep 'pci: \[' "$REPORT")"
 has "gpe6F: 100000" || why="$why; the ACPI count is gone"
+has "memory 0x0000000100000000," || why="$why; a memory address is damaged"
 note "a short serial number does not damage the rest of the report" "$why"
 
 why=""
-for part in nas7 acme.example "words secret" "$ODD" "$PARTQUOTE"; do
+for part in nas7 acme.example fogsrv corp.example "words secret" "$ODD" "$PARTQUOTE"; do
     has "$part" && why="$why '$part';"
 done
 note "the server name and values with spaces or odd names are hidden" "$why"
