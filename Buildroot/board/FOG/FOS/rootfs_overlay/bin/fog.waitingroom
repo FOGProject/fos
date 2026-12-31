@@ -1,0 +1,89 @@
+#!/bin/bash
+# Keep the token in memory for the lifetime of this boot.
+set +x
+. /usr/share/fog/lib/funcs.sh
+export -n waitingtoken
+
+stopWaiting() {
+    echo "$1"
+    unset waitingtoken
+    poweroff -f
+    exec halt -f
+}
+
+if [[ ! $waitingtoken =~ ^[0-9a-f]{64}$ \
+    || ! $waitingmac =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ \
+    || ! $waitingseconds =~ ^[1-9][0-9]{0,4}$ \
+    || -z $web ]]; then
+    stopWaiting "Waiting Room boot information is missing."
+    exit 1
+fi
+
+macPresent=false
+for address in /sys/class/net/*/address; do
+    if [[ -r $address && $(< "$address") == "$waitingmac" ]]; then
+        macPresent=true
+        break
+    fi
+done
+if ! $macPresent; then
+    stopWaiting "The network adapter used to enter the Waiting Room is missing."
+    exit 1
+fi
+
+read -r uptime _ < /proc/uptime
+lastContact=${uptime%.*}
+deadline=$((lastContact + waitingseconds))
+sequence=0
+retry=2
+echo "Waiting Room: ready for a deployment assignment."
+while :; do
+    read -r uptime _ < /proc/uptime
+    now=${uptime%.*}
+    if (( now >= deadline || now - lastContact >= 120 )); then
+        break
+    fi
+
+    sequence=$((sequence + 1))
+    timeout=$((deadline - now))
+    (( lastContact + 120 - now < timeout )) && timeout=$((lastContact + 120 - now))
+    (( timeout > 8 )) && timeout=8
+    delay=$retry
+    if callServer "${web}service/waiting-room.php" \
+        "token=$waitingtoken&mac=$waitingmac&sequence=$sequence" "$timeout" \
+        && [[ $serverStatus == 200 ]]; then
+        case "$serverBody" in
+            reboot)
+                unset waitingtoken
+                echo "Deployment queued. Restarting for the native PXE boot."
+                reboot -f
+                break
+                ;;
+            closed|invalid)
+                break
+                ;;
+            *)
+                if [[ $serverBody =~ ^wait\ ([1-9][0-9]?)\ ([1-9][0-9]{0,4})$ ]]; then
+                    delay=${BASH_REMATCH[1]}
+                    remaining=${BASH_REMATCH[2]}
+                    if (( delay >= 15 && delay <= 60 )); then
+                        read -r uptime _ < /proc/uptime
+                        lastContact=${uptime%.*}
+                        (( lastContact + remaining < deadline )) && deadline=$((lastContact + remaining))
+                        delay=$((delay + RANDOM % 3))
+                        retry=2
+                    fi
+                fi
+                ;;
+        esac
+    else
+        (( retry < 16 )) && retry=$((retry * 2))
+    fi
+    read -r uptime _ < /proc/uptime
+    now=${uptime%.*}
+    (( now + delay > deadline )) && delay=$((deadline - now))
+    (( now + delay > lastContact + 120 )) && delay=$((lastContact + 120 - now))
+    (( delay > 0 )) && sleep "$delay"
+done
+
+stopWaiting "Waiting Room ended. Powering off."

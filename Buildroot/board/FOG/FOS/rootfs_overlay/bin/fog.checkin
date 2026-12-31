@@ -121,7 +121,7 @@ sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
 # A kernel-line poststring= is exported. This one can hold the report token.
 export -n poststring
-poststring="sysuuid=${sysuuid}&mac=$mac&type=$type"
+poststring="sysuuid=${sysuuid}&mac=$mac&type=$type$(taskHardwareIdentity)"
 # The Secure Boot state (fogproject#3176). See sbStateField().
 poststring="${poststring}$(sbStateField)"
 # This boot has the firmware step. A server that took it away since then answers

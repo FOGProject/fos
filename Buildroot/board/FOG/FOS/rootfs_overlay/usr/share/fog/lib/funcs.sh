@@ -8309,6 +8309,19 @@ usbIdentity() {
     done
     printf '%s&memserials=%s' "$out" "$(getMemSerials64)"
 }
+
+# Separate from usbIdentity: these values check a bound task without changing
+# how the server resolves a PXE client or a previously registered NIC.
+taskHardwareIdentity() {
+    local field value
+    for field in uuid serial; do
+        case "$field" in
+            uuid) value=$(dmidecode -s system-uuid 2>/dev/null) ;;
+            serial) value=$(dmidecode -s system-serial-number 2>/dev/null) ;;
+        esac
+        printf '&waiting_%s=%s' "$field" "$(urlEncode "$value")"
+    done
+}
 # Fetches this host's key and then its hostinfo reply into /tmp/hinfo.txt.
 #
 # A boot from USB sends usbIdentity() with both requests. When the server finds
@@ -8349,7 +8362,7 @@ fetchHostInfo() {
     local +x key="" lastkey=""
     local keyrc=0
     local up="" tries=1 try=0 rc=0 admission=0
-    local identity="" head=""
+    local identity="" head="" hardware=""
     [[ $2 == *'&firmwarecontent=1'* ]] && admission=1 tries=4
     hostInfoMac=$(hostMacs)
     if [[ $hostInfoMac == none ]]; then
@@ -8361,12 +8374,14 @@ fetchHostInfo() {
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     identity=$(usbIdentity)
+    hardware=$(taskHardwareIdentity)
     head="sysuuid=${sysuuid}"
     [[ -z $identity ]] || head="${identity#&}"
+    head+="$hardware"
     while [[ $try -lt $tries ]]; do
         try=$((try + 1))
         [[ $try -gt 1 ]] && usleep 2000000
-        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)$identity" "${3-}"
+        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)$identity$hardware" "${3-}"
         keyrc=$?
         key="$serverBody"
         if [[ -n $identity && -n ${serverHostMac-} ]]; then

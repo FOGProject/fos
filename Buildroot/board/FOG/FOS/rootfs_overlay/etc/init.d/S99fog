@@ -14,6 +14,10 @@
 [[ ! -h /dev/stdin ]] && ln -s /proc/self/fd/0 /dev/stdin
 [[ ! -h /dev/stdout ]] && ln -s /proc/self/fd/1 /dev/stdout
 [[ ! -h /dev/stderr ]] && ln -s /proc/self/fd/2 /dev/stderr
+# Route the taskless boot before task loading, RAID, and post-init hooks.
+if grep -Eq '(^| )mode=waitingroom( |$)' /proc/cmdline; then
+    exec /bin/bash /bin/fog.waitingroom
+fi
 # Once per boot, before anything reads a task variable, so isdebug and shutdown
 # come from the server too (ADR-0023). Every script still re-reads the override
 # through funcs.sh. loadTaskInfo does nothing without taskinfo=1.
