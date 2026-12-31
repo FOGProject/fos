@@ -393,6 +393,82 @@ done
 note "18. the progress of a deploy and a capture sends the task ID" "$sent"
 note "19. a refused progress post stops nothing, and shows and reports nothing" "$refused"
 
+# --- 20-23. the settings that FOS asks for again during the task --------------
+# hostinfo.php can answer for another task of the host (fogproject#4587). A plan
+# line goes to the key request and the next one to hostinfo.php.
+KEY="|$(printf 'ab%.0s' {1..32})"
+# asked: the taskid= and the type= of each hostinfo.php request, "-" for none
+asked() {
+    local call got=""
+    while IFS= read -r call; do
+        [[ $call == hostinfo.php* ]] || continue
+        [[ $call == *"&taskid="* || $call == *"&type="* ]] || got+="- "
+        [[ $call =~ \&taskid=([^\&\ ]*) ]] && got+="${BASH_REMATCH[1]} "
+        [[ $call =~ \&type=([^\&\ ]*) ]] && got+="${BASH_REMATCH[1]} "
+    done < "$SANDBOX/calls"
+    echo "$got"
+}
+# The server that FOS asks: settings for the number $ACTIVE or for no number.
+# fetchHostInfo() writes the reply with -o, which the double of curl does not do.
+SERVER='curlReply() {
+    local id=""
+    [[ $* =~ \&taskid=([^\&\ ]*) ]] && id=${BASH_REMATCH[1]}
+    if [[ -z $id || $id == "$ACTIVE" ]]; then
+        printf "%s\n" "[[ -z \$mac ]] && export mac='"'02:46:00:00:33:88'"'" "[[ -z \$fogcontentuptoken ]] && export fogcontentuptoken='"''"'"
+    else
+        printf "%s" "$GONE"
+    fi > "$SANDBOX/tmp/hinfo.txt"
+}
+fetchHostInfo() { echo "hostinfo.php $2" >> "$SANDBOX/calls"; curlReply "$2"; }
+'
+export GONE
+err=""
+echo "$KEY" > "$SANDBOX/plan"
+for want in "41:41 " ":- " "4x:- "; do
+    run "$SERVER"'contentRefetch' "fogtaskid=${want%%:*}" ACTIVE=41
+    [[ $(asked) == "${want#*:}" ]] || err="$err [fogtaskid=${want%%:*}: $(asked)]"
+done
+run "$SERVER"'fwContentAdmission=1; contentRefetch' fogtaskid=41 ACTIVE=41
+[[ $(asked) == "41 " ]] || err="$err [firmware: $(asked)]"
+run "$SERVER"'contentRefetch; echo "rc=$?"' fogtaskid=41 ACTIVE=42
+[[ $(asked) == "41 " && $OUT == *rc=3* ]] || err="$err [gone: $(asked) $OUT]"
+# A debug task asks for a deploy, with or without a number.
+for debug in isdebug=yes isdebug=Y mode=debug; do
+    for id in 41 ""; do
+        run "$SERVER"'contentRefetch' "fogtaskid=$id" ACTIVE=42 "$debug"
+        [[ $(asked) == "down " ]] || err="$err [$debug fogtaskid=$id: $(asked)]"
+    done
+done
+note "20. a new request for the content values names the task, and a refusal is no value" "$err"
+
+AGAIN='echo sent > "$SANDBOX/tmp/fogcontentup.ended"; contentUpAskAgain; echo "went on"'
+err=""
+for debug in isdebug=yes isdebug=Y mode=debug; do
+    for id in 41 ""; do
+        run "$SERVER$AGAIN" "fogtaskid=$id" ACTIVE=42 "$debug"
+        [[ $(asked) == "up " && $OUT == *"went on"* ]] || err="$err [$debug fogtaskid=$id: $(asked) $OUT]"
+    done
+done
+for want in "41:41 " ":- "; do
+    run "$SERVER$AGAIN" "fogtaskid=${want%%:*}" ACTIVE=41
+    [[ $(asked) == "${want#*:}" && $OUT == *"went on"* ]] || err="$err [fogtaskid=${want%%:*}: $(asked) $OUT]"
+done
+note "21. a capture that starts again names the task, and a debug task asks for a capture" "$err"
+
+err=""
+STOP='handleError() { echo "STOP $1"; exit 1; }; '
+run "$SERVER$STOP$AGAIN" fogtaskid=41 ACTIVE=42
+[[ $(asked) == "41 " && $OUT == *"STOP FOG could not get new upload settings"*"the task is still active"* && $OUT != *"went on"* ]] || err="$(asked) $OUT"
+# An answer with no settings, as from a proxy, in a debug task
+run "$SERVER"'curlReply() { echo "Bad Gateway" > "$SANDBOX/tmp/hinfo.txt"; }; '"$STOP$AGAIN" fogtaskid=41 isdebug=yes
+[[ $(asked) == "up " && $OUT == *"STOP FOG could not get new upload settings"* && $OUT != *"went on"* ]] || err="$err [debug: $(asked) $OUT]"
+note "22. an answer with no settings stops the capture, with no second request" "$err"
+
+run "$SERVER"'loadTaskInfo' fogtaskid=41 ACTIVE=41 taskinfo=1
+err=""
+[[ $(asked) == "- " ]] || err="$(asked)"
+note "23. the first request of the boot has no number" "$err"
+
 echo
 echo "passed: $PASS   failed: $FAIL"
 [[ $FAIL -eq 0 ]]

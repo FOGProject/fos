@@ -807,11 +807,13 @@ tests/checks/checkin-no-task.sh
                               # limit
 tests/checks/task-id-in-posts.sh
                               # the task ID in every check-in and checkout, the
-                              # blame, the progress and the reports
-                              # (fogproject#4576). It is the number that
+                              # blame, the progress, the reports
+                              # (fogproject#4576) and a later request for the
+                              # settings (fogproject#4587). It is the number that
                               # the server sent for this boot, never the kernel
                               # line's. With no number, and in a debug task, the
-                              # posts are as before. A task that is gone stops at
+                              # posts are as before; a debug task asks for the
+                              # settings with its type. A task that is gone stops at
                               # the check-in or the checkout with a clear text
                               # and sends no error report
 tests/checks/tls-trust.sh
