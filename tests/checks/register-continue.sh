@@ -866,7 +866,8 @@ status=200
 case $url in
     */auto.register.php) printf '%s' "${FAKE_REG_REPLY:-Done, with imaging}"; echo register >> "$SANDBOX/asked" ;;
     */hostgetkey.php)
-        base64 -d <<< "${data#mac=}" | sed 's/^/key /' >> "$SANDBOX/asked"
+        mac_field=${data%%&*}
+        base64 -d <<< "${mac_field#mac=}" | sed 's/^/key /' >> "$SANDBOX/asked"
         [[ -z $FAKE_KEY_CURL ]] || exit "$FAKE_KEY_CURL"
         status="${FAKE_KEY_STATUS:-200}"
         [[ $status == 200 ]] || FAKE_KEY="<h1>Server error</h1>"
