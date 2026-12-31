@@ -94,7 +94,7 @@ case $url in
         # A key is in use for the first $BUSY requests, or always. The text is in
         # the language of the server.
         if [[ $(grep -c '^key' "$SANDBOX/asked") -le ${BUSY:-0} ]]; then
-            printf 'ホストトークンは現在使用中です\n\n\n\n200'
+            printf 'ホストトークンは現在使用中です\n\n\n\n\n200'
             exit 0
         fi
         case $(host "$mac") in
@@ -102,8 +102,8 @@ case $url in
             selected) printf 'bb%.0s' {1..64} ;;
             *) printf 'Invalid Host' ;;
         esac
-        # What callServer() reads after the body: three headers and the status
-        printf '\n\n\n\n200'
+        # What callServer() reads after the body: four headers and the status
+        printf '\n\n\n\n\n200'
         ;;
     */service/hostinfo.php)
         mac=${data#*&mac=}
@@ -126,7 +126,7 @@ case $url in
         [[ -z $REPLYDEBUG ]] || printf "%s export isdebug='yes'\n" '[[ -z $isdebug ]] &&' >> "$out"
         # The server puts the arguments of the administrator in the reply too
         [[ -z $REPLYMAC ]] || printf "%s export mac='%s'\n" '[[ -z $mac ]] &&' "$REPLYMAC" >> "$out"
-        [[ -n $body ]] || { cat "$out"; printf '\n\n\n\n200'; }
+        [[ -n $body ]] || { cat "$out"; printf '\n\n\n\n\n200'; }
         ;;
     */service/man.hostexists.php)
         # $NOREG: registration is off. $SAYS: the sentence of 1.7.0, 1.8.1 and
@@ -142,12 +142,12 @@ case $url in
             1) ;;
             *) printf '#!ok' ;;
         esac
-        printf '\n\n\n\n200'
+        printf '\n\n\n\n\n200'
         ;;
     */service/*)
         mac=${data#*mac=}
         echo "${url##*/} ${mac%%&*}" >> "$SANDBOX/asked"
-        printf '##@GO\n\n\n\n200'
+        printf '##@GO\n\n\n\n\n200'
         ;;
 esac
 exit 0

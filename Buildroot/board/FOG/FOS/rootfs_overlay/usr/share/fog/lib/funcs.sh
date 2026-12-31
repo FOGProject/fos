@@ -272,14 +272,24 @@ bootMenuMac() {
     printf '%s' "$all"
 }
 # Prints how this computer names itself to the server: the MAC of bootMenuMac(),
-# "none" included, or else the MACs of the network cards. When
-# confirmHostByCards() found the host, its answer comes first.
+# "none" included, or else the MACs of the network cards. The answer of
+# confirmHostByCards() or keepRegisteredMac() comes first.
 hostMacs() {
     local macs=""
     [[ -f /tmp/foghost.mac ]] && read -r macs < /tmp/foghost.mac
     [[ -n $macs ]] || macs=$(bootMenuMac)
     [[ -n $macs ]] || macs=$(getMACAddresses)
     echo "$macs"
+}
+# Keeps the MAC by which the server named the host of this registration
+# (fogproject#4550). Call it directly after the request that registers, because
+# the next request empties $serverHostMac. A network card can belong to another
+# host, and with its MAC FOS got the task of that one. "none" means that the
+# server named no host. A file, because fog.download and S99fog read it too.
+#
+# An older server sends no header. FOS then asks with the MACs of the cards.
+keepRegisteredMac() {
+    [[ -z $serverHostMac ]] || printf '%s\n' "$serverHostMac" > /tmp/foghost.mac
 }
 # On the task boot of a registered host, $mac is the MAC of the host that the menu
 # selected, so each post names the host that the report token belongs to. The
@@ -7225,6 +7235,9 @@ serverTransport() {
 #   serverTask    "none" from the X-FOG-Task response header: the server has
 #                 no active task for this computer. "" for any other value,
 #                 and for a failed call
+#   serverHostMac  the MAC in the X-FOG-Host-MAC response header, "none" when it
+#                  holds anything else, "" when the header is absent
+#                  (fogproject#4550)
 #
 # GET when $2 is omitted or empty, POST otherwise -- the two are the same
 # exchange and splitting them would duplicate all of the parsing below.
@@ -7264,15 +7277,17 @@ callServer() {
     serverNext=""
     # A missing task, as the server names it. checkin() counts these.
     serverTask=""
-    # The write-out appends four lines after the body: three header values, then
+    # The host that a registration made or found. keepRegisteredMac() reads it.
+    serverHostMac=""
+    # The write-out appends five lines after the body: four header values, then
     # the status. %header{} prints nothing when the header is absent, so the line
     # is still there, empty, and the status stays the last field.
     if [[ $data == @* ]]; then
-        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-host-mac}\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data "$data" "$url" 2>/dev/null)
     elif [[ -n $data ]]; then
-        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
+        raw=$(printf '%s' "$data" | fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-host-mac}\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' --data-binary @- "$url" 2>/dev/null)
     else
-        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
+        raw=$(fog.curl "${transport[@]}" "${limits[@]}" -w $'\n%header{x-fog-host-mac}\n%header{x-fog-task}\n%header{x-fog-next}\n%header{x-fog-shutdown}\n%{http_code}' "$url" 2>/dev/null)
     fi
     rc=$?
     serverCurlRc=$rc
@@ -7287,7 +7302,7 @@ callServer() {
     fi
     serverStatus="${raw##*$'\n'}"
     serverBody="${raw%$'\n'*}"
-    # The header values are the last three lines left of the body; the body itself
+    # The header values are the last four lines left of the body; the body itself
     # may hold newlines, so peel from the end only.
     serverShutdown="${serverBody##*$'\n'}"
     serverBody="${serverBody%$'\n'*}"
@@ -7295,6 +7310,11 @@ callServer() {
     serverBody="${serverBody%$'\n'*}"
     serverTask="${serverBody##*$'\n'}"
     serverBody="${serverBody%$'\n'*}"
+    serverHostMac="${serverBody##*$'\n'}"
+    serverBody="${serverBody%$'\n'*}"
+    # Any other value than one MAC names no host. An absent header stays "".
+    [[ -z $serverHostMac || $serverHostMac =~ ^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$ ]] || serverHostMac=none
+    serverHostMac="${serverHostMac,,}"
     # The server sets the header before it looks the task up, so an error reply
     # can carry it. That is not a missing task.
     [[ $serverTask == none && $serverStatus -lt 400 ]] || serverTask=""
@@ -7385,6 +7405,9 @@ confirmIntermediateReboot() {
 # (sbEnrollWrote=1, set in secureboot-funcs.sh), which only takes effect after a
 # reboot. It always returns 0 so it can never fail a registration.
 #
+# The same when the server named no host for this registration (hostMacs()). FOS
+# then asks for nothing, because the cards can belong to another host.
+#
 # The host's values go to /tmp/hinfo.continue through writeHostInfoOverride(),
 # which also drops hostadpass and hostproductkey. Here mode is cleared as well, so
 # the sub-script does not re-enter registration. Every sub-script reads the file.
@@ -7392,6 +7415,13 @@ continueIntoTask() {
     local ok=0
     [[ -z $web ]] && return 0
     rm -f /tmp/hinfo.continue /tmp/fogcontent.vars
+    if [[ $(hostMacs) == none ]]; then
+        echo " * No task starts in this boot: the FOG server did not find the host by the network cards of this computer."
+        echo " * This computer restarts now. If FOG has a task for it, the boot menu starts the task."
+        echo " * If the task does not start, check the MAC addresses and the serial number of the host in FOG."
+        usleep 5000000
+        return 0
+    fi
     # "strict": a reply that is not a key ends it here. content=1 asks for the
     # HTTPS content values; this reply goes through writeHostInfoOverride().
     fetchHostInfo strict "&content=1" || { rm -f /tmp/hinfo.txt; return 0; }

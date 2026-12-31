@@ -848,6 +848,10 @@ tests/checks/register-continue.sh
                               # runs the Firmware Update task that is queued
                               # behind a deploy, with its own variables, before
                               # the final action; no variables means a reboot.
+                              # After a registration FOS asks for the task of
+                              # the MAC in X-FOG-Host-MAC (fogproject#4550):
+                              # no header means the network cards, and any other
+                              # value means no task in this boot.
                               # Also
                               # loadTaskInfo (ADR-0023): with taskinfo=1 on a
                               # non-USB boot the task settings from hostinfo.php
