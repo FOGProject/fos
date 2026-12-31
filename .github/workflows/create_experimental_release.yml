@@ -27,6 +27,10 @@ on:
         type: boolean
         default: true
         description: "Create x86 kernel"
+      kernel_diag:
+        type: boolean
+        default: false
+        description: "Create the diagnostic x64 kernel (bzImage-diag)"
 
 defaults:
   run:
@@ -45,7 +49,8 @@ jobs:
           kernel_arm64="${{ inputs.kernel_arm64 }}"
           kernel_x64="${{ inputs.kernel_x64 }}"
           kernel_x86="${{ inputs.kernel_x86 }}"
-          if [[ "$init_arm64" == "false" && "$init_x64" == "false" && "$init_x86" == "false" && "$kernel_arm64" == "false" && "$kernel_x64" == "false" && "$kernel_x86" == "false" ]]; then
+          kernel_diag="${{ inputs.kernel_diag }}"
+          if [[ "$init_arm64" == "false" && "$init_x64" == "false" && "$init_x86" == "false" && "$kernel_arm64" == "false" && "$kernel_x64" == "false" && "$kernel_x86" == "false" && "$kernel_diag" == "false" ]]; then
             echo "No kernels or inits selected to build."
             exit 1
           fi
@@ -342,6 +347,43 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: distribution-files-kernel-x64
+          path: dist
+          retention-days: 1
+
+  # The diagnostic kernel (fos#402): the x64 kernel with the options of
+  # configs/kernel-diag.fragment. It is a file of its own, so a FOG server never
+  # gets it in place of bzImage. No ccache: it is built by hand and rarely, and
+  # a fourth cache would push out the others.
+  build_kernel_diag:
+    needs: input_checks
+
+    if: ${{ inputs.kernel_diag }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      # The versions are fixed, so that a new compiler never changes a build.
+      - name: Install Rust, bindgen and libclang
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev
+          rustup toolchain install 1.90.0 --profile minimal --component rust-src
+          rustup default 1.90.0
+          cargo install --locked --version 0.72.1 bindgen-cli
+
+      - name: Build the diagnostic x64 kernel
+        run: ./build.sh --install-dep -n --diag
+
+      - name: Run sha256 checksum
+        run: |
+          cd dist
+          sha256sum -c ./*.sha256
+
+      - name: Save distribution files
+        uses: actions/upload-artifact@v7
+        with:
+          name: distribution-files-kernel-diag
           path: dist
           retention-days: 1
 
@@ -770,6 +812,7 @@ jobs:
         build_kernel_arm64,
         build_kernel_x86,
         build_kernel_x64,
+        build_kernel_diag,
         build_initrd_arm64,
         build_initrd_x86,
         build_initrd_x64,
@@ -848,7 +891,7 @@ jobs:
         run: |
           release_body_text="WARNING! This is an experimental releases. Backup your previous kernels/inits before installing these.\n\n"
           # 
-          if [[ "${{ inputs.kernel_arm64 }}" == "true" || "${{ inputs.kernel_x64 }}" == "true" || "${{ inputs.kernel_x86 }}" == "true" ]]; then
+          if [[ "${{ inputs.kernel_arm64 }}" == "true" || "${{ inputs.kernel_x64 }}" == "true" || "${{ inputs.kernel_x86 }}" == "true" || "${{ inputs.kernel_diag }}" == "true" ]]; then
             release_body_text+="Linux kernel ${{ env.LINUX_KERNEL_VER}}\n"
           fi
           # 
