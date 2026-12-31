@@ -397,16 +397,18 @@ note "19. a refused progress post stops nothing, and shows and reports nothing" 
 # hostinfo.php can answer for another task of the host (fogproject#4587). A plan
 # line goes to the key request and the next one to hostinfo.php.
 KEY="|$(printf 'ab%.0s' {1..32})"
-# asked: the taskid= of each hostinfo.php request, "-" for none
+# asked: the taskid= and the type= of each hostinfo.php request, "-" for none
 asked() {
     local call got=""
     while IFS= read -r call; do
         [[ $call == hostinfo.php* ]] || continue
-        if [[ $call =~ \&taskid=([^\&\ ]*) ]]; then got+="${BASH_REMATCH[1]} "; else got+="- "; fi
+        [[ $call == *"&taskid="* || $call == *"&type="* ]] || got+="- "
+        [[ $call =~ \&taskid=([^\&\ ]*) ]] && got+="${BASH_REMATCH[1]} "
+        [[ $call =~ \&type=([^\&\ ]*) ]] && got+="${BASH_REMATCH[1]} "
     done < "$SANDBOX/calls"
     echo "$got"
 }
-# The server that FOS asks: "$GOOD" for a number of $ACTIVE or no number.
+# The server that FOS asks: settings for the number $ACTIVE or for no number.
 # fetchHostInfo() writes the reply with -o, which the double of curl does not do.
 SERVER='curlReply() {
     local id=""
@@ -430,24 +432,37 @@ run "$SERVER"'fwContentAdmission=1; contentRefetch' fogtaskid=41 ACTIVE=41
 [[ $(asked) == "41 " ]] || err="$err [firmware: $(asked)]"
 run "$SERVER"'contentRefetch; echo "rc=$?"' fogtaskid=41 ACTIVE=42
 [[ $(asked) == "41 " && $OUT == *rc=3* ]] || err="$err [gone: $(asked) $OUT]"
+# A debug task asks for a deploy, with or without a number.
+for debug in isdebug=yes isdebug=Y mode=debug; do
+    for id in 41 ""; do
+        run "$SERVER"'contentRefetch' "fogtaskid=$id" ACTIVE=42 "$debug"
+        [[ $(asked) == "down " ]] || err="$err [$debug fogtaskid=$id: $(asked)]"
+    done
+done
 note "20. a new request for the content values names the task, and a refusal is no value" "$err"
 
 AGAIN='echo sent > "$SANDBOX/tmp/fogcontentup.ended"; contentUpAskAgain; echo "went on"'
 err=""
-for debug in isdebug=yes mode=debug isdebug=; do
-    run "$SERVER$AGAIN" fogtaskid=41 ACTIVE=41 "$debug"
-    [[ $(asked) == "41 " && $OUT == *"went on"* ]] || err="$err [$debug: $(asked) $OUT]"
+for debug in isdebug=yes isdebug=Y mode=debug; do
+    for id in 41 ""; do
+        run "$SERVER$AGAIN" "fogtaskid=$id" ACTIVE=42 "$debug"
+        [[ $(asked) == "up " && $OUT == *"went on"* ]] || err="$err [$debug fogtaskid=$id: $(asked) $OUT]"
+    done
 done
-run "$SERVER$AGAIN" fogtaskid= ACTIVE=41 isdebug=yes
-[[ $(asked) == "- " && $OUT == *"went on"* ]] || err="$err [no number: $(asked) $OUT]"
-note "21. a capture that starts again names the task, also in a debug task" "$err"
+for want in "41:41 " ":- "; do
+    run "$SERVER$AGAIN" "fogtaskid=${want%%:*}" ACTIVE=41
+    [[ $(asked) == "${want#*:}" && $OUT == *"went on"* ]] || err="$err [fogtaskid=${want%%:*}: $(asked) $OUT]"
+done
+note "21. a capture that starts again names the task, and a debug task asks for a capture" "$err"
 
-run "$SERVER$AGAIN" fogtaskid=41 ACTIVE=42 isdebug=yes
 err=""
-[[ $(asked) == "41 - " && $OUT == *"went on"* ]] || err="$(asked) $OUT"
-run "$SERVER"'handleError() { echo "STOP $1"; exit 1; }; '"$AGAIN" fogtaskid=41 ACTIVE=42
-[[ $(asked) == "41 " && $OUT == *"STOP FOG could not get new upload settings"* && $OUT != *"went on"* ]] || err="$err [no debug: $(asked) $OUT]"
-note "22. a refused number: a debug task asks once more without it, and another task stops" "$err"
+STOP='handleError() { echo "STOP $1"; exit 1; }; '
+run "$SERVER$STOP$AGAIN" fogtaskid=41 ACTIVE=42
+[[ $(asked) == "41 " && $OUT == *"STOP FOG could not get new upload settings"*"the task is still active"* && $OUT != *"went on"* ]] || err="$(asked) $OUT"
+# An answer with no settings, as from a proxy, in a debug task
+run "$SERVER"'curlReply() { echo "Bad Gateway" > "$SANDBOX/tmp/hinfo.txt"; }; '"$STOP$AGAIN" fogtaskid=41 isdebug=yes
+[[ $(asked) == "up " && $OUT == *"STOP FOG could not get new upload settings"* && $OUT != *"went on"* ]] || err="$err [debug: $(asked) $OUT]"
+note "22. an answer with no settings stops the capture, with no second request" "$err"
 
 run "$SERVER"'loadTaskInfo' fogtaskid=41 ACTIVE=41 taskinfo=1
 err=""

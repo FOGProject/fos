@@ -911,7 +911,7 @@ NFSRUN='checkin
 mount
 checkmount
 checkmountdrivesize'
-ASKFAIL='FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again.'
+ASKFAIL='FOG could not get new upload settings from the server, so nothing was captured. Check the network and that the task is still active, then start the capture again.'
 TOKEN2="$(printf 'cd%.0s' {1..32})"
 mkreply "$SANDBOX/reply.first"
 mkreply "$SANDBOX/reply.second" "$URL" "$PIN" "$TOKEN2"
