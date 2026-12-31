@@ -216,7 +216,7 @@ echo "REPORT" >> "$S/calls"
 for a in "$@"; do
     case $a in
         text=*) printf '%s\n' "${a#text=}" >> "$S/report" ;;
-        type=*) echo "$a" >> "$S/report.fields" ;;
+        type=*|taskid=*) echo "$a" >> "$S/report.fields" ;;
         # The token comes on stdin, never as an argument.
         fogtoken@-) echo "fogtoken=$(cat)" >> "$S/report.fields" ;;
     esac
@@ -510,6 +510,13 @@ t_callers() {
             "$(gone)|$(events | sed 's/.*RM Boot000E //')|$(tr '\n' ' ' < "$S/report.fields")" \
             "0001 0003 000E|REPORT COMPLETE|type=warning fogtoken=abc "
     done
+    # The new bash of the cleanup gets the task ID too (fogproject#4576).
+    fresh
+    CMDLINE="cleanbootentries=1" deploy fogtaskid=41
+    check "the report of the cleanup names its task" "$(tr '\n' ' ' < "$S/report.fields")" "type=warning taskid=41 "
+    fresh
+    CMDLINE="cleanbootentries=1" deploy fogtaskid=41 isdebug=yes
+    check "the report of the cleanup names no task in a debug task" "$(tr '\n' ' ' < "$S/report.fields")" "type=warning "
 
     # A post-download script runs in the same shell and can leave anything there.
     fresh
