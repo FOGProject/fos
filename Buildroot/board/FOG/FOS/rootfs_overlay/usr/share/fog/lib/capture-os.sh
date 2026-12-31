@@ -60,7 +60,7 @@ prepareCaptureOS() {
     local +x post="sysuuid=${uuid,,}&mac=$mac&type=up$(captureOsFields prepare)&capturereport=$encoded"
     post+="$(taskIdField debug)"
     [[ -z $fogtoken ]] || post+="&fogtoken=$fogtoken"
-    callServer "${web}service/Pre_Stage1.php" "$post"
+    callServer "${web}service/Pre_Stage1.php" "$post$(sbStateField)"
     if [[ $serverBody =~ ^'##@OS '([1-9][0-9]*)$ ]]; then
         fogCaptureOsID=${BASH_REMATCH[1]}
         export fogCaptureSource fogCaptureDiskSequence fogCaptureOsID
