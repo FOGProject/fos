@@ -7,6 +7,8 @@ if [[ $boottype == usb && ! -z $web ]]; then
     # reply to /tmp/hinfo.txt with mode 0600.
     # A person can type "fog" again in a debug task, so the old reason goes first.
     rm -f /tmp/fog.nohost
+    # The debug shell is a process of init and has no variable of S99fog.
+    usbDebugTask && export isdebug=yes
     fetchHostInfo
     mac="$hostInfoMac"
     # A refusal is a sentence, not shell (fogproject#4547). funcs.sh sources the
@@ -14,9 +16,20 @@ if [[ $boottype == usb && ! -z $web ]]; then
     # mode or a type there is no task then. With one, it runs as before: the USB
     # menu has entries that register this computer.
     if grep -qs '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+        # S99fog needs the shutdown and debug settings (fos#388). With a mode on the
+        # kernel line this boot runs that menu entry, not the task. With isdebug a
+        # person typed "fog", and S99fog has ended.
+        if [[ -z $mode && $isdebug != [Yy]?([Ee][Ss]) ]]; then
+            usbEndSettings
+            # S99fog opens the debug shell, and "fog" starts the task there
+            usbDebugTask && exit 0
+        fi
         . /tmp/hinfo.txt
     else
-        [[ -z $mode && -z $type ]] && noTaskSettings
+        # In the debug shell, type and mode can come from the reply before this one
+        if usbDebugTask || [[ -z $mode && -z $type ]]; then
+            noTaskSettings
+        fi
         rm -f /tmp/hinfo.txt
     fi
     # The reply carries the four fogcontent* names empty, because this request

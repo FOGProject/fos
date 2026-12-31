@@ -52,14 +52,10 @@ CMDLINE="$SANDBOX/cmdline"
 printf 'loglevel=3 web=http://fog.example/fog/ mac=%s mode=manreg\n' "$MAC" > "$CMDLINE"
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
-sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+# The /tmp rule goes first: the sandbox itself can be under /tmp.
+sed -e "s#/tmp/#$SANDBOX/#g" \
+    -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#/proc/cmdline#$CMDLINE#g" \
-    -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
-    -e "s#/tmp/fogcontent\.#$SANDBOX/fogcontent.#g" \
-    -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
-    -e "s#/tmp/fog\.nohost#$SANDBOX/fog.nohost#g" \
-    -e "s#/tmp/fog\.unfinished#$SANDBOX/fog.unfinished#g" \
-    -e "s#/tmp/foghost\.#$SANDBOX/foghost.#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"
@@ -634,23 +630,22 @@ chmod +x "$S99BIN/fog.curl"
 # answers from $MAC (the real one reads the NICs).
 sed -e "s#$CMDLINE#$CMD99#g" \
     -e 's#^getMACAddresses() {#getMACAddresses() { echo "$MAC"; return 0#' \
-    -e "s#/tmp/shutdown\.fog#$SANDBOX/shutdown.fog#g" \
     "$SANDBOX/funcs.sh" > "$SANDBOX/funcs99.sh"
 sed -e '/^\[\[ ! -h \/dev\//d' \
+    -e "s#/tmp/#$SANDBOX/#g" \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs99.sh#" \
-    -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
     -e "s#^\( *\)resolveShutdown\$#\1resolveShutdown $SANDBOX/shutdown.fog#" \
     -e "s#^\( *\)continueIntoFirmware\$#\1continueIntoFirmware $SANDBOX/next.fog#" \
     "$OVERLAY/etc/init.d/S99fog" > "$SANDBOX/S99fog.test"
 # s99 <kernel args> <server reply lines> -- prints the commands S99fog ran.
 s99() {
-    rm -f "$SANDBOX/s99.log" "$SANDBOX/s99.hostinfo" "$SANDBOX/hinfo.txt" "$SANDBOX/hinfo.continue"
+    rm -f "$SANDBOX/s99.log" "$SANDBOX/s99.hostinfo" "$SANDBOX/hinfo.txt" "$SANDBOX/hinfo.continue" "$SANDBOX/hinfo.end"
     printf 'loglevel=3 web=http://fog.example/fog/ mac=%s ftp= %s\n' "$MAC" "$1" > "$CMD99"
     (
         export PATH="$S99BIN:$STUBBIN:$PATH" SANDBOX KEY MAC
         export FAKE_HINFO="$(printf "[[ -z \$mac ]] && export mac='%s'\n%s" "$MAC" "$2")"
         unset isdebug shutdown taskinfo
-        bash "$SANDBOX/S99fog.test" >/dev/null 2>&1
+        bash "$SANDBOX/S99fog.test" </dev/null >/dev/null 2>&1
     )
     tr '\n' ',' < "$SANDBOX/s99.log" 2>/dev/null
 }
@@ -689,6 +684,72 @@ err=""
 [[ $got == *"poweroff"* && $got != *"fog.debug"* && ! -e $SANDBOX/s99.hostinfo ]] \
     || err="kernel shutdown=1 without taskinfo did not power off alone: $got"
 note "18e. S99fog without taskinfo: kernel shutdown is used, no request" "$err"
+
+# A registration goes on into a deploy, and S99fog ends the boot with the settings
+# of that deploy (fos#388). "fog" is the registration here. $FAKE_OLD is a hinfo.end
+# from before the deploy. The deploy fails, or it queues a firmware update that fails.
+cat > "$S99BIN/fog" <<'EOF'
+#!/bin/bash
+[[ -z $FAKE_OLD ]] || printf '%s\n' "$FAKE_OLD" > "$SANDBOX/hinfo.end"
+. "$SANDBOX/funcs99.sh" >/dev/null 2>&1
+continueIntoTask
+EOF
+cat > "$S99BIN/fog.download" <<'EOF'
+#!/bin/bash
+. "$SANDBOX/funcs99.sh" >/dev/null 2>&1
+echo "${0##*/}" >> "$SANDBOX/s99.log"
+if [[ -n $FAKE_NEXT && ${0##*/} == fog.download ]]; then
+    echo firmware > "$SANDBOX/next.fog"
+    echo 0 > "$SANDBOX/shutdown.fog"
+    exit 0
+fi
+handleError "It failed" > "$SANDBOX/s99.box"
+EOF
+cp "$S99BIN/fog.download" "$S99BIN/fog.fwupdate"
+printf '#!/bin/bash\nexit 0\n' > "$S99BIN/umount"
+chmod +x "$S99BIN/fog.download" "$S99BIN/umount"
+S99_SAME="[[ -z \$samebootok ]] && export samebootok='1'"
+S99_FORCED="[[ -z \$shutdownforced ]] && export shutdownforced='1'"
+# regend <kernel args> <reply lines>: the commands, the box and the lines of hinfo.end
+regend() {
+    local ran
+    rm -f "$SANDBOX/shutdown.fog" "$SANDBOX/next.fog" "$SANDBOX/s99.box"
+    ran=$(s99 "$@" | sed 's/mdadm [^,]*,//g')
+    echo "$ran$(sed -n 's/^# *Computer will \(.*\) in 1 minute *#$/\1/p' "$SANDBOX/s99.box" 2>/dev/null),$(paste -sd , "$SANDBOX/hinfo.end" 2>/dev/null)"
+}
+same() { [[ $1 == "$2" ]] || echo "got '$1', want '$2'"; }
+
+for mode in manreg autoreg replacehost; do
+    got=$(regend "mode=$mode" "$S99_SAME"$'\n'"$S99_SHUT")
+    note "18f. mode=$mode, then a deploy with shutdown=1 that fails: the computer powers off, and the box says so" \
+        "$(same "$got" "fog.download,poweroff ,power off,shutdown=1,shutdownforced=0")"
+    note "18f. mode=$mode: hinfo.end is 0600" "$(same "$(modeof "$SANDBOX/hinfo.end")" 600)"
+done
+
+export FAKE_OLD=$'shutdown=1\nshutdownforced=1'
+got=$(regend "mode=manreg shutdown=1 shutdownforced=1" "$S99_SAME")
+note "18g. a deploy with no shutdown setting restarts, whatever the kernel line and an older hinfo.end say" \
+    "$(same "$got" "fog.download,reboot -f,reboot,shutdown=0,shutdownforced=0")"
+unset FAKE_OLD
+
+got=$(regend "mode=manreg" "$S99_SAME"$'\n'"$S99_SHUT"$'\n'"$S99_FORCED"$'\n'"$S99_DEBUG")
+note "18h. a forced shutdown is kept, and isdebug of the deploy opens no debug shell" \
+    "$(same "${got##*,shutdown=1}" ",shutdownforced=1")$([[ $got == *"poweroff ,"* && $got != *fog.debug* ]] || echo " got '$got'")"
+
+got=$(regend "mode=manreg" "$S99_SHUT")
+note "18i. a registration that does not go on into a deploy ends as before, with no hinfo.end" "$(same "$got" "reboot -f,,")"
+got=$(regend "mode=manreg shutdown=1" "$S99_SHUT")
+note "18i. also with shutdown=1 on the kernel line" "$(same "$got" "poweroff ,,")"
+
+export FAKE_NEXT=1
+got=$(regend "mode=manreg" "$S99_SAME"$'\n'"$S99_SHUT")
+note "18j. a firmware update behind that deploy fails, with shutdown=1: the computer powers off" \
+    "$(same "$got" "fog.download,fog.fwupdate,poweroff ,power off,shutdown=1,shutdownforced=0")"
+got=$(regend "mode=manreg shutdown=1" "$S99_SAME")
+note "18j. and without it, the computer restarts" \
+    "$(same "$got" "fog.download,fog.fwupdate,reboot -f,reboot,shutdown=0,shutdownforced=0")"
+unset FAKE_NEXT
+rm -f "$S99BIN/fog.download" "$SANDBOX/shutdown.fog" "$SANDBOX/next.fog"
 
 # --- 19. a firmware update queued behind the deploy (fogproject#3147) -------
 # "fog" ends the deploy: fog.imgcomplete left next.fog and shutdown 0. The
@@ -785,7 +846,7 @@ export KEY
 after() {
     # fog.auto.reg shows the message of the server after its loop
     sed -n '/^while \[\[ -z \$res \]\]; do$/,/^done$/p; /^sbRegistrationReply$/p; /^echo "\$sbRegistrationMessage"$/p; /continueIntoTask$/p' "$REPO_BIN/$1" > "$SANDBOX/reglines"
-    rm -f "$SANDBOX"/foghost.mac "$SANDBOX"/asked "$SANDBOX"/download.ran "$SANDBOX"/hinfo.*
+    rm -f "$SANDBOX"/foghost.mac "$SANDBOX"/asked "$SANDBOX"/download.ran "$SANDBOX"/hinfo.* "$SANDBOX"/shutdown.fog
     REGOUT=$(
         set +u
         export PATH="$REGBIN:$PATH" FAKE_HOST_MAC="$2" FAKE_HINFO="$(hinfo 1)"
