@@ -772,7 +772,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $url == */auto.register.php ]] || unset FAKE_HOST_MAC
 case $url in
-    */auto.register.php) printf 'Done, with imaging'; echo register >> "$SANDBOX/asked" ;;
+    */auto.register.php) printf '%s' "${FAKE_REG_REPLY:-Done, with imaging}"; echo register >> "$SANDBOX/asked" ;;
     */hostgetkey.php) base64 -d <<< "${data#mac=}" | sed 's/^/key /' >> "$SANDBOX/asked"; printf '%s' "$KEY" ;;
     */hostinfo.php) mac=${data#*&mac=}; echo "hostinfo ${mac%%&*}" >> "$SANDBOX/asked"; printf '%s\n' "$FAKE_HINFO" > "$out"; exit 0 ;;
     */inventory.php) printf 'Done' ;;
@@ -783,14 +783,15 @@ chmod +x "$REGBIN/fog.curl"
 export KEY
 # after <script> <header value>: ASKED is each request with its MAC
 after() {
-    sed -n '/^while \[\[ -z \$res \]\]; do$/,/^done$/p; /continueIntoTask$/p' "$REPO_BIN/$1" > "$SANDBOX/reglines"
+    # fog.auto.reg shows the message of the server after its loop
+    sed -n '/^while \[\[ -z \$res \]\]; do$/,/^done$/p; /^sbRegistrationReply$/p; /^echo "\$sbRegistrationMessage"$/p; /continueIntoTask$/p' "$REPO_BIN/$1" > "$SANDBOX/reglines"
     rm -f "$SANDBOX"/foghost.mac "$SANDBOX"/asked "$SANDBOX"/download.ran "$SANDBOX"/hinfo.*
     REGOUT=$(
         set +u
         export PATH="$REGBIN:$PATH" FAKE_HOST_MAC="$2" FAKE_HINFO="$(hinfo 1)"
         . "$SANDBOX/funcs.sh" >/dev/null 2>&1
         getMACAddresses() { echo "$MAC"; }
-        sbRegistrationReply() { :; }
+        sbRegistrationReply() { sbRegistrationMessage="$serverBody"; }
         res="" count=0 realdoimage=$(echo -n 1 | base64)
         . "$SANDBOX/reglines" 2>&1
         # A later script of this boot
@@ -820,6 +821,14 @@ for script in fog.auto.reg fog.man.reg; do
         [[ $REGOUT == *"No task starts in this boot"*"restarts now"*"check the MAC addresses and the serial number"* ]] || err="$err; the screen: $REGOUT"
         note "20c. $script, '$value': nothing asks for a task, and the screen says what to do" "$err"
     done
+
+    # A refused registration: the server says why, and names no host
+    FAKE_REG_REPLY="Hostname already used" after "$script" none
+    err=""
+    [[ $ASKED == register && -z $RAN ]] || err="asked: $ASKED $RAN"
+    [[ $REGOUT == *"Hostname already used"*"named no host for this registration"*"Read the message above."* ]] || err="$err; the screen: $REGOUT"
+    [[ $REGOUT != *"network cards"* ]] || err="$err; the screen blames the network cards"
+    note "20e. $script, a refused registration: the screen points at the message of the server" "$err"
 
     # A server before fogproject#4550 sends no header
     after "$script" ""

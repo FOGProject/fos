@@ -7416,9 +7416,9 @@ continueIntoTask() {
     [[ -z $web ]] && return 0
     rm -f /tmp/hinfo.continue /tmp/fogcontent.vars
     if [[ $(hostMacs) == none ]]; then
-        echo " * No task starts in this boot: the FOG server did not find the host by the network cards of this computer."
+        echo " * No task starts in this boot: the FOG server named no host for this registration."
         echo " * This computer restarts now. If FOG has a task for it, the boot menu starts the task."
-        echo " * If the task does not start, check the MAC addresses and the serial number of the host in FOG."
+        echo " * Read the message above. If there is none, check the MAC addresses and the serial number of the host in FOG."
         usleep 5000000
         return 0
     fi
