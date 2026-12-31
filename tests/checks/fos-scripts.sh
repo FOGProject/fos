@@ -119,7 +119,7 @@ cp "$OVERLAY/bin/fog.checkimgvar" "$SANDBOX/bin/fog.checkimgvar"
 # $FS_CURL_RC makes the call fail before any request, as --strict does when it
 # cannot check the TLS key. $FS_LIST_CODE and $FS_FILE_CODE force an HTTP code
 # for the listing and for a file, $FS_LISTING serves a listing from a file,
-# and $FS_TAMPER serves a file with one byte changed.
+# and $FS_TAMPER serves a file with one byte changed (1 for every file or a path).
 cat > "$SANDBOX/bin/fog.curl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$SANDBOX/argv.log"
@@ -194,7 +194,7 @@ elif [[ $op == scripts ]]; then
     fi
 else
     src="$STORE/$group/$tree/$path"
-    if [[ -n $src && -n $FS_TAMPER && -f $src ]]; then
+    if [[ -n $src && -f $src && ( $FS_TAMPER == 1 || $FS_TAMPER == "$path" ) ]]; then
         { printf 'X'; tail -c +2 "$src"; } > "$SANDBOX/tampered.out"
         src="$SANDBOX/tampered.out"
     fi
@@ -406,6 +406,12 @@ dl_run "fosscripts=3 imagepostdownload=1 fogtoken=$BOOT_TOKEN" \
 check "$RC" 1 'image scripts: a missing required file fails preflight'
 has "$OUT" "Required image script missing.sh is unavailable in storage group 3" 'image scripts: missing file and group are named'
 hasnt "$EV" "RESTORE" 'image scripts: no restore on a preflight failure'
+
+dl_run "fosscripts=3 imagepostdownload=1 fogtoken=$BOOT_TOKEN" \
+    "FS_IMAGE_PLAN='{\"version\":1,\"group\":3,\"owner\":3,\"names\":[\"first.sh\"]}'" FS_TAMPER=first.sh
+check "$RC" 1 'image scripts: a changed download fails preflight'
+has "$OUT" "the script first.sh differs from the listing" 'image scripts: the native hash check names the changed file'
+hasnt "$EV" "RESTORE" 'image scripts: no restore after a hash mismatch'
 rm -f "$STORE/3/postdownload/first.sh" "$STORE/3/postdownload/second.sh"
 
 # ---- 3. every failure fails the task through handleError ----------------------------
