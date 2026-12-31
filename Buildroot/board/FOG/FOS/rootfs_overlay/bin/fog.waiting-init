@@ -1,4 +1,4 @@
 #!/bin/sh
 # The PXE entry requires this init path. An older image must stop before
 # reaching its ordinary boot scripts, which can run post-init hooks.
-exec /sbin/init
+exec /init
