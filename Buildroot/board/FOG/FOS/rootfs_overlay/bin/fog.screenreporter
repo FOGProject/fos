@@ -1,0 +1,85 @@
+#!/bin/bash
+#
+# Sends the text screen of this computer to the server while a task runs, so
+# that the task list can show it (fogproject#4012).
+#
+#   fog.screenreporter <mac> <web>
+#
+# S99fog starts it in the background for every task that is not a debug task. A
+# debug task has a shell, which can show anything. It only reads: nothing here
+# can end or fail a task, and nobody waits for it.
+#
+# Linux keeps the text of console 1 in /dev/vcsa1: four bytes with the size and
+# the cursor, then the character and the color of each position. No picture is
+# made. The size comes from stty, because those four bytes stop at 255 columns.
+#
+# It sends a screen that changed, and the same one again after 30 seconds, so
+# that the page can say how old it is. The server says in next_s how long to
+# wait: 3 seconds while a person looks at the screen, else 15.
+#
+# The report token of the task (fogproject#2549) is the credential. A computer
+# that is not registered has none, and a server older than the route answers
+# 404: in both cases nothing is sent.
+
+mac="$1"
+web="$2"
+reportfile="/tmp/fogreport.vars"
+vcsa="/dev/vcsa1"
+tty="/dev/tty1"
+keepalivesecs=30
+
+[[ $mac =~ ^[0-9A-Fa-f:|]+$ && -n $web ]] || exit 0
+
+# As reportToken() in fog.statusreporter
+reportToken() {
+    local LC_ALL=C
+    local re="^export fogreporttoken='[0-9a-f]{64}'\$"
+    local +x line="" val=""
+    local n=0
+    [[ -f $reportfile && ! -L $reportfile ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        n=$((n + 1))
+        val="$line"
+    done < "$reportfile"
+    [[ $n -eq 1 && $val =~ $re ]] || return 0
+    val="${val#*\'}"
+    printf '%s' "${val%\'}"
+}
+
+# Prints the answer of the server, then its status code on a line of its own.
+# The body holds the token, so curl reads it from stdin.
+sendScreen() {
+    local size rows cols
+    local +x token
+    token=$(reportToken)
+    size=$(stty size 2>/dev/null < "$tty")
+    rows=${size% *}
+    cols=${size#* }
+    [[ -n $token && $rows =~ ^[1-9][0-9]*$ && $cols =~ ^[1-9][0-9]*$ ]] || return 1
+    {
+        printf '{"mac":"%s","fogreporttoken":"%s","rows":%d,"cols":%d,"screen":"' "$mac" "$token" "$rows" "$cols"
+        tail -c +5 "$vcsa" | pigz -c | base64 | tr -d '\n'
+        printf '"}'
+    } | fog.curl -Ls --max-time 5 -w '\n%{http_code}' -H 'Content-Type: application/json' \
+        --data-binary @- "${web}fos/v1/task/screen" 2>/dev/null
+}
+
+lastsum=""
+lastpost=0
+nextsecs=3
+while :; do
+    # Not the first four bytes: the cursor moves when nothing else changes
+    sum=$(tail -c +5 "$vcsa" 2>/dev/null | md5sum)
+    if [[ $sum != "$lastsum" || $((SECONDS - lastpost)) -ge $keepalivesecs ]] && answer=$(sendScreen); then
+        code=${answer##*$'\n'}
+        # No route, or a debug task
+        [[ $code == 404 || $code == 405 || $code == 409 ]] && exit 0
+        if [[ $code == 200 ]]; then
+            lastsum="$sum"
+            lastpost=$SECONDS
+            nextsecs=3
+            [[ $answer =~ \"next_s\":\ *([0-9]{1,2})[^0-9] && ${BASH_REMATCH[1]} -ge 3 ]] && nextsecs=${BASH_REMATCH[1]}
+        fi
+    fi
+    sleep "$nextsecs"
+done
