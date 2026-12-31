@@ -569,6 +569,17 @@ tests/checks/lldpd-no-boot.sh
                               # dir> (for example fssourcex64/output/target) the
                               # built rootfs has usr/sbin/lldpd and lldpcli and
                               # no lldpd init script
+tests/checks/boot-report.sh
+                              # the boot report, mode=bootdiag (fos#402): only
+                              # allow-listed values of the kernel command line are
+                              # in it, from dmesg and the console too; serial
+                              # numbers, the system UUID, MAC and IP addresses and
+                              # the host name are masked; a missing tool does not
+                              # stop it; only USB drives are offered, and no file
+                              # is overwritten; the end of the input ends the menu;
+                              # S40network tries each card once for IPv4 and once
+                              # for IPv6, then goes on, and S99fog
+                              # runs the report before loadTaskInfo and mdadm
 tests/checks/result-pause.sh
                               # a task that shows results goes on by itself
                               # after 10 seconds, a debug task waits; the Disk
