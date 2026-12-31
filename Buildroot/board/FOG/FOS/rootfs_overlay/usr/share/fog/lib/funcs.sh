@@ -3837,6 +3837,8 @@ contentIsStream() {
 # /dev/null as the hinfo.continue side, so only /tmp/fogcontent.vars is written
 # and /tmp/hinfo.continue (it carries export mode= after a registration) is not
 # touched.
+# The task number keeps the reply for this task when the host has two active
+# tasks (fogproject#4587). When the task is gone, the reply has no values.
 #
 # Returns 0 with new values, 1 when the re-fetch itself failed, 2 when the
 # server sends the four values empty (it offers nothing, so NFS), and 3 when
@@ -3849,7 +3851,7 @@ contentRefetch() {
     [[ $fwContentAdmission == 1 ]] && firmwareContent="&firmwarecontent=1$(reportTokenField)"
     rm -f /tmp/fogcontent.vars /tmp/fogcontent.hdr
     clearContentVars
-    if ! fetchHostInfo strict "&taskinfo=1&content=1$firmwareContent"; then
+    if ! fetchHostInfo strict "&taskinfo=1&content=1$firmwareContent$(taskIdField)"; then
         rm -f /tmp/hinfo.txt
         return 1
     fi
@@ -7752,9 +7754,11 @@ loadTaskInfo() {
 # Asks hostinfo.php for the task settings and installs a good reply in
 # /tmp/hinfo.continue. Shared by loadTaskInfo() and contentUpAskAgain(), so a
 # later capture handles the reply as the boot does. Returns 1 without a good
-# reply, and leaves /tmp/hinfo.continue as it was.
+# reply, and leaves /tmp/hinfo.continue as it was. Returns 2 when the server
+# answered, but with no settings: it made no token then.
 #
 # $1 is "up" to ask for the capture upload token too (optional)
+# $2 is the task number, as taskIdField() prints it (optional)
 readTaskInfo() {
     local up=""
     local rc=1
@@ -7774,7 +7778,7 @@ readTaskInfo() {
     # moved into place. The stop is not here, because handleError() at the
     # level of loadTaskInfo() ends S99fog before its reboot.
     [[ $1 == up ]] && up="&contentup=1"
-    if fetchHostInfo strict "&taskinfo=1&content=1$up" && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+    if fetchHostInfo strict "&taskinfo=1&content=1$up${2-}" && rc=2 && grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
         writeHostInfoOverride
         rm -f /tmp/fogcontentup.asked
         rc=0
@@ -7797,11 +7801,23 @@ readTaskInfo() {
 # the capture uses NFS as before: a key failure never stops a first capture.
 # A request that fails after the post stops it in readContentUpVars().
 #
+# The task number keeps the reply for this task when the host has two active
+# tasks (fogproject#4587). In a debug task the number can be the one of an old
+# task, see taskIdField(). The server refuses it then and makes no token, so FOS
+# asks once more without it.
+#
 # The marker goes last: a failed or interrupted request leaves it, and the next
 # run asks again.
 contentUpAskAgain() {
+    local number rc
     [[ -e /tmp/fogcontentup.ended ]] || return 0
-    readTaskInfo up || [[ $(< /tmp/fogcontentup.ended) == boot ]] || handleError "FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again."
+    for number in "$(taskIdField debug)" ""; do
+        rc=0
+        readTaskInfo up "$number" || rc=$?
+        # Only a debug task has a number that taskIdField() alone does not print
+        [[ $rc -eq 2 && -n $number && -z $(taskIdField) ]] || break
+    done
+    [[ $rc -eq 0 ]] || [[ $(< /tmp/fogcontentup.ended) == boot ]] || handleError "FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again."
     rm -f /tmp/fogcontentup.ended
 }
 # True when storage= starts with a dotted IPv4 address, <address>:/images/...
