@@ -50,6 +50,14 @@ else
     printf '       %s\n' "${rules[0]}" "${rules[1]}"
 fi
 
+# 2b. The boot report starts no array, also with mdraid=true (fos#402).
+if [[ ${rules[2]} == 'IMPORT{cmdline}="mode"' &&
+      ${rules[3]} == 'ENV{mode}=="bootdiag", GOTO="md_inc_end"' ]]; then
+    pass "mode=bootdiag assembles nothing"
+else
+    fail "no gate for mode=bootdiag after the mdraid gate"
+fi
+
 # 3. The gate jumps to a label that exists, or udev ignores the GOTO.
 if grep -qx 'LABEL="md_inc_end"' "$RULE"; then
     pass "gate target LABEL=\"md_inc_end\" exists"
