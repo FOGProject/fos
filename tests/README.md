@@ -208,6 +208,10 @@ tests/checks/capture-fixparts-guard.sh
                               # naming the disk, and fixparts never runs. A
                               # deploy and a mode task still run fixparts
                               # (fos#283)
+tests/checks/one-partition-identifiers.sh
+                              # a deploy of one partition writes no disk GUID
+                              # and no partition type or GUID. A deploy of the
+                              # whole disk writes them (fogproject#4683)
 tests/checks/hybrid-mbr.sh
                               # a GPT disk with a hybrid MBR (fos#283): a
                               # capture records each hybrid entry in
