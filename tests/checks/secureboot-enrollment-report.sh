@@ -269,7 +269,7 @@ cat > "$SANDBOX/stub-lib.sh" <<'EOF'
 clearScreen() { :; }
 displayBanner() { :; }
 sbStartOrStop() { :; }
-handleError(){ echo "HANDLEERROR $*"; exit 1; }
+handleError() { echo "HANDLEERROR $*"; exit 1; }
 sbEnroll() { sbOutcome=db; sbFingerprint=AA:BB; }
 sbReport() { sbNoTask=$FAKE_NOTASK; }
 EOF
