@@ -844,6 +844,15 @@ sbMsDbUpdate() {
     done
     return 0
 }
+# Asks the server before a task changes a firmware key (fogproject#4699). The
+# task then shows as "in progress", and a canceled task changes nothing. A boot
+# with no task, as from the boot menu, has nothing to confirm. sbNoTask is not
+# known yet: sbReport sets it from the server's answer. So this reads what
+# taskStarted reads: a task boot has taskinfo=1 or a report token.
+sbStartOrStop() {
+    [[ ${taskinfo-} == 1 || -n $(reportTokenField) ]] || return 0
+    startOrStop "no Secure Boot key was changed"
+}
 # Enroll this FOG server's certificate on this machine, by whichever path the
 # firmware allows.
 #
