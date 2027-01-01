@@ -27,13 +27,15 @@ sed -e "s#/tmp/fog#$SANDBOX/fog#g" -e "s#/dev/vcsa1#$SANDBOX/vcsa#" -e "s#/dev/t
 printf '#!/bin/bash\necho "1 2"\n' > "$BIN/stty"
 # During the read of the screen, a case can make the hold file
 printf '#!/bin/bash\n[[ -e $SANDBOX/race ]] && : > "$SANDBOX/fog.noscreen"\nexec gzip -c\n' > "$BIN/pigz"
-printf '#!/bin/bash\necho "$1" >> "$SANDBOX/sleeps"\n[[ $(wc -l < "$SANDBOX/sleeps") -lt 2 ]] || kill "$PPID"\n' > "$BIN/sleep"
+printf '#!/bin/bash\necho "$1" >> "$SANDBOX/sleeps"\n[[ $(wc -l < "$SANDBOX/sleeps") -lt ${SLEEPS:-2} ]] || kill "$PPID"\n' > "$BIN/sleep"
 cat > "$BIN/fog.curl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$SANDBOX/args"
 cat >> "$SANDBOX/posts"
 echo >> "$SANDBOX/posts"
-printf '{"status":"ok","next_s":7}\n%s' "$(< "$SANDBOX/code")"
+url="${*: -1}"
+[[ -e $SANDBOX/redirect ]] && url="http://fog/management/index.php"
+printf '{"status":"ok","next_s":7}\n%s %s' "$(< "$SANDBOX/code")" "$url"
 EOF
 chmod +x "$BIN"/*
 
@@ -53,7 +55,7 @@ run() {
     touch "$SANDBOX"/{args,posts,sleeps}
     echo "$1" > "$SANDBOX/code"
     [[ -n $2 ]] && echo "export fogreporttoken='$2'" > "$SANDBOX/fogreport.vars" || rm -f "$SANDBOX/fogreport.vars"
-    PATH="$BIN:$PATH" timeout 20 bash "$BIN/reporter" 00:11:22:33:44:55 http://fog/ 2>/dev/null
+    PATH="$BIN:$PATH" timeout 20 bash "$BIN/reporter" 00:11:22:33:44:55 http://fog/ "${3-}" 2>/dev/null
 }
 sleeps() { tr '\n' ' ' < "$SANDBOX/sleeps"; }
 
@@ -85,6 +87,30 @@ for code in 404 405 409; do
     run "$code" "$TOKEN"
     check "$code ends it" '[[ -z $(sleeps) ]]'
 done
+
+export SLEEPS=9
+run 401 "$TOKEN"
+check "401 to each post: an older server, so the third one ends it" '[[ $(wc -l < "$SANDBOX/posts") -eq 3 && $(sleeps) == "15 15 " ]]'
+: > "$SANDBOX/redirect"
+run 200 "$TOKEN"
+check "a redirect to the login page ends it" '[[ $(wc -l < "$SANDBOX/posts") -eq 1 && -z $(sleeps) ]]'
+rm -f "$SANDBOX/redirect"
+
+echo aa:bb:cc:dd:ee:ff > "$SANDBOX/foghost.mac"
+run 200 "$TOKEN" last
+check "last: one screen, after the time in which the server drops it" '[[ $(wc -l < "$SANDBOX/posts") -eq 1 && $(sleeps) == "3 " ]]'
+check "it names the host that the server registered" '[[ $(jq -r .mac "$SANDBOX/posts") == aa:bb:cc:dd:ee:ff ]]'
+run 200 "$TOKEN"
+check "the one in the background ends then" '[[ ! -s $SANDBOX/posts && -z $(sleeps) ]]'
+rm -f "$SANDBOX"/{foghost.mac,fog.lastscreen}
+run 200 "" last
+check "last, with no token: no wait" '[[ ! -s $SANDBOX/posts && -z $(sleeps) ]]'
+
+# handleError() sends the error before it deletes the token and ends the task,
+# and before it prints the kernel line, which can hold a password.
+order=$(sed -n '/^handleError() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh" \
+    | grep -oE 'echo -e "\$str|fog\.screenreporter .* last|rm -f /tmp/fogreport\.vars|reportToServer error|cat /proc/cmdline' | cut -c1-12 | tr '\n' ,)
+check "the error screen is sent in the right place" '[[ $order == "echo -e \"\$st,fog.screenre,rm -f /tmp/f,reportToServ,cat /proc/cm," ]]'
 
 # The page with the password, as the library prints it
 sed -n '/^sbMokInstructions() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/secureboot-funcs.sh" \
