@@ -29,9 +29,10 @@ sleep() { exit 42; }
 STUBS
 printf 'prepareCaptureOS() { :; }\n' > "$SANDBOX/capture-os"
 sed -e '/^\[\[ ! -h /d' \
+    -e "s@/tmp/@$SANDBOX/@g" \
     -e "s@/usr/share/fog/lib/funcs.sh@$SANDBOX/funcs@" \
     -e "s@/usr/share/fog/lib/capture-os.sh@$SANDBOX/capture-os@" \
-    -e "s@/tmp/@$SANDBOX/@g" "$OVERLAY/etc/init.d/S99fog" > "$SANDBOX/init"
+    "$OVERLAY/etc/init.d/S99fog" > "$SANDBOX/init"
 
 run() {
     local result=0

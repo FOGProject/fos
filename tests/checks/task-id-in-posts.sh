@@ -30,6 +30,7 @@ mkdir -p "$SANDBOX/bin" "$SANDBOX/tmp"
 STUBBIN="$SANDBOX/bin"
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
+cp "$REPO_LIB/capture-os.sh" "$SANDBOX/capture-os.sh"
 # /tmp/ first: the path of the sandbox can hold it too.
 sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
@@ -37,7 +38,9 @@ sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 # From checkin() to the end: the function, the post string and the call.
 awk '/^checkin\(\) \{$/ {on=1} on {print}' "$REPO_BIN/fog.checkin" > "$SANDBOX/fog.checkin"
-sed "s#/tmp/#$SANDBOX/tmp/#g" "$REPO_BIN/fog.imgcomplete" > "$SANDBOX/fog.imgcomplete"
+sed -e "s#/tmp/#$SANDBOX/tmp/#g" \
+    -e "s#^\. /usr/share/fog/lib/capture-os\.sh#. $SANDBOX/capture-os.sh#" \
+    "$REPO_BIN/fog.imgcomplete" > "$SANDBOX/fog.imgcomplete"
 [[ -s $SANDBOX/fog.checkin && -s $SANDBOX/fog.imgcomplete ]] || { echo "ERROR: no scripts" >&2; exit 2; }
 sed "s#/tmp/#$SANDBOX/tmp/#g" "$REPO_BIN/fog.nonimgcomplete" > "$SANDBOX/fog.nonimgcomplete"
 # There is no .mntcheck, so it blames the node.
@@ -116,6 +119,7 @@ run() {
         export PATH="$STUBBIN:$PATH"
         [[ -z $EXPORTED ]] || export fogtaskid="$EXPORTED"
         . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+        . "$SANDBOX/capture-os.sh"
         . "$SANDBOX/fwcheckin.sh"
         dots() { :; }
         debugPause() { :; }
