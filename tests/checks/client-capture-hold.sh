@@ -12,6 +12,8 @@ cat >> "$SANDBOX/funcs" <<'STUBS'
 loadTaskInfo() { :; }
 setTaskMac() { :; }
 mdadm() { :; }
+usbDebugTask() { return 1; }
+readEndSettings() { :; }
 continueIntoFirmware() { echo firmware; }
 resolveShutdown() { :; }
 fog() {
