@@ -49,6 +49,10 @@ has "Endless fixup: copied resources keep their parent (boot oops otherwise)" \
     '+			nr_res->parent = res->parent;'
 has "Endless fixup: the virtual AHCI skips bus PM" \
     '+			child->skip_bus_pm = 1;'
+# The vmd driver of 7.3 takes its PCI domain from this allocator. A search of
+# the existing buses can give both drivers the same number.
+has "the PCI domain number comes from the allocator that vmd uses" \
+    '+	nrdev->sysdata.domain = pci_bus_find_emul_domain_nr(0, 0x10000, INT_MAX);'
 has2 "the devm_kzalloc result is checked" \
     '+	nrdev = devm_kzalloc(&dev->dev, sizeof(*nrdev), GFP_KERNEL);' \
     '+	if (!nrdev)'

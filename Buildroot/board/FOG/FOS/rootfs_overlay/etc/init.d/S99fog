@@ -66,6 +66,8 @@ case $isdebug in
         # What the decision below starts from, for powersOffAtEnd().
         export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"
         rm -f /tmp/hinfo.end
+        # The task list shows this screen (fogproject#4012)
+        [[ $mode == *debug* ]] || fog.screenreporter "$mac" "$web" >/dev/null 2>&1 </dev/null & disown
         if [[ -n ${clientcapture-} ]]; then
             # Only a server-confirmed capture may reach the final boot action.
             rm -f /tmp/fog.capture-complete

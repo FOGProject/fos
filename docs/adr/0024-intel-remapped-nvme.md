@@ -91,6 +91,10 @@ must switch its RST driver before it boots in AHCI.
 - **RST RAID volumes on remapped NVMe** (two drives in RAID 1) are untested.
   Nobody has checked whether mdadm's IMSM code accepts the virtual NVMe
   devices as members through `assembleFirmwareRaid()`.
+- **PCI domain number (Linux 7.3).** The driver takes its domain from
+  `pci_bus_find_emul_domain_nr()`, as the `vmd` driver does since 7.x. This is
+  a FOS change. CachyOS still searches the existing buses. Then `vmd` can get
+  the same number `10000:` on one machine, and its disks are lost.
 - **Rebase.** The patch and the VMD patch both edit `struct pci_sysdata` in
   `arch/x86/include/asm/pci.h`. Re-check that hunk on a kernel bump. Remove
   the driver only if upstream ever supports remapping.

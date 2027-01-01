@@ -8611,8 +8611,6 @@ handleError() {
     fi
     # The token must not outlive the task, report or no report.
     contentCleanup
-    # The report token (fogproject#2549) ends with the task too.
-    rm -f /tmp/fogreport.vars
     removeFosSecrets
     echo "##############################################################################"
     echo "#                                                                            #"
@@ -8621,6 +8619,11 @@ handleError() {
     echo "##############################################################################"
     echo "Init Version: $initversion"
     echo -e "$str\n"
+    # The task list keeps this screen (fogproject#4012). Before the report, which
+    # ends the task, and before the kernel variables below.
+    [[ -n $isdebug || ${2-} == noreport ]] || timeout 12 fog.screenreporter "$mac" "$web" last </dev/null >/dev/null 2>&1 || :
+    # The report token (fogproject#2549) ends with the task too.
+    rm -f /tmp/fogreport.vars
     [[ ${2-} == noreport ]] || reportToServer error "$str"
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
@@ -9103,7 +9106,7 @@ startOrStop() {
     local kind=0
     # Somebody typed the command in the shell of another debug task. No task in
     # FOG asked for it, so there is nothing to confirm.
-    [[ ${isdebug-} == [Yy]?([Ee][Ss]) && ${mode-} != wipe && ${mode-} != winpassreset ]] && return 0
+    [[ ${isdebug-} == [Yy]?([Ee][Ss]) && ${mode-} != wipe && ${mode-} != winpassreset && ${mode-} != enrollsb && ${mode-} != enrollsbforce ]] && return 0
     echo " * Asking the FOG server if this task may start. Without an answer this takes some minutes."
     taskStarted 12 || status=$?
     [[ $status -ne 0 ]] || goIsForThisTask || kind=$?

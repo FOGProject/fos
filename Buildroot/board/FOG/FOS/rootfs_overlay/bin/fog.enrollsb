@@ -7,6 +7,8 @@ displayBanner
 echo " * Enrolling this machine's FOG Secure Boot certificate"
 echo
 
+sbStartOrStop
+
 # The steps live in sbEnroll() so registration can run them too (see
 # fogproject#1860). handleError keeps this task's behavior: any failure aborts
 # it, so it never reports a success that enrolled nothing (ADR-0003).

@@ -5,7 +5,7 @@
 # r8125 is the Linux device driver released for Realtek 2.5 Gigabit Ethernet
 # controllers with PCI-Express interface.
 #
-# Copyright(c) 2025 Realtek Semiconductor Corp. All rights reserved.
+# Copyright(c) 2026 Realtek Semiconductor Corp. All rights reserved.
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of the GNU General Public License as published by the Free
@@ -100,7 +100,10 @@
 #define FIRMWARE_8125BP_2	"rtl_nic/rtl8125bp-2.fw"
 #define FIRMWARE_8125D_1	"rtl_nic/rtl8125d-1.fw"
 #define FIRMWARE_8125D_2	"rtl_nic/rtl8125d-2.fw"
+#define FIRMWARE_8125K_1	"rtl_nic/rtl8125k-1.fw"
 #define FIRMWARE_8125CP_1	"rtl_nic/rtl8125cp-1.fw"
+#define FIRMWARE_9151A_1	"rtl_nic/rtl9151a-1.fw"
+#define FIRMWARE_9151A_2	"rtl_nic/rtl9151a-2.fw"
 
 static const struct {
         const char *name;
@@ -118,6 +121,11 @@ static const struct {
         [CFG_METHOD_10] = {"RTL8125D",		FIRMWARE_8125D_1},
         [CFG_METHOD_11] = {"RTL8125D",		FIRMWARE_8125D_2},
         [CFG_METHOD_12] = {"RTL8125CP",		FIRMWARE_8125CP_1},
+        [CFG_METHOD_13] = {"RTL8168KD",		FIRMWARE_8125D_2},
+        [CFG_METHOD_14] = {"RTL9151A",		FIRMWARE_9151A_1},
+        [CFG_METHOD_15] = {"RTL9151A",		FIRMWARE_9151A_2},
+        [CFG_METHOD_16] = {"RTL8125K",		FIRMWARE_8125K_1},
+        [CFG_METHOD_17] = {"RTL8125D",		FIRMWARE_8125D_2},
         [CFG_METHOD_DEFAULT] = {"Unknown",                  },
 };
 
@@ -135,25 +143,25 @@ static const struct {
         CFG_METHOD_2,
         Rx_Fetch_Number_8 | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
-        Jumbo_Frame_9k),
+        Jumbo_Frame_16k - 1),
 
         _R("RTL8125A",
         CFG_METHOD_3,
         Rx_Fetch_Number_8 | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
-        Jumbo_Frame_9k),
+        Jumbo_Frame_16k - 1),
 
         _R("RTL8125B",
         CFG_METHOD_4,
         Rx_Fetch_Number_8 | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
-        Jumbo_Frame_9k),
+        Jumbo_Frame_16k),
 
         _R("RTL8125B",
         CFG_METHOD_5,
         Rx_Fetch_Number_8 | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
-        Jumbo_Frame_9k),
+        Jumbo_Frame_16k),
 
         _R("RTL8168KB",
         CFG_METHOD_6,
@@ -171,31 +179,61 @@ static const struct {
         CFG_METHOD_8,
         Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
-        Jumbo_Frame_9k),
+        Jumbo_Frame_16k),
 
         _R("RTL8125BP",
         CFG_METHOD_9,
         Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
-        Jumbo_Frame_9k),
+        Jumbo_Frame_16k),
 
         _R("RTL8125D",
         CFG_METHOD_10,
         Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
-        Jumbo_Frame_9k),
+        Jumbo_Frame_16k),
 
         _R("RTL8125D",
         CFG_METHOD_11,
         Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
-        Jumbo_Frame_9k),
+        Jumbo_Frame_16k),
 
         _R("RTL8125CP",
         CFG_METHOD_12,
         Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
         0xff7e5880,
+        Jumbo_Frame_16k),
+
+        _R("RTL8168KD",
+        CFG_METHOD_13,
+        Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
+        0xff7e5880,
         Jumbo_Frame_9k),
+
+        _R("RTL9151A",
+        CFG_METHOD_14,
+        Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_512 << RxCfgDMAShift),
+        0xff7e5880,
+        Jumbo_Frame_16k),
+
+        _R("RTL9151A",
+        CFG_METHOD_15,
+        Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_512 << RxCfgDMAShift),
+        0xff7e5880,
+        Jumbo_Frame_16k),
+
+        _R("RTL8125K",
+        CFG_METHOD_16,
+        Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
+        0xff7e5880,
+        Jumbo_Frame_16k),
+
+        _R("RTL8125D",
+        CFG_METHOD_17,
+        Rx_Fetch_Number_8 | Rx_Close_Multiple | RxCfg_pause_slot_en | EnableInnerVlan | EnableOuterVlan | (RX_DMA_BURST_256 << RxCfgDMAShift),
+        0xff7e5880,
+        Jumbo_Frame_16k),
 
         _R("Unknown",
         CFG_METHOD_DEFAULT,
@@ -213,6 +251,12 @@ static const struct {
 static struct pci_device_id rtl8125_pci_tbl[] = {
         { PCI_DEVICE(PCI_VENDOR_ID_REALTEK, 0x8125), },
         { PCI_DEVICE(PCI_VENDOR_ID_REALTEK, 0x8162), },
+        /*
+        * DID 0x9151 is shared among functions of the same device.
+        * Differentiate RTL9151 (function 2) by PCI class:
+        * - RTL9151 (function 2): PCI_CLASS_NETWORK_ETHERNET
+        */
+        { PCI_DEVICE(PCI_VENDOR_ID_REALTEK, 0x9151), PCI_CLASS_NETWORK_ETHERNET << 8, 0xffff00},
         { PCI_DEVICE(PCI_VENDOR_ID_REALTEK, 0x3000), },
         {0,},
 };
@@ -265,11 +309,6 @@ static int tx_no_close_enable = 1;
 #else
 static int tx_no_close_enable = 0;
 #endif
-#ifdef ENABLE_PTP_MASTER_MODE
-static int enable_ptp_master_mode = 1;
-#else
-static int enable_ptp_master_mode = 0;
-#endif
 #ifdef DISABLE_WOL_SUPPORT
 static int disable_wol_support = 1;
 #else
@@ -281,9 +320,9 @@ static int enable_double_vlan = 1;
 static int enable_double_vlan = 0;
 #endif
 #ifdef ENABLE_GIGA_LITE
-static int eee_giga_lite = 1;
+static int enable_giga_lite = 1;
 #else
-static int eee_giga_lite = 0;
+static int enable_giga_lite = 0;
 #endif
 
 MODULE_AUTHOR("Realtek and the Linux r8125 crew <netdev@vger.kernel.org>");
@@ -325,17 +364,14 @@ MODULE_PARM_DESC(s0_magic_packet, "Enable S0 Magic Packet.");
 module_param(tx_no_close_enable, int, 0);
 MODULE_PARM_DESC(tx_no_close_enable, "Enable TX No Close.");
 
-module_param(enable_ptp_master_mode, int, 0);
-MODULE_PARM_DESC(enable_ptp_master_mode, "Enable PTP Master Mode.");
-
 module_param(disable_wol_support, int, 0);
 MODULE_PARM_DESC(disable_wol_support, "Disable PM support.");
 
 module_param(enable_double_vlan, int, 0);
 MODULE_PARM_DESC(enable_double_vlan, "Enable Double VLAN.");
 
-module_param(eee_giga_lite, int, 0);
-MODULE_PARM_DESC(eee_giga_lite, "Enable Giga Lite.");
+module_param(enable_giga_lite, int, 0);
+MODULE_PARM_DESC(enable_giga_lite, "Enable Giga Lite.");
 
 #if LINUX_VERSION_CODE > KERNEL_VERSION(2,6,0)
 module_param_named(debug, debug.msg_enable, int, 0);
@@ -350,7 +386,10 @@ MODULE_FIRMWARE(FIRMWARE_8125BP_1);
 MODULE_FIRMWARE(FIRMWARE_8125BP_2);
 MODULE_FIRMWARE(FIRMWARE_8125D_1);
 MODULE_FIRMWARE(FIRMWARE_8125D_2);
+MODULE_FIRMWARE(FIRMWARE_8125K_1);
 MODULE_FIRMWARE(FIRMWARE_8125CP_1);
+MODULE_FIRMWARE(FIRMWARE_9151A_1);
+MODULE_FIRMWARE(FIRMWARE_9151A_2);
 #endif
 
 MODULE_VERSION(RTL8125_VERSION);
@@ -406,6 +445,9 @@ static void rtl8125_phy_power_down(struct net_device *dev);
 static int rtl8125_set_speed(struct net_device *dev, u8 autoneg, u32 speed, u8 duplex, u64 adv);
 static bool rtl8125_set_phy_mcu_patch_request(struct rtl8125_private *tp);
 static bool rtl8125_clear_phy_mcu_patch_request(struct rtl8125_private *tp);
+
+static u32 rtl8125_pci_config_read(struct rtl8125_private *tp, u32 addr);
+static void rtl8125_pci_config_write(struct rtl8125_private *tp, u32 addr, u32 value);
 
 #ifdef CONFIG_R8125_NAPI
 static int rtl8125_poll(napi_ptr napi, napi_budget budget);
@@ -706,7 +748,7 @@ static inline struct mii_ioctl_data *if_mii(struct ifreq *rq)
 }
 #endif  //LINUX_VERSION_CODE < KERNEL_VERSION(2,6,7)
 
-static u32 rtl8125_read_thermal_sensor(struct rtl8125_private *tp)
+static u16 _rtl8125_read_thermal_sensor(struct rtl8125_private *tp)
 {
         u16 ts_digout;
 
@@ -719,6 +761,11 @@ static u32 rtl8125_read_thermal_sensor(struct rtl8125_private *tp)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 ts_digout = rtl8125_mdio_direct_read_phy_ocp(tp, 0xBD84);
                 ts_digout &= 0x3ff;
                 break;
@@ -728,6 +775,17 @@ static u32 rtl8125_read_thermal_sensor(struct rtl8125_private *tp)
         }
 
         return ts_digout;
+}
+
+static int rtl8125_read_thermal_sensor(struct rtl8125_private *tp)
+{
+        int tmp;
+
+        tmp = _rtl8125_read_thermal_sensor(tp);
+        if (tmp > 512)
+                return (0 - ((512 - (tmp - 512)) / 2));
+        else
+                return (tmp / 2);
 }
 
 int rtl8125_dump_tally_counter(struct rtl8125_private *tp, dma_addr_t paddr)
@@ -853,6 +911,10 @@ static void rtl8125_mdi_swap(struct rtl8125_private *tp)
         case CFG_METHOD_7:
                 reg = 0x81aa;
                 break;
+        case CFG_METHOD_8:
+        case CFG_METHOD_9:
+                reg = 0x81be;
+                break;
         default:
                 return;
         };
@@ -893,8 +955,6 @@ static int _rtl8125_vcd_test(struct rtl8125_private *tp)
         u32 wait_cnt;
         int ret = -1;
 
-        rtl8125_mdi_swap(tp);
-
         rtl8125_clear_eth_phy_ocp_bit(tp, 0xA422, BIT(0));
         rtl8125_set_eth_phy_ocp_bit(tp, 0xA422, 0x00F0);
         rtl8125_set_eth_phy_ocp_bit(tp, 0xA422, BIT(0));
@@ -923,6 +983,8 @@ static int rtl8125_vcd_test(struct rtl8125_private *tp, bool poe_mode)
         case CFG_METHOD_4:
         case CFG_METHOD_5:
         case CFG_METHOD_7:
+        case CFG_METHOD_8:
+        case CFG_METHOD_9:
                 /* update rtct threshold for poe mode */
                 rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x8FE1);
                 rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, poe_mode ? 0x0A44 : 0x0000);
@@ -930,6 +992,8 @@ static int rtl8125_vcd_test(struct rtl8125_private *tp, bool poe_mode)
                 /* enable rtct poe mode */
                 rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x8FE3);
                 rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, poe_mode ? 0x0100 : 0x0000);
+
+                rtl8125_mdi_swap(tp);
 
                 ret = _rtl8125_vcd_test(tp);
 
@@ -941,7 +1005,19 @@ static int rtl8125_vcd_test(struct rtl8125_private *tp, bool poe_mode)
                 rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x8FE1);
                 rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, 0x0000);
                 break;
+        case CFG_METHOD_10 ... CFG_METHOD_16:
+                rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x8187);
+                rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, 0x626E);
+                rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0xE53C);
+                rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, 0x0169);
+                rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0xF630);
+                rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, 0x0169);
+
+                ret = _rtl8125_vcd_test(tp);
+                break;
         default:
+                rtl8125_mdi_swap(tp);
+
                 ret = _rtl8125_vcd_test(tp);
                 break;
         }
@@ -1017,12 +1093,22 @@ static int __rtl8125_get_cp_status(u16 val)
 static int _rtl8125_get_cp_status(struct rtl8125_private *tp, u8 pair_num)
 {
         u16 val;
+        u16 reg;
         int cp_status = rtl8125_cp_unknown;
 
         if (pair_num > 3)
                 goto exit;
 
-        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x8027 + 4 * pair_num);
+        switch (tp->mcfg) {
+        case CFG_METHOD_2 ... CFG_METHOD_9:
+                reg = 0x8027;
+                break;
+        default:
+                reg = 0x8026;
+                break;
+        }
+
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, reg + 4 * pair_num);
         val = rtl8125_mdio_direct_read_phy_ocp(tp, 0xA438);
 
         cp_status = __rtl8125_get_cp_status(val);
@@ -1050,11 +1136,21 @@ static const char * rtl8125_get_cp_status_string(int cp_status)
 static u16 rtl8125_get_cp_pp(struct rtl8125_private *tp, u8 pair_num)
 {
         u16 pp = 0;
+        u16 reg;
 
         if (pair_num > 3)
                 goto exit;
 
-        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x8029 + 4 * pair_num);
+        switch (tp->mcfg) {
+        case CFG_METHOD_2 ... CFG_METHOD_9:
+                reg = 0x8029;
+                break;
+        default:
+                reg = 0x8028;
+                break;
+        }
+
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, reg + 4 * pair_num);
         pp = rtl8125_mdio_direct_read_phy_ocp(tp, 0xA438);
 
         pp &= 0x3fff;
@@ -1089,6 +1185,11 @@ static void rtl8125_get_cp_status(struct rtl8125_private *tp,
                                 cp_status[i] = rtl8125_cp_normal;
                 }
         }
+}
+
+static int rtl8125_cel_to_fah(int cel)
+{
+        return (cel * 9 / 5) + 32;
 }
 
 #ifdef ENABLE_R8125_PROCFS
@@ -1163,6 +1264,7 @@ static int proc_get_driver_variable(struct seq_file *m, void *v)
         seq_printf(m, "HwIcVerUnknown\t0x%x\n", tp->HwIcVerUnknown);
         seq_printf(m, "NotWrRamCodeToMicroP\t0x%x\n", tp->NotWrRamCodeToMicroP);
         seq_printf(m, "NotWrMcuPatchCode\t0x%x\n", tp->NotWrMcuPatchCode);
+        seq_printf(m, "hw_has_mac_mcu_patch_code\t0x%x\n", tp->hw_has_mac_mcu_patch_code);
         seq_printf(m, "HwHasWrRamCodeToMicroP\t0x%x\n", tp->HwHasWrRamCodeToMicroP);
         seq_printf(m, "sw_ram_code_ver\t0x%x\n", tp->sw_ram_code_ver);
         seq_printf(m, "hw_ram_code_ver\t0x%x\n", tp->hw_ram_code_ver);
@@ -1196,7 +1298,7 @@ static int proc_get_driver_variable(struct seq_file *m, void *v)
         seq_printf(m, "s0_magic_packet\t0x%x\n", s0_magic_packet);
         seq_printf(m, "disable_wol_support\t0x%x\n", disable_wol_support);
         seq_printf(m, "enable_double_vlan\t0x%x\n", enable_double_vlan);
-        seq_printf(m, "eee_giga_lite\t0x%x\n", eee_giga_lite);
+        seq_printf(m, "enable_giga_lite\t0x%x\n", enable_giga_lite);
         seq_printf(m, "HwSuppMagicPktVer\t0x%x\n", tp->HwSuppMagicPktVer);
         seq_printf(m, "HwSuppEsdVer\t0x%x\n", tp->HwSuppEsdVer);
         seq_printf(m, "HwSuppLinkChgWakeUpVer\t0x%x\n", tp->HwSuppLinkChgWakeUpVer);
@@ -1224,7 +1326,6 @@ static int proc_get_driver_variable(struct seq_file *m, void *v)
         seq_printf(m, "HwSuppNumTxQueues\t0x%x\n", tp->HwSuppNumTxQueues);
         seq_printf(m, "EnableRss\t0x%x\n", tp->EnableRss);
         seq_printf(m, "EnablePtp\t0x%x\n", tp->EnablePtp);
-        seq_printf(m, "ptp_master_mode\t0x%x\n", tp->ptp_master_mode);
         seq_printf(m, "min_irq_nvecs\t0x%x\n", tp->min_irq_nvecs);
         seq_printf(m, "irq_nvecs\t0x%x\n", tp->irq_nvecs);
         seq_printf(m, "hw_supp_irq_nvecs\t0x%x\n", tp->hw_supp_irq_nvecs);
@@ -1333,16 +1434,20 @@ static int proc_get_registers(struct seq_file *m, void *v)
         seq_puts(m, "\nDump MAC Registers\n");
         seq_puts(m, "Offset\tValue\n------\t-----\n");
 
-        rtnl_lock();
-
         for (n = 0; n < max;) {
                 seq_printf(m, "\n0x%04x:\t", n);
+
+                rtnl_lock();
 
                 for (i = 0; i < 16 && n < max; i++, n++) {
                         byte_rd = readb(ioaddr + n);
                         seq_printf(m, "%02x ", byte_rd);
                 }
+
+                rtnl_unlock();
         }
+
+        rtnl_lock();
 
         max = 0xB00;
         for (n = 0xA00; n < max;) {
@@ -1392,21 +1497,21 @@ static int proc_get_all_registers(struct seq_file *m, void *v)
         seq_puts(m, "\nDump All MAC Registers\n");
         seq_puts(m, "Offset\tValue\n------\t-----\n");
 
-        rtnl_lock();
-
         max = pci_resource_len(pdev, 2);
         max = min(max, 0x8000);
 
         for (n = 0; n < max;) {
                 seq_printf(m, "\n0x%04x:\t", n);
 
+                rtnl_lock();
+
                 for (i = 0; i < 16 && n < max; i++, n++) {
                         byte_rd = readb(ioaddr + n);
                         seq_printf(m, "%02x ", byte_rd);
                 }
-        }
 
-        rtnl_unlock();
+                rtnl_unlock();
+        }
 
         seq_printf(m, "\nTotal length:0x%X", max);
 
@@ -1553,16 +1658,16 @@ static int proc_get_pci_registers(struct seq_file *m, void *v)
                 seq_printf(m, "\n0x%03x:\t", n);
 
                 for (i = 0; i < 4 && n < max; i++, n+=4) {
-                        pci_read_config_dword(tp->pci_dev, n, &dword_rd);
+                        dword_rd = rtl8125_pci_config_read(tp, n);
                         seq_printf(m, "%08x ", dword_rd);
                 }
         }
 
         n = 0x110;
-        pci_read_config_dword(tp->pci_dev, n, &dword_rd);
+        dword_rd = rtl8125_pci_config_read(tp, n);
         seq_printf(m, "\n0x%03x:\t%08x ", n, dword_rd);
         n = 0x70c;
-        pci_read_config_dword(tp->pci_dev, n, &dword_rd);
+        dword_rd = rtl8125_pci_config_read(tp, n);
         seq_printf(m, "\n0x%03x:\t%08x ", n, dword_rd);
 
         rtnl_unlock();
@@ -1575,8 +1680,8 @@ static int proc_get_temperature(struct seq_file *m, void *v)
 {
         struct net_device *dev = m->private;
         struct rtl8125_private *tp = netdev_priv(dev);
-        u16 ts_digout, tj, fah;
         unsigned long flags;
+        int cel, fah;
 
         switch (tp->mcfg) {
         case CFG_METHOD_4:
@@ -1587,6 +1692,11 @@ static int proc_get_temperature(struct seq_file *m, void *v)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 seq_puts(m, "\nChip Temperature\n");
                 break;
         default:
@@ -1604,25 +1714,17 @@ static int proc_get_temperature(struct seq_file *m, void *v)
         r8125_spin_lock(&tp->phy_lock, flags);
 
         netif_testing_on(dev);
-        ts_digout = rtl8125_read_thermal_sensor(tp);
+        cel = rtl8125_read_thermal_sensor(tp);
         netif_testing_off(dev);
 
         r8125_spin_unlock(&tp->phy_lock, flags);
 
         rtnl_unlock();
 
-        tj = ts_digout / 2;
-        if (ts_digout <= 512) {
-                tj = ts_digout / 2;
-                seq_printf(m, "Cel:%d\n", tj);
-                fah = tj * (9/5) + 32;
-                seq_printf(m, "Fah:%d\n", fah);
-        } else {
-                tj = (512 - ((ts_digout / 2) - 512)) / 2;
-                seq_printf(m, "Cel:-%d\n", tj);
-                fah = tj * (9/5) + 32;
-                seq_printf(m, "Fah:-%d\n", fah);
-        }
+        fah = rtl8125_cel_to_fah(cel);
+
+        seq_printf(m, "Cel:%d\n", cel);
+        seq_printf(m, "Fah:%d\n", fah);
 
         seq_putc(m, '\n');
         return 0;
@@ -1639,15 +1741,6 @@ static int _proc_get_cable_info(struct seq_file *m, void *v, bool poe_mode)
         const char *pair_str[RTL8125_CP_NUM] = {"1-2", "3-6", "4-5", "7-8"};
         unsigned long flags;
         int ret;
-
-        switch (tp->mcfg) {
-        case CFG_METHOD_2 ... CFG_METHOD_7:
-                /* support */
-                break;
-        default:
-                ret = -EOPNOTSUPP;
-                goto error_out;
-        }
 
         rtnl_lock();
 
@@ -1707,7 +1800,6 @@ static int _proc_get_cable_info(struct seq_file *m, void *v, bool poe_mode)
 error_unlock:
         rtnl_unlock();
 
-error_out:
         return ret;
 }
 
@@ -1850,6 +1942,31 @@ static int proc_dump_msix_tbl(struct seq_file *m, void *v)
         return 0;
 }
 
+static int proc_dump_mac_mcu_bp(struct seq_file *m, void *v)
+{
+        int i, j;
+        struct net_device *dev = m->private;
+        struct rtl8125_private *tp = netdev_priv(dev);
+
+        rtnl_lock();
+
+        seq_printf(m, "\ndump MAC MCU BPs. \n");
+
+        seq_printf(m, "BP_EN 0x%04x \n", rtl8125_mac_ocp_read(tp, 0xFC48));
+
+        seq_printf(m, "BP Base 0x%04x \n", rtl8125_mac_ocp_read(tp, 0xFC26));
+
+        for (i=0xFC28, j=0; i<0xFC48; i+=2, j++) {
+                seq_printf(m, "BP%02d(0x%04x) 0x%04x \n", j, i,
+                           rtl8125_mac_ocp_read(tp, i));
+        }
+
+        rtnl_unlock();
+
+        seq_putc(m, '\n');
+        return 0;
+}
+
 #else //LINUX_VERSION_CODE >= KERNEL_VERSION(3,10,0)
 
 static int proc_get_driver_variable(char *page, char **start,
@@ -1921,6 +2038,7 @@ static int proc_get_driver_variable(char *page, char **start,
                         "HwIcVerUnknown\t0x%x\n"
                         "NotWrRamCodeToMicroP\t0x%x\n"
                         "NotWrMcuPatchCode\t0x%x\n"
+                        "hw_has_mac_mcu_patch_code\t0x%x\n"
                         "HwHasWrRamCodeToMicroP\t0x%x\n"
                         "sw_ram_code_ver\t0x%x\n"
                         "hw_ram_code_ver\t0x%x\n"
@@ -1954,7 +2072,7 @@ static int proc_get_driver_variable(char *page, char **start,
                         "s0_magic_packet\t0x%x\n"
                         "disable_wol_support\t0x%x\n"
                         "enable_double_vlan\t0x%x\n"
-                        "eee_giga_lite\t0x%x\n"
+                        "enable_giga_lite\t0x%x\n"
                         "HwSuppMagicPktVer\t0x%x\n"
                         "HwSuppEsdVer\t0x%x\n"
                         "HwSuppLinkChgWakeUpVer\t0x%x\n"
@@ -1982,7 +2100,6 @@ static int proc_get_driver_variable(char *page, char **start,
                         "HwSuppNumTxQueues\t0x%x\n"
                         "EnableRss\t0x%x\n"
                         "EnablePtp\t0x%x\n"
-                        "ptp_master_mode\t0x%x\n"
                         "min_irq_nvecs\t0x%x\n"
                         "irq_nvecs\t0x%x\n"
                         "hw_supp_irq_nvecs\t0x%x\n"
@@ -2055,6 +2172,7 @@ static int proc_get_driver_variable(char *page, char **start,
                         tp->HwIcVerUnknown,
                         tp->NotWrRamCodeToMicroP,
                         tp->NotWrMcuPatchCode,
+                        tp->hw_has_mac_mcu_patch_code,
                         tp->HwHasWrRamCodeToMicroP,
                         tp->sw_ram_code_ver,
                         tp->hw_ram_code_ver,
@@ -2088,7 +2206,7 @@ static int proc_get_driver_variable(char *page, char **start,
                         s0_magic_packet,
                         disable_wol_support,
                         enable_double_vlan,
-                        eee_giga_lite,
+                        enable_giga_lite,
                         tp->HwSuppMagicPktVer,
                         tp->HwSuppEsdVer,
                         tp->HwSuppLinkChgWakeUpVer,
@@ -2116,7 +2234,6 @@ static int proc_get_driver_variable(char *page, char **start,
                         tp->HwSuppNumTxQueues,
                         tp->EnableRss,
                         tp->EnablePtp,
-                        tp->ptp_master_mode,
                         tp->min_irq_nvecs,
                         tp->irq_nvecs,
                         tp->hw_supp_irq_nvecs,
@@ -2279,12 +2396,12 @@ static int proc_get_registers(char *page, char **start,
                         "\nDump MAC Registers\n"
                         "Offset\tValue\n------\t-----\n");
 
-        rtnl_lock();
-
         for (n = 0; n < max;) {
                 len += snprintf(page + len, count - len,
                                 "\n0x%04x:\t",
                                 n);
+
+                rtnl_lock();
 
                 for (i = 0; i < 16 && n < max; i++, n++) {
                         byte_rd = readb(ioaddr + n);
@@ -2292,7 +2409,11 @@ static int proc_get_registers(char *page, char **start,
                                         "%02x ",
                                         byte_rd);
                 }
+
+                rtnl_unlock();
         }
+
+        rtnl_lock();
 
         max = 0xB00;
         for (n = 0xA00; n < max;) {
@@ -2360,8 +2481,6 @@ static int proc_get_all_registers(char *page, char **start,
                         "\nDump All MAC Registers\n"
                         "Offset\tValue\n------\t-----\n");
 
-        rtnl_lock();
-
         max = pci_resource_len(pdev, 2);
         max = min(max, 0x8000);
 
@@ -2370,15 +2489,17 @@ static int proc_get_all_registers(char *page, char **start,
                                 "\n0x%04x:\t",
                                 n);
 
+                rtnl_lock();
+
                 for (i = 0; i < 16 && n < max; i++, n++) {
                         byte_rd = readb(ioaddr + n);
                         len += snprintf(page + len, count - len,
                                         "%02x ",
                                         byte_rd);
                 }
-        }
 
-        rtnl_unlock();
+                rtnl_unlock();
+        }
 
         len += snprintf(page + len, count - len, "\nTotal length:0x%X", max);
 
@@ -2589,7 +2710,7 @@ static int proc_get_pci_registers(char *page, char **start,
                                 n);
 
                 for (i = 0; i < 4 && n < max; i++, n+=4) {
-                        pci_read_config_dword(tp->pci_dev, n, &dword_rd);
+                        dword_rd = rtl8125_pci_config_read(tp, n);
                         len += snprintf(page + len, count - len,
                                         "%08x ",
                                         dword_rd);
@@ -2597,13 +2718,13 @@ static int proc_get_pci_registers(char *page, char **start,
         }
 
         n = 0x110;
-        pci_read_config_dword(tp->pci_dev, n, &dword_rd);
+        dword_rd = rtl8125_pci_config_read(tp, n);
         len += snprintf(page + len, count - len,
                         "\n0x%03x:\t%08x ",
                         n,
                         dword_rd);
         n = 0x70c;
-        pci_read_config_dword(tp->pci_dev, n, &dword_rd);
+        dword_rd = rtl8125_pci_config_read(tp, n);
         len += snprintf(page + len, count - len,
                         "\n0x%03x:\t%08x ",
                         n,
@@ -2623,8 +2744,8 @@ static int proc_get_temperature(char *page, char **start,
 {
         struct net_device *dev = data;
         struct rtl8125_private *tp = netdev_priv(dev);
-        u16 ts_digout, tj, fah;
         unsigned long flags;
+        int cel, fah;
         int len = 0;
 
         switch (tp->mcfg) {
@@ -2636,6 +2757,11 @@ static int proc_get_temperature(char *page, char **start,
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 len += snprintf(page + len, count - len,
                                 "\nChip Temperature\n");
                 break;
@@ -2652,30 +2778,17 @@ static int proc_get_temperature(char *page, char **start,
         }
 
         r8125_spin_lock(&tp->phy_lock, flags);
-        ts_digout = rtl8125_read_thermal_sensor(tp);
+        cel = rtl8125_read_thermal_sensor(tp);
         r8125_spin_unlock(&tp->phy_lock, flags);
 
-        tj = ts_digout / 2;
-        if (ts_digout <= 512) {
-                tj = ts_digout / 2;
-                len += snprintf(page + len, count - len,
-                                "Cel:%d\n",
-                                tj);
-                fah = tj * (9/5) + 32;
-                len += snprintf(page + len, count - len,
-                                "Fah:%d\n",
-                                fah);
+        fah = rtl8125_cel_to_fah(cel);
 
-        } else {
-                tj = (512 - ((ts_digout / 2) - 512)) / 2;
-                len += snprintf(page + len, count - len,
-                                "Cel:-%d\n",
-                                tj);
-                fah = tj * (9/5) + 32;
-                len += snprintf(page + len, count - len,
-                                "Fah:-%d\n",
-                                fah);
-        }
+        len += snprintf(page + len, count - len,
+                        "Cel:%d\n",
+                        cel);
+        len += snprintf(page + len, count - len,
+                        "Fah:%d\n",
+                        fah);
 
         len += snprintf(page + len, count - len, "\n");
 
@@ -2700,14 +2813,6 @@ static int _proc_get_cable_info(char *page, char **start,
         struct rtl8125_private *tp = netdev_priv(dev);
         const char *pair_str[RTL8125_CP_NUM] = {"1-2", "3-6", "4-5", "7-8"};
         unsigned long flags;
-
-        switch (tp->mcfg) {
-        case CFG_METHOD_2 ... CFG_METHOD_7:
-                /* support */
-                break;
-        default:
-                return -EOPNOTSUPP;
-        }
 
         rtnl_lock();
 
@@ -2943,6 +3048,42 @@ static int proc_dump_msix_tbl(char *page, char **start,
 
         len += snprintf(page + len, count - len, "\n");
 
+        iounmap(ioaddr);
+
+        *eof = 1;
+        return 0;
+}
+
+static int proc_dump_mac_mcu_bp(char *page, char **start,
+                                off_t offset, int count,
+                                int *eof, void *data)
+{
+        int i, j;
+        int len = 0;
+        struct net_device *dev = data;
+        struct rtl8125_private *tp = netdev_priv(dev);
+
+        rtnl_lock();
+
+        len += snprintf(page + len, count - len,
+                        "\ndump MAC MCU BPs. \n");
+
+        len += snprintf(page + len, count - len, "BP_EN 0x%04x \n",
+                        rtl8125_mac_ocp_read(tp, 0xFC48));
+
+        len += snprintf(page + len, count - len, "BP Base 0x%04x \n",
+                        rtl8125_mac_ocp_read(tp, 0xFC26));
+
+        for (i=0xFC28, j=0; i<0xFC48; i+=2, j++) {
+                len += snprintf(page + len, count - len,
+                                "BP%02d(0x%04x) 0x%04x \n", j, i,
+                                rtl8125_mac_ocp_read(tp, i));
+        }
+
+        rtnl_unlock();
+
+        len += snprintf(page + len, count - len, "\n");
+
         *eof = 1;
         return 0;
 }
@@ -3019,6 +3160,7 @@ static const struct rtl8125_proc_file rtl8125_debug_proc_files[] = {
         { "tx_desc", &proc_dump_tx_desc },
         { "rx_desc", &proc_dump_rx_desc },
         { "msix_tbl", &proc_dump_msix_tbl },
+        { "mac_mcu_bp", &proc_dump_mac_mcu_bp },
         { "", NULL }
 };
 
@@ -3192,9 +3334,11 @@ static ssize_t testmode_show(struct device *dev,
         struct net_device *netdev = to_net_dev(dev);
         struct rtl8125_private *tp = netdev_priv(netdev);
 
-        sprintf(buf, "%u\n", tp->testmode);
-
-        return strlen(buf);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5,4,103)
+        return sprintf(buf, "%u\n", tp->testmode);
+#else
+        return sysfs_emit(buf, "%u\n", tp->testmode);
+#endif /* LINUX_VERSION_CODE < KERNEL_VERSION(5,4,103) */
 }
 
 static ssize_t testmode_store(struct device *dev,
@@ -3925,6 +4069,14 @@ rtl8125_csi_other_fun_read(struct rtl8125_private *tp,
         int i;
         u32 value = 0xffffffff;
 
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                goto exit;
+        default:
+                break;
+        }
+
         cmd = CSIAR_Read | CSIAR_ByteEn << CSIAR_ByteEn_shift | (addr & CSIAR_Addr_Mask);
 
         if (tp->mcfg == CFG_METHOD_DEFAULT)
@@ -3962,6 +4114,14 @@ rtl8125_csi_other_fun_write(struct rtl8125_private *tp,
         u32 cmd;
         int i;
 
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                return;
+        default:
+                break;
+        }
+
         RTL_W32(tp, CSIDR, value);
         cmd = CSIAR_Write | CSIAR_ByteEn << CSIAR_ByteEn_shift | (addr & CSIAR_Addr_Mask);
         if (tp->mcfg == CFG_METHOD_DEFAULT)
@@ -3986,14 +4146,22 @@ rtl8125_csi_other_fun_write(struct rtl8125_private *tp,
 }
 
 static u32
+rtl8125_get_lan_fun_num(struct rtl8125_private *tp)
+{
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                return 2;
+        default:
+                return 0;
+        }
+}
+
+static u32
 rtl8125_csi_read(struct rtl8125_private *tp,
                  u32 addr)
 {
-        u8 multi_fun_sel_bit;
-
-        multi_fun_sel_bit = 0;
-
-        return rtl8125_csi_other_fun_read(tp, multi_fun_sel_bit, addr);
+        return rtl8125_csi_other_fun_read(tp, rtl8125_get_lan_fun_num(tp), addr);
 }
 
 static void
@@ -4001,11 +4169,7 @@ rtl8125_csi_write(struct rtl8125_private *tp,
                   u32 addr,
                   u32 value)
 {
-        u8 multi_fun_sel_bit;
-
-        multi_fun_sel_bit = 0;
-
-        rtl8125_csi_other_fun_write(tp, multi_fun_sel_bit, addr, value);
+        rtl8125_csi_other_fun_write(tp, rtl8125_get_lan_fun_num(tp), addr, value);
 }
 
 static u8
@@ -4190,6 +4354,34 @@ int rtl8125_eri_write(struct rtl8125_private *tp, int addr, int len, u32 value, 
         return rtl8125_eri_write_with_oob_base_address(tp, addr, len, value, type, NO_BASE_ADDRESS);
 }
 
+static u32
+rtl8125_pci_config_read(struct rtl8125_private *tp,
+                        u32 addr)
+{
+        struct pci_dev *pdev = tp->pci_dev;
+        u32 val;
+
+        if (pdev->cfg_size > (addr + 3) &&
+            pci_read_config_dword(pdev, addr, &val) == PCIBIOS_SUCCESSFUL)
+                return val;
+        else
+                return rtl8125_csi_read(tp, addr);
+}
+
+static void
+rtl8125_pci_config_write(struct rtl8125_private *tp,
+                         u32 addr,
+                         u32 value)
+{
+        struct pci_dev *pdev = tp->pci_dev;
+
+        if (pdev->cfg_size > (addr + 3) &&
+            pci_write_config_dword(pdev, addr, value) == PCIBIOS_SUCCESSFUL)
+                return;
+        else
+                rtl8125_csi_write(tp, addr, value);
+}
+
 static void
 rtl8125_enable_rxdvgate(struct net_device *dev)
 {
@@ -4317,6 +4509,11 @@ rtl8125_wait_txrx_fifo_empty(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 for (i = 0; i < 3000; i++) {
                         udelay(50);
                         if ((RTL_R16(tp, IntrMitigate) & (BIT_0 | BIT_1 | BIT_8)) == (BIT_0 | BIT_1 | BIT_8))
@@ -4409,7 +4606,10 @@ rtl8125_enable_hw_interrupt(struct rtl8125_private *tp)
 static inline void rtl8125_clear_hw_isr_v2(struct rtl8125_private *tp,
                 u32 message_id)
 {
-        RTL_W32(tp, ISR_V2_8125, BIT(message_id));
+        if (message_id < 32)
+                RTL_W32(tp, ISR_V2_8125, BIT(message_id));
+        else
+                RTL_W32(tp, ISR_V4_L2_8125, BIT(message_id - 32));
 }
 
 static inline void
@@ -4910,6 +5110,63 @@ static void rtl8125_disable_double_vlan(struct rtl8125_private *tp)
         RTL_W16(tp, DOUBLE_VLAN_CONFIG, 0);
 }
 
+static void rtl8125_set_radm_fifo_prot(struct rtl8125_private *tp, bool enable)
+{
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                RTL_W16(tp, USE_OLD_RADMFIFO_PROTECT, 0x1001);
+                RTL_W16(tp, RADMFIFO_PROTECT, enable ? 0x2001 : 0);
+                break;
+        default:
+                break;
+        }
+}
+
+static u16 rtl8125_get_fifo_nf(struct rtl8125_private *tp)
+{
+#ifdef ENABLE_LIB_SUPPORT
+        (void)tp;
+
+        return 0x04E2;
+#else
+        struct net_device *dev = tp->dev;
+        u32 magic = 0;
+        u32 mtu;
+
+        mtu = dev->mtu;
+
+        if (mtu < 9500)
+                magic = 14215 + mtu;
+        else
+                return 0x5CA;
+
+        return (u16)(magic >> 4);
+#endif
+}
+
+static u16 rtl8125_get_fifo_ne(struct rtl8125_private *tp)
+{
+        (void)tp;
+
+        return 0x6BE;
+}
+
+static void
+rtl8125_set_d3_reset_sel(struct rtl8125_private *tp, bool enable)
+{
+        switch (tp->mcfg) {
+        case CFG_METHOD_12:
+                if (enable)
+                        rtl8125_set_mac_ocp_bit(tp, 0xDC42, BIT_3);
+                else
+                        rtl8125_clear_mac_ocp_bit(tp, 0xDC42, BIT_3);
+                break;
+        default:
+                break;
+        }
+}
+
 static void
 rtl8125_set_pfm_patch(struct rtl8125_private *tp, bool enable)
 {
@@ -4924,6 +5181,14 @@ rtl8125_set_pfm_patch(struct rtl8125_private *tp, bool enable)
                 rtl8125_clear_mac_ocp_bit(tp, 0xD3F0, BIT_0);
                 rtl8125_clear_mac_ocp_bit(tp, 0xD3F2, BIT_0);
                 rtl8125_clear_mac_ocp_bit(tp, 0xE85A, BIT_6);
+        }
+
+        switch (tp->mcfg) {
+        case CFG_METHOD_12:
+                rtl8125_set_d3_reset_sel(tp, enable);
+                break;
+        default:
+                break;
         }
 
 exit:
@@ -4949,25 +5214,16 @@ rtl8125_link_on_patch(struct net_device *dev)
 
         status = rtl8125_get_phy_status(tp);
 
-        switch (tp->mcfg) {
-        case CFG_METHOD_2:
-        case CFG_METHOD_3:
-        case CFG_METHOD_4:
-        case CFG_METHOD_5:
-        case CFG_METHOD_6:
-        case CFG_METHOD_7:
-        case CFG_METHOD_8:
-        case CFG_METHOD_9:
-        case CFG_METHOD_12:
-                if (status & _10bps)
-                        rtl8125_enable_eee_plus(tp);
-                break;
-        default:
-                break;
-        }
+        if (status & _10bps)
+                rtl8125_enable_eee_plus(tp);
 
         if (tp->RequiredPfmPatch)
                 rtl8125_set_pfm_patch(tp, (status & _10bps) ? 1 : 0);
+
+        if (status & (_1000bpsL | _2500bpsL | _10bps | _100bps | _1000bpsF))
+                rtl8125_set_radm_fifo_prot(tp, 1);
+        else
+                rtl8125_set_radm_fifo_prot(tp, 0);
 
         rtl8125_hw_start(dev);
 
@@ -5005,21 +5261,7 @@ rtl8125_link_down_patch(struct net_device *dev)
 
         r8125_spin_unlock(&tp->phy_lock, flags);
 
-        switch (tp->mcfg) {
-        case CFG_METHOD_2:
-        case CFG_METHOD_3:
-        case CFG_METHOD_4:
-        case CFG_METHOD_5:
-        case CFG_METHOD_6:
-        case CFG_METHOD_7:
-        case CFG_METHOD_8:
-        case CFG_METHOD_9:
-        case CFG_METHOD_12:
-                rtl8125_disable_eee_plus(tp);
-                break;
-        default:
-                break;
-        }
+        rtl8125_disable_eee_plus(tp);
 
         if (tp->RequiredPfmPatch)
                 rtl8125_set_pfm_patch(tp, 1);
@@ -5215,9 +5457,16 @@ rtl8125_wait_ll_share_fifo_ready(struct net_device *dev)
 static void
 rtl8125_disable_pci_offset_99(struct rtl8125_private *tp)
 {
-        rtl8125_mac_ocp_write(tp, 0xE032,  rtl8125_mac_ocp_read(tp, 0xE032) & ~(BIT_0 | BIT_1));
-
-        rtl8125_csi_fun0_write_byte(tp, 0x99, 0x00);
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                /* nothing to do */
+                break;
+        default:
+                rtl8125_mac_ocp_write(tp, 0xE032,  rtl8125_mac_ocp_read(tp, 0xE032) & ~(BIT_0 | BIT_1));
+                rtl8125_csi_fun0_write_byte(tp, 0x99, 0x00);
+                break;
+        }
 }
 
 static void
@@ -5262,12 +5511,28 @@ rtl8125_init_pci_offset_99(struct rtl8125_private *tp)
 static void
 rtl8125_disable_pci_offset_180(struct rtl8125_private *tp)
 {
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                return;
+        default:
+                break;
+        }
+
         rtl8125_clear_mac_ocp_bit(tp, 0xE092, 0x00FF);
 }
 
 static void
 rtl8125_enable_pci_offset_180(struct rtl8125_private *tp)
 {
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                return;
+        default:
+                break;
+        }
+
         rtl8125_clear_mac_ocp_bit(tp, 0xE094, 0xFF00);
 
         rtl8125_clear_set_mac_ocp_bit(tp, 0xE092, 0x00FF, BIT_2);
@@ -5286,7 +5551,9 @@ rtl8125_set_pci_99_exit_driver_para(struct net_device *dev)
 
         if (tp->org_pci_offset_99 & BIT_2)
                 rtl8125_issue_offset_99_event(tp);
-        rtl8125_disable_pci_offset_99(tp);
+
+        if (test_bit(R8125_FLAG_SUSPEND | R8125_FLAG_SHUTDOWN, tp->task_flags))
+                rtl8125_disable_pci_offset_99(tp);
 }
 
 static void
@@ -5357,12 +5624,24 @@ rtl8125_enable_aspm_clkreq_lock(struct rtl8125_private *tp, bool enable)
         if (unlock_cfg_wr)
                 rtl8125_enable_cfg9346_write(tp);
 
-        if (enable) {
-                RTL_W8(tp, Config2, RTL_R8(tp, Config2) | BIT_7);
+        if (enable)
                 RTL_W8(tp, Config5, RTL_R8(tp, Config5) | BIT_0);
-        } else {
-                RTL_W8(tp, Config2, RTL_R8(tp, Config2) & ~BIT_7);
+        else
                 RTL_W8(tp, Config5, RTL_R8(tp, Config5) & ~BIT_0);
+
+        switch (tp->mcfg) {
+        case CFG_METHOD_12:
+                if (enable)
+                        RTL_W8(tp, INT_CFG0_8125, RTL_R8(tp, INT_CFG0_8125) | BIT_3);
+                else
+                        RTL_W8(tp, INT_CFG0_8125, RTL_R8(tp, INT_CFG0_8125) & ~BIT_3);
+                break;
+        default:
+                if (enable)
+                        RTL_W8(tp, Config2, RTL_R8(tp, Config2) | BIT_7);
+                else
+                        RTL_W8(tp, Config2, RTL_R8(tp, Config2) & ~BIT_7);
+                break;
         }
 
         if (unlock_cfg_wr)
@@ -5376,6 +5655,9 @@ rtl8125_set_reg_oobs_en_sel(struct rtl8125_private *tp, bool enable)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 if (enable)
                         rtl8125_set_mac_ocp_bit(tp, 0xD434, BIT_1);
                 else
@@ -5415,6 +5697,8 @@ rtl8125_hw_d3_para(struct net_device *dev)
         rtl8125_disable_extend_tally_couter(tp);
 
         rtl8125_set_reg_oobs_en_sel(tp, false);
+
+        rtl8125_set_radm_fifo_prot(tp, 1);
 }
 
 static void
@@ -5669,10 +5953,23 @@ rtl8125_enable_giga_lite(struct rtl8125_private *tp, u64 adv)
         else
                 rtl8125_clear_eth_phy_ocp_bit(tp, 0xA428, BIT_9);
 
-        if (adv & ADVERTISED_2500baseX_Full)
-                rtl8125_set_eth_phy_ocp_bit(tp, 0xA5EA, BIT_0);
-        else
+        switch (tp->mcfg) {
+        case CFG_METHOD_10:
+        case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 rtl8125_clear_eth_phy_ocp_bit(tp, 0xA5EA, BIT_0);
+                break;
+        default:
+                if (adv & ADVERTISED_2500baseX_Full)
+                        rtl8125_set_eth_phy_ocp_bit(tp, 0xA5EA, BIT_0);
+                else
+                        rtl8125_clear_eth_phy_ocp_bit(tp, 0xA5EA, BIT_0);
+                break;
+        }
 }
 
 static void
@@ -5855,10 +6152,9 @@ rtl8125_powerdown_pll(struct net_device *dev, u8 from_suspend)
 
         rtl8125_phy_power_down(dev);
 
-        if (!tp->HwIcVerUnknown)
+        if (!(tp->HwIcVerUnknown || tp->mcfg == CFG_METHOD_14 ||
+              tp->mcfg == CFG_METHOD_15))
                 RTL_W8(tp, PMCH, RTL_R8(tp, PMCH) & ~BIT_7);
-
-        RTL_W8(tp, 0xF2, RTL_R8(tp, 0xF2) & ~BIT_6);
 }
 
 static void rtl8125_powerup_pll(struct net_device *dev)
@@ -5974,7 +6270,7 @@ rtl8125_set_speed_xmii(struct net_device *dev,
                 adv |= tp->advertising;
         }
 
-        if (eee_giga_lite && (autoneg == AUTONEG_ENABLE))
+        if (enable_giga_lite && (autoneg == AUTONEG_ENABLE))
                 rtl8125_enable_giga_lite(tp, adv);
         else
                 rtl8125_disable_giga_lite(tp);
@@ -6823,7 +7119,7 @@ rtl8125_get_ethtool_stats(struct net_device *dev,
 
         counters = tp->tally_vaddr;
         paddr = tp->tally_paddr;
-        if (!counters)
+        if (!counters || test_bit(R8125_FLAG_SHUTDOWN, tp->task_flags))
                 return;
 
         rtl8125_dump_tally_counter(tp, paddr);
@@ -6934,7 +7230,7 @@ static int rtl_get_eeprom(struct net_device *dev, struct ethtool_eeprom *eeprom,
                 if (ret)
                         break;
 
-                pci_read_config_dword(tp->pci_dev, VPD_data, &eeprom_buff[i-start_w]);
+                eeprom_buff[i-start_w] = rtl8125_pci_config_read(tp, VPD_data);
         }
         rtl8125_disable_cfg9346_write(tp);
 
@@ -7006,9 +7302,14 @@ static bool rtl8125_is_adv_eee_enabled(struct rtl8125_private *tp)
         case CFG_METHOD_7:
         case CFG_METHOD_8:
         case CFG_METHOD_9:
-        //case CFG_METHOD_10:
-        //case CFG_METHOD_11:
+        case CFG_METHOD_10:
+        case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 if (rtl8125_mdio_direct_read_phy_ocp(tp, 0xA430) & BIT_15)
                         return true;
                 break;
@@ -7082,6 +7383,11 @@ static int rtl8125_enable_eee(struct rtl8125_private *tp)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 rtl8125_set_mac_ocp_bit(tp, 0xE040, (BIT_1|BIT_0));
 
                 rtl8125_set_eth_phy_ocp_bit(tp, 0xA432, BIT_4);
@@ -7137,6 +7443,11 @@ static int rtl8125_disable_eee(struct rtl8125_private *tp)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 rtl8125_clear_mac_ocp_bit(tp, 0xE040, (BIT_1|BIT_0));
 
                 rtl8125_set_eth_phy_ocp_bit(tp, 0xA432, BIT_4);
@@ -7313,13 +7624,8 @@ rtl_ethtool_set_eee(struct net_device *net, struct ethtool_keee *edata)
         */
 
         rtl8125_adv_to_linkmode(advertising, tp->advertising);
-        if (linkmode_empty(edata->advertised)) {
+        if (linkmode_empty(edata->advertised))
                 linkmode_and(edata->advertised, advertising, eee->supported);
-        } else if (linkmode_andnot(tmp, edata->advertised, advertising)) {
-                dev_printk(KERN_WARNING, tp_to_dev(tp), "EEE advertised must be a subset of autoneg advertised speeds\n");
-                rc = -EINVAL;
-                goto out;
-        }
 
         if (linkmode_andnot(tmp, edata->advertised, eee->supported)) {
                 dev_printk(KERN_WARNING, tp_to_dev(tp), "EEE advertised must be a subset of support \n");
@@ -7568,6 +7874,39 @@ static const struct ethtool_ops rtl8125_ethtool_ops = {
 };
 #endif //LINUX_VERSION_CODE > KERNEL_VERSION(2,4,22)
 
+static void rtl8125_get_mac_version_v2(struct rtl8125_private *tp)
+{
+        u32 reg,val32;
+        u32 ICVerID;
+
+        val32 = RTL_R32(tp, TxConfigV2);
+        reg = val32 & 0x7fffffc0;
+        ICVerID = val32 & 0x3f;
+
+        assert(val32 != UINT_MAX &&
+               (val32 & RTL_R32(tp, TxConfig) & 0x7c800000) == 0x7c800000);
+
+        if (val32 == UINT_MAX)
+                return;
+
+        switch (reg) {
+        case 0x00000000:
+                if (ICVerID == 0x000000) {
+                        tp->mcfg = CFG_METHOD_14;
+                } else if (ICVerID == 0x000001) {
+                        tp->mcfg = CFG_METHOD_15;
+                } else {
+                        tp->mcfg = CFG_METHOD_15;
+                        tp->HwIcVerUnknown = TRUE;
+                }
+
+                tp->efuse_ver = EFUSE_SUPPORT_V4;
+                break;
+        default:
+                break;
+        }
+}
+
 static void rtl8125_get_mac_version(struct rtl8125_private *tp)
 {
         u32 reg,val32;
@@ -7577,6 +7916,13 @@ static void rtl8125_get_mac_version(struct rtl8125_private *tp)
         val32 = RTL_R32(tp, TxConfig);
         reg = val32 & 0x7c800000;
         ICVerID = val32 & 0x00700000;
+
+        tp->mcfg = CFG_METHOD_DEFAULT;
+
+        assert(val32 != UINT_MAX);
+
+        if (val32 == UINT_MAX)
+                goto exit;
 
         switch (reg) {
         case 0x60800000:
@@ -7620,8 +7966,16 @@ static void rtl8125_get_mac_version(struct rtl8125_private *tp)
                         tp->mcfg = CFG_METHOD_10;
                 } else if (ICVerID == 0x100000) {
                         tp->mcfg = CFG_METHOD_11;
+                } else if (ICVerID == 0x200000) {
+                        tp->mcfg = CFG_METHOD_16;
+                } else if (ICVerID == 0x300000) {
+                        tp->mcfg = CFG_METHOD_14;
+                } else if (ICVerID == 0x400000) {
+                        tp->mcfg = CFG_METHOD_15;
+                } else if (ICVerID == 0x500000) {
+                        tp->mcfg = CFG_METHOD_17;
                 } else {
-                        tp->mcfg = CFG_METHOD_11;
+                        tp->mcfg = CFG_METHOD_17;
                         tp->HwIcVerUnknown = TRUE;
                 }
 
@@ -7637,12 +7991,18 @@ static void rtl8125_get_mac_version(struct rtl8125_private *tp)
 
                 tp->efuse_ver = EFUSE_SUPPORT_V4;
                 break;
+        case 0x7C800000:
+                rtl8125_get_mac_version_v2(tp);
+                break;
         default:
+                break;
+        }
+
+exit:
+        if (tp->mcfg == CFG_METHOD_DEFAULT) {
                 printk("unknown chip version (%x)\n",reg);
-                tp->mcfg = CFG_METHOD_DEFAULT;
                 tp->HwIcVerUnknown = TRUE;
                 tp->efuse_ver = EFUSE_NOT_SUPPORT;
-                break;
         }
 
         if (pdev->device == 0x8162) {
@@ -7650,6 +8010,8 @@ static void rtl8125_get_mac_version(struct rtl8125_private *tp)
                         tp->mcfg = CFG_METHOD_6;
                 else if (tp->mcfg == CFG_METHOD_5)
                         tp->mcfg = CFG_METHOD_7;
+                else if (tp->mcfg == CFG_METHOD_11 || tp->mcfg == CFG_METHOD_17)
+                        tp->mcfg = CFG_METHOD_13;
         }
 }
 
@@ -7702,6 +8064,11 @@ rtl8125_clear_phy_ups_reg(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 rtl8125_clear_eth_phy_ocp_bit(tp, 0xA466, BIT_0);
                 break;
         };
@@ -7732,16 +8099,15 @@ rtl8125_get_phy_state(struct rtl8125_private *tp)
 
 static bool
 rtl8125_wait_phy_state_ready(struct rtl8125_private *tp, u16 state,
-                             u32 ms)
+                             u32 usec)
 {
         u16 tmp_state;
         u32 wait_cnt;
         bool ready;
         u32 i;
 
-        if (ms >= 1000)
-                wait_cnt = ms / 1000;
-        else
+        wait_cnt =  usec / 1000;
+        if (wait_cnt < 100)
                 wait_cnt = 100;
 
         i = 0;
@@ -7780,6 +8146,9 @@ rtl8125_wait_phy_ups_resume(struct net_device *dev, u16 PhyState)
 static void
 rtl8125_set_mcu_d3_stack(struct rtl8125_private *tp)
 {
+        if (!tp->hw_has_mac_mcu_patch_code)
+                return;
+
         switch (tp->mcfg) {
         case CFG_METHOD_5:
         case CFG_METHOD_7:
@@ -7789,6 +8158,16 @@ rtl8125_set_mcu_d3_stack(struct rtl8125_private *tp)
         case CFG_METHOD_9:
                 rtl8125_mac_ocp_write(tp, 0xD018, 0xD116);
                 rtl8125_mac_ocp_write(tp, 0xD116, 0x4782);
+                break;
+        case CFG_METHOD_10:
+                rtl8125_mac_ocp_write(tp, 0xD018, 0xD116);
+                rtl8125_mac_ocp_write(tp, 0xD116, 0x4836);
+                break;
+        case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_17:
+                rtl8125_mac_ocp_write(tp, 0xD018, 0xD116);
+                rtl8125_mac_ocp_write(tp, 0xD116, 0x4848);
                 break;
         case CFG_METHOD_12:
                 rtl8125_mac_ocp_write(tp, 0xD018, 0xD116);
@@ -7846,12 +8225,8 @@ rtl8125_exit_oob(struct net_device *dev)
         rtl8125_mac_ocp_write(tp, 0xE8DE, data16);
         rtl8125_wait_ll_share_fifo_ready(dev);
 
-        rtl8125_mac_ocp_write(tp, 0xC0AA, 0x07D0);
-#ifdef ENABLE_LIB_SUPPORT
-        rtl8125_mac_ocp_write(tp, 0xC0A6, 0x04E2);
-#else
-        rtl8125_mac_ocp_write(tp, 0xC0A6, 0x01B5);
-#endif
+        rtl8125_mac_ocp_write(tp, 0xC0A6, rtl8125_get_fifo_nf(tp));
+        rtl8125_mac_ocp_write(tp, 0xC0AA, rtl8125_get_fifo_ne(tp));
         rtl8125_mac_ocp_write(tp, 0xC01E, 0x5555);
 
         rtl8125_wait_ll_share_fifo_ready(dev);
@@ -8012,92 +8387,42 @@ rtl8125_set_mac_mcu_8125a_2(struct net_device *dev)
 {
         struct rtl8125_private *tp = netdev_priv(dev);
         static const u16 mcu_patch_code[] = {
-                0xE010, 0xE012, 0xE022, 0xE024, 0xE029, 0xE02B, 0xE094, 0xE09D, 0xE09F,
-                0xE0AA, 0xE0B5, 0xE0C6, 0xE0CC, 0xE0D1, 0xE0D6, 0xE0D8, 0xC602, 0xBE00,
-                0x0000, 0xC60F, 0x73C4, 0x49B3, 0xF106, 0x73C2, 0xC608, 0xB406, 0xC609,
-                0xFF80, 0xC605, 0xB406, 0xC605, 0xFF80, 0x0544, 0x0568, 0xE906, 0xCDE8,
-                0xC602, 0xBE00, 0x0000, 0x48C1, 0x48C2, 0x9C46, 0xC402, 0xBC00, 0x0A12,
-                0xC602, 0xBE00, 0x0EBA, 0x1501, 0xF02A, 0x1500, 0xF15D, 0xC661, 0x75C8,
-                0x49D5, 0xF00A, 0x49D6, 0xF008, 0x49D7, 0xF006, 0x49D8, 0xF004, 0x75D2,
-                0x49D9, 0xF150, 0xC553, 0x77A0, 0x75C8, 0x4855, 0x4856, 0x4857, 0x4858,
-                0x48DA, 0x48DB, 0x49FE, 0xF002, 0x485A, 0x49FF, 0xF002, 0x485B, 0x9DC8,
-                0x75D2, 0x4859, 0x9DD2, 0xC643, 0x75C0, 0x49D4, 0xF033, 0x49D0, 0xF137,
-                0xE030, 0xC63A, 0x75C8, 0x49D5, 0xF00E, 0x49D6, 0xF00C, 0x49D7, 0xF00A,
-                0x49D8, 0xF008, 0x75D2, 0x49D9, 0xF005, 0xC62E, 0x75C0, 0x49D7, 0xF125,
-                0xC528, 0x77A0, 0xC627, 0x75C8, 0x4855, 0x4856, 0x4857, 0x4858, 0x48DA,
+                0xE010, 0xE062, 0xE072, 0xE074, 0xE079, 0xE07B, 0xE0E4, 0xE0ED, 0xE0EF,
+                0xE0FA, 0xE105, 0xE116, 0xE11C, 0xE121, 0xE126, 0xE12A, 0xB400, 0xB401,
+                0xB402, 0xB403, 0xB404, 0xB405, 0xC03F, 0x7206, 0x49AE, 0xF1FE, 0xC13C,
+                0x9904, 0xC13B, 0x9906, 0x7206, 0x49AE, 0xF1FE, 0x7200, 0x49A0, 0xF10D,
+                0xC534, 0xC133, 0xC238, 0xC338, 0xE817, 0xC337, 0xE815, 0xC336, 0xE813,
+                0xC335, 0xE811, 0xE01B, 0xC129, 0xC22D, 0xC528, 0xC32C, 0xE80B, 0xC526,
+                0xC32A, 0xE808, 0xC524, 0xC328, 0xE805, 0xC522, 0xC326, 0xE802, 0xE00C,
+                0x740E, 0x49CE, 0xF1FE, 0x9908, 0x9D0A, 0x9A0C, 0x9B0E, 0x740E, 0x49CE,
+                0xF1FE, 0xFF80, 0xB005, 0xB004, 0xB003, 0xB002, 0xB001, 0xB000, 0xC604,
+                0xC002, 0xB800, 0x3044, 0xE000, 0xE8E0, 0xF128, 0x0002, 0xFFFF, 0x10EC,
+                0x816A, 0x816F, 0x8164, 0x816D, 0xF000, 0x8001, 0x8002, 0x8003, 0x8004,
+                0xC60F, 0x73C4, 0x49B3, 0xF106, 0x73C2, 0xC608, 0xB406, 0xC609, 0xFF80,
+                0xC605, 0xB406, 0xC605, 0xFF80, 0x0544, 0x0568, 0xE906, 0xCDE8, 0xC602,
+                0xBE00, 0x0000, 0x48C1, 0x48C2, 0x9C46, 0xC402, 0xBC00, 0x0A12, 0xC602,
+                0xBE00, 0x0EBA, 0x1501, 0xF02A, 0x1500, 0xF15D, 0xC661, 0x75C8, 0x49D5,
+                0xF00A, 0x49D6, 0xF008, 0x49D7, 0xF006, 0x49D8, 0xF004, 0x75D2, 0x49D9,
+                0xF150, 0xC553, 0x77A0, 0x75C8, 0x4855, 0x4856, 0x4857, 0x4858, 0x48DA,
                 0x48DB, 0x49FE, 0xF002, 0x485A, 0x49FF, 0xF002, 0x485B, 0x9DC8, 0x75D2,
-                0x4859, 0x9DD2, 0xC616, 0x75C0, 0x4857, 0x9DC0, 0xC613, 0x75C0, 0x49DA,
-                0xF003, 0x49D0, 0xF107, 0xC60B, 0xC50E, 0x48D9, 0x9DC0, 0x4859, 0x9DC0,
-                0xC608, 0xC702, 0xBF00, 0x3AE0, 0xE860, 0xB400, 0xB5D4, 0xE908, 0xE86C,
-                0x1200, 0xC409, 0x6780, 0x48F1, 0x8F80, 0xC404, 0xC602, 0xBE00, 0x10AA,
-                0xC010, 0xEA7C, 0xC602, 0xBE00, 0x0000, 0x740A, 0x4846, 0x4847, 0x9C0A,
-                0xC607, 0x74C0, 0x48C6, 0x9CC0, 0xC602, 0xBE00, 0x13FE, 0xE054, 0x72CA,
-                0x4826, 0x4827, 0x9ACA, 0xC607, 0x72C0, 0x48A6, 0x9AC0, 0xC602, 0xBE00,
-                0x07DC, 0xE054, 0xC60F, 0x74C4, 0x49CC, 0xF109, 0xC60C, 0x74CA, 0x48C7,
-                0x9CCA, 0xC609, 0x74C0, 0x4846, 0x9CC0, 0xC602, 0xBE00, 0x2480, 0xE092,
-                0xE0C0, 0xE054, 0x7420, 0x48C0, 0x9C20, 0x7444, 0xC602, 0xBE00, 0x12F8,
-                0x1BFF, 0x46EB, 0x1BFF, 0xC102, 0xB900, 0x0D5A, 0x1BFF, 0x46EB, 0x1BFF,
-                0xC102, 0xB900, 0x0E2A, 0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-                0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x6486,
-                0x0B15, 0x090E, 0x1139
+                0x4859, 0x9DD2, 0xC643, 0x75C0, 0x49D4, 0xF033, 0x49D1, 0xF137, 0xE030,
+                0xC63A, 0x75C8, 0x49D5, 0xF00E, 0x49D6, 0xF00C, 0x49D7, 0xF00A, 0x49D8,
+                0xF008, 0x75D2, 0x49D9, 0xF005, 0xC62E, 0x75C0, 0x49D7, 0xF125, 0xC528,
+                0x77A0, 0xC627, 0x75C8, 0x4855, 0x4856, 0x4857, 0x4858, 0x48DA, 0x48DB,
+                0x49FE, 0xF002, 0x485A, 0x49FF, 0xF002, 0x485B, 0x9DC8, 0x75D2, 0x4859,
+                0x9DD2, 0xC616, 0x75C0, 0x4857, 0x9DC0, 0xC613, 0x75C0, 0x49DA, 0xF003,
+                0x49D1, 0xF107, 0xC60B, 0xC50E, 0x48D9, 0x9DC0, 0x4859, 0x9DC0, 0xC608,
+                0xC702, 0xBF00, 0x3AE0, 0xE860, 0xB400, 0xB5D4, 0xE908, 0xE86C, 0x1200,
+                0xC409, 0x6780, 0x48F1, 0x8F80, 0xC404, 0xC602, 0xBE00, 0x10AA, 0xC010,
+                0xEA7C, 0xC602, 0xBE00, 0x0000, 0x740A, 0x4846, 0x4847, 0x9C0A, 0xC607,
+                0x74C0, 0x48C6, 0x9CC0, 0xC602, 0xBE00, 0x13FE, 0xE054, 0x72CA, 0x4826,
+                0x4827, 0x9ACA, 0xC607, 0x72C0, 0x48A6, 0x9AC0, 0xC602, 0xBE00, 0x07DC,
+                0xE054, 0xC60F, 0x74C4, 0x49CC, 0xF109, 0xC60C, 0x74CA, 0x48C7, 0x9CCA,
+                0xC609, 0x74C0, 0x4846, 0x9CC0, 0xC602, 0xBE00, 0x2480, 0xE092, 0xE0C0,
+                0xE054, 0x7420, 0x48C0, 0x9C20, 0x7444, 0xC602, 0xBE00, 0x12F8, 0x1BFF,
+                0x46EB, 0x1BFF, 0xC102, 0xB900, 0x0D5A, 0x1BFF, 0x46EB, 0x1BFF, 0xC102,
+                0xB900, 0x0E2A, 0xC104, 0xC202, 0xBA00, 0x21DE, 0xD116, 0xC602, 0xBE00,
+                0x0000, 0x6486, 0x0119, 0x0606, 0x1327
         };
 
         /* Get BIN mac mcu patch code version */
@@ -8125,7 +8450,7 @@ rtl8125_set_mac_mcu_8125b_2(struct net_device *dev)
         struct rtl8125_private *tp = netdev_priv(dev);
         static const u16 mcu_patch_code[] = {
                 0xE010, 0xE01B, 0xE026, 0xE037, 0xE03D, 0xE057, 0xE05B, 0xE060, 0xE0B6,
-                0xE103, 0xE14C, 0xE150, 0xE152, 0xE154, 0xE156, 0xE158, 0x740A, 0x4846,
+                0xE103, 0xE14C, 0xE150, 0xE153, 0xE156, 0xE158, 0xE15A, 0x740A, 0x4846,
                 0x4847, 0x9C0A, 0xC607, 0x74C0, 0x48C6, 0x9CC0, 0xC602, 0xBE00, 0x13F0,
                 0xE054, 0x72CA, 0x4826, 0x4827, 0x9ACA, 0xC607, 0x72C0, 0x48A6, 0x9AC0,
                 0xC602, 0xBE00, 0x081C, 0xE054, 0xC60F, 0x74C4, 0x49CC, 0xF109, 0xC60C,
@@ -8162,9 +8487,9 @@ rtl8125_set_mac_mcu_8125b_2(struct net_device *dev)
                 0xF104, 0x1B00, 0xC217, 0x9B40, 0x1B01, 0xC213, 0x9B44, 0xC213, 0x734C,
                 0x48B7, 0x9B4C, 0xE008, 0xC20C, 0x1B00, 0x9B44, 0xC20B, 0x734C, 0x4837,
                 0x9B4C, 0xC204, 0xC302, 0xBB00, 0x2230, 0xE092, 0xD3C0, 0xE428, 0xDC46,
-                0xC104, 0xC202, 0xBA00, 0x21F8, 0xD116, 0xC602, 0xBE00, 0x0000, 0xC602,
-                0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000, 0xC602,
-                0xBE00, 0x0000, 0x6637, 0x0019, 0x0415, 0x0B13
+                0xC104, 0xC202, 0xBA00, 0x21F8, 0xD116, 0x49D1, 0xC602, 0xBE00, 0x3E7A,
+                0x49D1, 0xC602, 0xBE00, 0x3EDA, 0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00,
+                0x0000, 0xC602, 0xBE00, 0x0000, 0x6637, 0x0119, 0x0604, 0x1203
         };
 
         /* Get BIN mac mcu patch code version */
@@ -8182,12 +8507,14 @@ rtl8125_set_mac_mcu_8125b_2(struct net_device *dev)
         rtl8125_mac_ocp_write(tp, 0xFC30, 0x4A20);
         rtl8125_mac_ocp_write(tp, 0xFC32, 0x47A0);
         //rtl8125_mac_ocp_write(tp, 0xFC34, 0x0A46);
-        rtl8125_mac_ocp_write(tp, 0xFC36, 0x097E);
-        rtl8125_mac_ocp_write(tp, 0xFC38, 0x462C);
-        rtl8125_mac_ocp_write(tp, 0xFC3A, 0x222E);
+        //rtl8125_mac_ocp_write(tp, 0xFC36, 0x097E);
+        //rtl8125_mac_ocp_write(tp, 0xFC38, 0x462C);
+        //rtl8125_mac_ocp_write(tp, 0xFC3A, 0x222E);
         rtl8125_mac_ocp_write(tp, 0xFC3C, 0x21F6);
+        rtl8125_mac_ocp_write(tp, 0xFC3E, 0x3E78);
+        rtl8125_mac_ocp_write(tp, 0xFC40, 0x3ED8);
 
-        rtl8125_mac_ocp_write(tp, 0xFC48, 0x07BF);
+        rtl8125_mac_ocp_write(tp, 0xFC48, 0x1C7B);
 }
 
 static void
@@ -8235,8 +8562,8 @@ rtl8125_set_mac_mcu_8125bp_2(struct net_device *dev)
 {
         struct rtl8125_private *tp = netdev_priv(dev);
         static const u16 mcu_patch_code[] = {
-                0xE010, 0xE033, 0xE046, 0xE04A, 0xE04D, 0xE050, 0xE054, 0xE056, 0xE058,
-                0xE05A, 0xE05C, 0xE05E, 0xE060, 0xE062, 0xE064, 0xE066, 0xB406, 0x1000,
+                0xE010, 0xE033, 0xE046, 0xE04A, 0xE04D, 0xE050, 0xE054, 0xE058, 0xE05A,
+                0xE05C, 0xE05E, 0xE060, 0xE062, 0xE064, 0xE066, 0xE068, 0xB406, 0x1000,
                 0xF016, 0xC61F, 0x400E, 0xF012, 0x218E, 0x25BE, 0x1300, 0xF007, 0x7340,
                 0xC618, 0x400E, 0xF102, 0x48B0, 0x8320, 0xB400, 0x2402, 0x1000, 0xF003,
                 0x7342, 0x8322, 0xB000, 0xE007, 0x7322, 0x9B42, 0x7320, 0x9B40, 0x0300,
@@ -8245,10 +8572,10 @@ rtl8125_set_mac_mcu_8125bp_2(struct net_device *dev)
                 0x9B20, 0x1B00, 0x9BA0, 0xC602, 0xBE00, 0x4392, 0xE6E0, 0xE6E2, 0xC01C,
                 0x4166, 0x9CF6, 0xC002, 0xB800, 0x143C, 0x49D1, 0xC602, 0xBE00, 0x3FC4,
                 0x49D1, 0xC602, 0xBE00, 0x405A, 0xC104, 0xC202, 0xBA00, 0x22E6, 0xD116,
-                0xC602, 0xBE00, 0x0000, 0xC102, 0xB900, 0x0000, 0xC002, 0xB800, 0x0000,
-                0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000,
-                0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000,
-                0xC602, 0xBE00, 0x0000, 0x6936, 0x0119, 0x030E, 0x0B18
+                0x1BC8, 0x46EB, 0xC302, 0xBB00, 0x0F14, 0xC102, 0xB900, 0x0000, 0xC002,
+                0xB800, 0x0000, 0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000, 0xC602,
+                0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000, 0xC602,
+                0xBE00, 0x0000, 0xC602, 0xBE00, 0x0000, 0x1171, 0x011A, 0x041D, 0x131A
         };
 
         /* Get BIN mac mcu patch code version */
@@ -8265,8 +8592,9 @@ rtl8125_set_mac_mcu_8125bp_2(struct net_device *dev)
         rtl8125_mac_ocp_write(tp, 0xFC2E, 0x3FC2);
         rtl8125_mac_ocp_write(tp, 0xFC30, 0x4058);
         rtl8125_mac_ocp_write(tp, 0xFC32, 0x22E4);
+        rtl8125_mac_ocp_write(tp, 0xFC34, 0x0F10);
 
-        rtl8125_mac_ocp_write(tp, 0xFC48, 0x003F);
+        rtl8125_mac_ocp_write(tp, 0xFC48, 0x007F);
 }
 
 static void
@@ -8516,6 +8844,8 @@ rtl8125_hw_mac_mcu_config(struct net_device *dev)
 {
         struct rtl8125_private *tp = netdev_priv(dev);
 
+        tp->hw_has_mac_mcu_patch_code = FALSE;
+
         if (tp->NotWrMcuPatchCode == TRUE)
                 return;
 
@@ -8543,18 +8873,19 @@ rtl8125_hw_mac_mcu_config(struct net_device *dev)
                 rtl8125_set_mac_mcu_8125d_1(dev);
                 break;
         case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_17:
                 rtl8125_set_mac_mcu_8125d_2(dev);
                 break;
         case CFG_METHOD_12:
                 rtl8125_set_mac_mcu_8125cp_1(dev);
                 break;
-        case CFG_METHOD_2:
-        case CFG_METHOD_4:
-                /* no mac mcu patch code */
-                break;
         default:
-                break;
+                /* no mac mcu patch code */
+                return;
         }
+
+        tp->hw_has_mac_mcu_patch_code = TRUE;
 }
 #endif
 
@@ -8590,6 +8921,8 @@ static void rtl8125_apply_firmware(struct rtl8125_private *tp)
                 tp->sw_ram_code_ver = tp->hw_ram_code_ver;
                 tp->HwHasWrRamCodeToMicroP = TRUE;
 
+                tp->hw_has_mac_mcu_patch_code = TRUE;
+
                 r8125_spin_unlock(&tp->phy_lock, flags);
         }
 }
@@ -8621,9 +8954,9 @@ rtl8125_hw_init(struct net_device *dev)
                 rtl8125_disable_ocp_phy_power_saving(dev);
 
         //Set PCIE uncorrectable error status mask pcie 0x108
-        csi_tmp = rtl8125_csi_read(tp, 0x108);
+        csi_tmp = rtl8125_pci_config_read(tp, 0x108);
         csi_tmp |= BIT_20;
-        rtl8125_csi_write(tp, 0x108, csi_tmp);
+        rtl8125_pci_config_write(tp, 0x108, csi_tmp);
 
         rtl8125_enable_cfg9346_write(tp);
         rtl8125_disable_linkchg_wakeup(dev);
@@ -8757,6 +9090,11 @@ rtl8125_hw_ephy_config(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 /* nothing to do */
                 break;
         }
@@ -12236,9 +12574,9 @@ static const u16  phy_mcu_ram_code_8125d_2_1[] = {
         0xb820, 0x0090, 0xa436, 0xA016, 0xa438, 0x0000, 0xa436, 0xA012,
         0xa438, 0x0000, 0xa436, 0xA014, 0xa438, 0x1800, 0xa438, 0x8010,
         0xa438, 0x1800, 0xa438, 0x808e, 0xa438, 0x1800, 0xa438, 0x80d6,
-        0xa438, 0x1800, 0xa438, 0x81e2, 0xa438, 0x1800, 0xa438, 0x81e2,
-        0xa438, 0x1800, 0xa438, 0x81e2, 0xa438, 0x1800, 0xa438, 0x81e2,
-        0xa438, 0x1800, 0xa438, 0x81e2, 0xa438, 0xd500, 0xa438, 0xc48d,
+        0xa438, 0x1800, 0xa438, 0x81e2, 0xa438, 0x1800, 0xa438, 0x8205,
+        0xa438, 0x1800, 0xa438, 0x8227, 0xa438, 0x1800, 0xa438, 0x8227,
+        0xa438, 0x1800, 0xa438, 0x8227, 0xa438, 0xd500, 0xa438, 0xc48d,
         0xa438, 0xd504, 0xa438, 0x8d03, 0xa438, 0xd701, 0xa438, 0x4045,
         0xa438, 0xad02, 0xa438, 0xd504, 0xa438, 0xd706, 0xa438, 0x2529,
         0xa438, 0x8021, 0xa438, 0xd718, 0xa438, 0x607b, 0xa438, 0x40da,
@@ -12355,201 +12693,223 @@ static const u16  phy_mcu_ram_code_8125d_2_1[] = {
         0xa438, 0x0808, 0xa438, 0xf009, 0xa438, 0x0c0f, 0xa438, 0x0804,
         0xa438, 0xf006, 0xa438, 0x0c0f, 0xa438, 0x0802, 0xa438, 0xf003,
         0xa438, 0x0c0f, 0xa438, 0x0801, 0xa438, 0xd500, 0xa438, 0x0800,
-        0xa436, 0xA026, 0xa438, 0xffff, 0xa436, 0xA024, 0xa438, 0xffff,
-        0xa436, 0xA022, 0xa438, 0xffff, 0xa436, 0xA020, 0xa438, 0xffff,
-        0xa436, 0xA006, 0xa438, 0xffff, 0xa436, 0xA004, 0xa438, 0x16ab,
-        0xa436, 0xA002, 0xa438, 0x1663, 0xa436, 0xA000, 0xa438, 0x1608,
-        0xa436, 0xA008, 0xa438, 0x0700, 0xa436, 0xA016, 0xa438, 0x0000,
-        0xa436, 0xA012, 0xa438, 0x07f8, 0xa436, 0xA014, 0xa438, 0xcc01,
-        0xa438, 0x20f6, 0xa438, 0x0000, 0xa438, 0x0000, 0xa438, 0x0000,
-        0xa438, 0x0000, 0xa438, 0x0000, 0xa438, 0x0000, 0xa436, 0xA152,
-        0xa438, 0x021c, 0xa436, 0xA154, 0xa438, 0x2100, 0xa436, 0xA156,
-        0xa438, 0x3fff, 0xa436, 0xA158, 0xa438, 0x3fff, 0xa436, 0xA15A,
-        0xa438, 0x3fff, 0xa436, 0xA15C, 0xa438, 0x3fff, 0xa436, 0xA15E,
-        0xa438, 0x3fff, 0xa436, 0xA160, 0xa438, 0x3fff, 0xa436, 0xA150,
-        0xa438, 0x0003, 0xa436, 0xA016, 0xa438, 0x0010, 0xa436, 0xA012,
-        0xa438, 0x0000, 0xa436, 0xA014, 0xa438, 0x1800, 0xa438, 0x8010,
-        0xa438, 0x1800, 0xa438, 0x8014, 0xa438, 0x1800, 0xa438, 0x803d,
-        0xa438, 0x1800, 0xa438, 0x804a, 0xa438, 0x1800, 0xa438, 0x804e,
-        0xa438, 0x1800, 0xa438, 0x8052, 0xa438, 0x1800, 0xa438, 0x8092,
-        0xa438, 0x1800, 0xa438, 0x80a0, 0xa438, 0xc2ff, 0xa438, 0x9a40,
-        0xa438, 0x1800, 0xa438, 0x0042, 0xa438, 0x1000, 0xa438, 0x02e5,
-        0xa438, 0xba20, 0xa438, 0x1000, 0xa438, 0x02b4, 0xa438, 0xd701,
-        0xa438, 0x4103, 0xa438, 0xd700, 0xa438, 0x5f6c, 0xa438, 0x1000,
-        0xa438, 0x8024, 0xa438, 0x9a20, 0xa438, 0x1800, 0xa438, 0x0073,
-        0xa438, 0x1800, 0xa438, 0x0084, 0xa438, 0xd701, 0xa438, 0x4061,
-        0xa438, 0xba0f, 0xa438, 0xf004, 0xa438, 0x4060, 0xa438, 0x1000,
-        0xa438, 0x802d, 0xa438, 0xba10, 0xa438, 0x0800, 0xa438, 0xd700,
-        0xa438, 0x60bb, 0xa438, 0x611c, 0xa438, 0x0c0f, 0xa438, 0x1a01,
-        0xa438, 0xf00a, 0xa438, 0x60fc, 0xa438, 0x0c0f, 0xa438, 0x1a02,
-        0xa438, 0xf006, 0xa438, 0x0c0f, 0xa438, 0x1a04, 0xa438, 0xf003,
-        0xa438, 0x0c0f, 0xa438, 0x1a08, 0xa438, 0x0800, 0xa438, 0x0c0f,
-        0xa438, 0x0504, 0xa438, 0xad02, 0xa438, 0xd73e, 0xa438, 0x40f6,
-        0xa438, 0x1000, 0xa438, 0x02c0, 0xa438, 0xd700, 0xa438, 0x5fac,
-        0xa438, 0x1000, 0xa438, 0x8024, 0xa438, 0x1800, 0xa438, 0x0139,
-        0xa438, 0x9a3f, 0xa438, 0x8bf0, 0xa438, 0x1800, 0xa438, 0x02df,
-        0xa438, 0x9a3f, 0xa438, 0x9910, 0xa438, 0x1800, 0xa438, 0x02d7,
-        0xa438, 0xad02, 0xa438, 0x8d01, 0xa438, 0x9a7f, 0xa438, 0x9910,
-        0xa438, 0x9860, 0xa438, 0xcb00, 0xa438, 0xd501, 0xa438, 0xce01,
-        0xa438, 0x85f0, 0xa438, 0xd500, 0xa438, 0x0c0f, 0xa438, 0x0505,
-        0xa438, 0xb820, 0xa438, 0xc000, 0xa438, 0xc100, 0xa438, 0xc628,
-        0xa438, 0xc700, 0xa438, 0xc801, 0xa438, 0xc91e, 0xa438, 0xc001,
-        0xa438, 0x4019, 0xa438, 0xc6f8, 0xa438, 0xc702, 0xa438, 0xc809,
-        0xa438, 0xc940, 0xa438, 0xc002, 0xa438, 0x4019, 0xa438, 0x1000,
-        0xa438, 0x02cc, 0xa438, 0xd700, 0xa438, 0x5fa7, 0xa438, 0xc010,
-        0xa438, 0x1000, 0xa438, 0x02cc, 0xa438, 0xd700, 0xa438, 0x5fa0,
-        0xa438, 0xc020, 0xa438, 0x1000, 0xa438, 0x02cc, 0xa438, 0xd700,
-        0xa438, 0x5fa1, 0xa438, 0x0c0f, 0xa438, 0x0506, 0xa438, 0xb840,
-        0xa438, 0xc6ca, 0xa438, 0xc701, 0xa438, 0xc809, 0xa438, 0xc900,
-        0xa438, 0xc001, 0xa438, 0x4019, 0xa438, 0xc6b8, 0xa438, 0xc700,
-        0xa438, 0xc800, 0xa438, 0xc900, 0xa438, 0xc008, 0xa438, 0x4019,
-        0xa438, 0x1000, 0xa438, 0x02cc, 0xa438, 0xd700, 0xa438, 0x5fa5,
-        0xa438, 0x8580, 0xa438, 0x8d02, 0xa438, 0x1800, 0xa438, 0x018f,
-        0xa438, 0x1000, 0xa438, 0x02cc, 0xa438, 0xd700, 0xa438, 0x6124,
-        0xa438, 0xd73e, 0xa438, 0x5f75, 0xa438, 0xd700, 0xa438, 0x5f2c,
-        0xa438, 0x1000, 0xa438, 0x8024, 0xa438, 0x9a20, 0xa438, 0xfff5,
-        0xa438, 0x1800, 0xa438, 0x00b8, 0xa438, 0x0c0f, 0xa438, 0x0503,
-        0xa438, 0xad02, 0xa438, 0x68c8, 0xa438, 0x1000, 0xa438, 0x02c0,
-        0xa438, 0xd700, 0xa438, 0x6848, 0xa438, 0x604d, 0xa438, 0xfffb,
-        0xa438, 0xd73e, 0xa438, 0x6082, 0xa438, 0x1000, 0xa438, 0x02a1,
-        0xa438, 0x8a0f, 0xa438, 0x1000, 0xa438, 0x02c0, 0xa438, 0xd700,
-        0xa438, 0x5fae, 0xa438, 0x1000, 0xa438, 0x02de, 0xa438, 0x1000,
-        0xa438, 0x02c0, 0xa438, 0xd700, 0xa438, 0x5faf, 0xa438, 0x8d01,
-        0xa438, 0x8b0f, 0xa438, 0x1000, 0xa438, 0x02c0, 0xa438, 0xd700,
-        0xa438, 0x2a58, 0xa438, 0x80c5, 0xa438, 0x2a5b, 0xa438, 0x80cd,
-        0xa438, 0x2b53, 0xa438, 0x80d9, 0xa438, 0xfff7, 0xa438, 0x1000,
-        0xa438, 0x022a, 0xa438, 0x1000, 0xa438, 0x02e5, 0xa438, 0xba40,
-        0xa438, 0x1000, 0xa438, 0x02fd, 0xa438, 0xf018, 0xa438, 0x1000,
-        0xa438, 0x022a, 0xa438, 0x1000, 0xa438, 0x02e5, 0xa438, 0xba40,
-        0xa438, 0x1000, 0xa438, 0x02c0, 0xa438, 0xd700, 0xa438, 0x5faa,
-        0xa438, 0x1000, 0xa438, 0x02fd, 0xa438, 0xf00c, 0xa438, 0x1000,
-        0xa438, 0x022a, 0xa438, 0x1000, 0xa438, 0x02fd, 0xa438, 0x1000,
-        0xa438, 0x02c0, 0xa438, 0xd700, 0xa438, 0x5fab, 0xa438, 0x1000,
-        0xa438, 0x02e5, 0xa438, 0xba40, 0xa438, 0x1000, 0xa438, 0x02c0,
-        0xa438, 0xd700, 0xa438, 0x6088, 0xa438, 0xfffc, 0xa438, 0x1800,
-        0xa438, 0x0120, 0xa438, 0x1800, 0xa438, 0x0122, 0xa436, 0xA08E,
-        0xa438, 0x00db, 0xa436, 0xA08C, 0xa438, 0x00b4, 0xa436, 0xA08A,
-        0xa438, 0x015a, 0xa436, 0xA088, 0xa438, 0x02d6, 0xa436, 0xA086,
-        0xa438, 0x02de, 0xa436, 0xA084, 0xa438, 0x0137, 0xa436, 0xA082,
-        0xa438, 0x0071, 0xa436, 0xA080, 0xa438, 0x0041, 0xa436, 0xA090,
-        0xa438, 0x00ff, 0xa436, 0xA016, 0xa438, 0x0020, 0xa436, 0xA012,
-        0xa438, 0x0000, 0xa436, 0xA014, 0xa438, 0x1800, 0xa438, 0x8010,
-        0xa438, 0x1800, 0xa438, 0x801d, 0xa438, 0x1800, 0xa438, 0x808a,
-        0xa438, 0x1800, 0xa438, 0x80a5, 0xa438, 0x1800, 0xa438, 0x80b8,
-        0xa438, 0x1800, 0xa438, 0x8108, 0xa438, 0x1800, 0xa438, 0x810f,
-        0xa438, 0x1800, 0xa438, 0x811b, 0xa438, 0x8980, 0xa438, 0xd702,
-        0xa438, 0x6126, 0xa438, 0xd704, 0xa438, 0x4063, 0xa438, 0xd702,
-        0xa438, 0x6060, 0xa438, 0xd702, 0xa438, 0x6077, 0xa438, 0x1800,
-        0xa438, 0x0c29, 0xa438, 0x1800, 0xa438, 0x0c2b, 0xa438, 0x1000,
-        0xa438, 0x115a, 0xa438, 0xd71f, 0xa438, 0x5fb4, 0xa438, 0xd702,
-        0xa438, 0x6c46, 0xa438, 0xd704, 0xa438, 0x4063, 0xa438, 0xd702,
-        0xa438, 0x6060, 0xa438, 0xd702, 0xa438, 0x6b97, 0xa438, 0xa340,
-        0xa438, 0x0c06, 0xa438, 0x0102, 0xa438, 0xce01, 0xa438, 0x1000,
-        0xa438, 0x117a, 0xa438, 0xa240, 0xa438, 0xa902, 0xa438, 0xa204,
-        0xa438, 0xa280, 0xa438, 0xa364, 0xa438, 0xab02, 0xa438, 0x8380,
-        0xa438, 0xa00a, 0xa438, 0xcd8d, 0xa438, 0x1000, 0xa438, 0x115a,
-        0xa438, 0xd706, 0xa438, 0x5fb5, 0xa438, 0xb920, 0xa438, 0x1000,
-        0xa438, 0x115a, 0xa438, 0xd71f, 0xa438, 0x7fb4, 0xa438, 0x9920,
-        0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0xd71f, 0xa438, 0x6065,
-        0xa438, 0x7c74, 0xa438, 0xfffb, 0xa438, 0xb820, 0xa438, 0x1000,
-        0xa438, 0x115a, 0xa438, 0xd71f, 0xa438, 0x7fa5, 0xa438, 0x9820,
-        0xa438, 0xa410, 0xa438, 0x8902, 0xa438, 0xa120, 0xa438, 0xa380,
-        0xa438, 0xce02, 0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0x8280,
-        0xa438, 0xa324, 0xa438, 0xab02, 0xa438, 0xa00a, 0xa438, 0x8118,
-        0xa438, 0x863f, 0xa438, 0x87fb, 0xa438, 0xcd8e, 0xa438, 0xd193,
-        0xa438, 0xd047, 0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0x1000,
-        0xa438, 0x115f, 0xa438, 0xd700, 0xa438, 0x5f7b, 0xa438, 0xa280,
-        0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0x1000, 0xa438, 0x115f,
-        0xa438, 0xd706, 0xa438, 0x5f78, 0xa438, 0xa210, 0xa438, 0xd700,
-        0xa438, 0x6083, 0xa438, 0xd101, 0xa438, 0xd047, 0xa438, 0xf003,
-        0xa438, 0xd160, 0xa438, 0xd04b, 0xa438, 0x1000, 0xa438, 0x115a,
+        0xa438, 0xd707, 0xa438, 0x4141, 0xa438, 0xd706, 0xa438, 0x4112,
+        0xa438, 0xd705, 0xa438, 0x40da, 0xa438, 0xbc01, 0xa438, 0xd028,
+        0xa438, 0xd1c1, 0xa438, 0x1800, 0xa438, 0x81f0, 0xa438, 0x9c01,
+        0xa438, 0xd07b, 0xa438, 0xd1c5, 0xa438, 0xbe10, 0xa438, 0xd503,
+        0xa438, 0xa108, 0xa438, 0xd505, 0xa438, 0x8103, 0xa438, 0xd504,
+        0xa438, 0xa002, 0xa438, 0xa302, 0xa438, 0xd707, 0xa438, 0x4061,
+        0xa438, 0xd503, 0xa438, 0x8b01, 0xa438, 0xd500, 0xa438, 0xc48a,
+        0xa438, 0xd503, 0xa438, 0xcc09, 0xa438, 0xcd58, 0xa438, 0xaf01,
+        0xa438, 0xd500, 0xa438, 0x1800, 0xa438, 0x134c, 0xa438, 0xd71e,
+        0xa438, 0x4097, 0xa438, 0xd078, 0xa438, 0xd1aa, 0xa438, 0xf003,
+        0xa438, 0xd078, 0xa438, 0xd1aa, 0xa438, 0xd707, 0xa438, 0x40a1,
+        0xa438, 0xd706, 0xa438, 0x4072, 0xa438, 0xd705, 0xa438, 0x621a,
+        0xa438, 0xd706, 0xa438, 0x6065, 0xa438, 0xcc89, 0xa438, 0xf002,
+        0xa438, 0xcc8b, 0xa438, 0x1000, 0xa438, 0x0bc8, 0xa438, 0xd705,
+        0xa438, 0x2ad0, 0xa438, 0x821d, 0xa438, 0xf003, 0xa438, 0x1000,
+        0xa438, 0x0bce, 0xa438, 0x1000, 0xa438, 0x0bd4, 0xa438, 0x1000,
+        0xa438, 0x0cfa, 0xa438, 0xd04d, 0xa438, 0xd1c6, 0xa438, 0x1800,
+        0xa438, 0x13b8, 0xa436, 0xA026, 0xa438, 0xffff, 0xa436, 0xA024,
+        0xa438, 0xffff, 0xa436, 0xA022, 0xa438, 0xffff, 0xa436, 0xA020,
+        0xa438, 0x1393, 0xa436, 0xA006, 0xa438, 0x1331, 0xa436, 0xA004,
+        0xa438, 0x16ab, 0xa436, 0xA002, 0xa438, 0x1663, 0xa436, 0xA000,
+        0xa438, 0x1608, 0xa436, 0xA008, 0xa438, 0x1f00, 0xa436, 0xA016,
+        0xa438, 0x0000, 0xa436, 0xA012, 0xa438, 0x07f8, 0xa436, 0xA014,
+        0xa438, 0xcc01, 0xa438, 0x20f6, 0xa438, 0x0000, 0xa438, 0x0000,
+        0xa438, 0x0000, 0xa438, 0x0000, 0xa438, 0x0000, 0xa438, 0x0000,
+        0xa436, 0xA152, 0xa438, 0x021c, 0xa436, 0xA154, 0xa438, 0x2100,
+        0xa436, 0xA156, 0xa438, 0x3fff, 0xa436, 0xA158, 0xa438, 0x3fff,
+        0xa436, 0xA15A, 0xa438, 0x3fff, 0xa436, 0xA15C, 0xa438, 0x3fff,
+        0xa436, 0xA15E, 0xa438, 0x3fff, 0xa436, 0xA160, 0xa438, 0x3fff,
+        0xa436, 0xA150, 0xa438, 0x0003, 0xa436, 0xA016, 0xa438, 0x0010,
+        0xa436, 0xA012, 0xa438, 0x0000, 0xa436, 0xA014, 0xa438, 0x1800,
+        0xa438, 0x8010, 0xa438, 0x1800, 0xa438, 0x8014, 0xa438, 0x1800,
+        0xa438, 0x803d, 0xa438, 0x1800, 0xa438, 0x804a, 0xa438, 0x1800,
+        0xa438, 0x804e, 0xa438, 0x1800, 0xa438, 0x8052, 0xa438, 0x1800,
+        0xa438, 0x8092, 0xa438, 0x1800, 0xa438, 0x80a0, 0xa438, 0xc2ff,
+        0xa438, 0x9a40, 0xa438, 0x1800, 0xa438, 0x0042, 0xa438, 0x1000,
+        0xa438, 0x02e5, 0xa438, 0xba20, 0xa438, 0x1000, 0xa438, 0x02b4,
+        0xa438, 0xd701, 0xa438, 0x4103, 0xa438, 0xd700, 0xa438, 0x5f6c,
+        0xa438, 0x1000, 0xa438, 0x8024, 0xa438, 0x9a20, 0xa438, 0x1800,
+        0xa438, 0x0073, 0xa438, 0x1800, 0xa438, 0x0084, 0xa438, 0xd701,
+        0xa438, 0x4061, 0xa438, 0xba0f, 0xa438, 0xf004, 0xa438, 0x4060,
+        0xa438, 0x1000, 0xa438, 0x802d, 0xa438, 0xba10, 0xa438, 0x0800,
+        0xa438, 0xd700, 0xa438, 0x60bb, 0xa438, 0x611c, 0xa438, 0x0c0f,
+        0xa438, 0x1a01, 0xa438, 0xf00a, 0xa438, 0x60fc, 0xa438, 0x0c0f,
+        0xa438, 0x1a02, 0xa438, 0xf006, 0xa438, 0x0c0f, 0xa438, 0x1a04,
+        0xa438, 0xf003, 0xa438, 0x0c0f, 0xa438, 0x1a08, 0xa438, 0x0800,
+        0xa438, 0x0c0f, 0xa438, 0x0504, 0xa438, 0xad02, 0xa438, 0xd73e,
+        0xa438, 0x40f6, 0xa438, 0x1000, 0xa438, 0x02c0, 0xa438, 0xd700,
+        0xa438, 0x5fac, 0xa438, 0x1000, 0xa438, 0x8024, 0xa438, 0x1800,
+        0xa438, 0x0139, 0xa438, 0x9a3f, 0xa438, 0x8bf0, 0xa438, 0x1800,
+        0xa438, 0x02df, 0xa438, 0x9a3f, 0xa438, 0x9910, 0xa438, 0x1800,
+        0xa438, 0x02d7, 0xa438, 0xad02, 0xa438, 0x8d01, 0xa438, 0x9a7f,
+        0xa438, 0x9910, 0xa438, 0x9860, 0xa438, 0xcb00, 0xa438, 0xd501,
+        0xa438, 0xce01, 0xa438, 0x85f0, 0xa438, 0xd500, 0xa438, 0x0c0f,
+        0xa438, 0x0505, 0xa438, 0xb820, 0xa438, 0xc000, 0xa438, 0xc100,
+        0xa438, 0xc628, 0xa438, 0xc700, 0xa438, 0xc801, 0xa438, 0xc91e,
+        0xa438, 0xc001, 0xa438, 0x4019, 0xa438, 0xc6f8, 0xa438, 0xc702,
+        0xa438, 0xc809, 0xa438, 0xc940, 0xa438, 0xc002, 0xa438, 0x4019,
+        0xa438, 0x1000, 0xa438, 0x02cc, 0xa438, 0xd700, 0xa438, 0x5fa7,
+        0xa438, 0xc010, 0xa438, 0x1000, 0xa438, 0x02cc, 0xa438, 0xd700,
+        0xa438, 0x5fa0, 0xa438, 0xc020, 0xa438, 0x1000, 0xa438, 0x02cc,
+        0xa438, 0xd700, 0xa438, 0x5fa1, 0xa438, 0x0c0f, 0xa438, 0x0506,
+        0xa438, 0xb840, 0xa438, 0xc6ca, 0xa438, 0xc701, 0xa438, 0xc809,
+        0xa438, 0xc900, 0xa438, 0xc001, 0xa438, 0x4019, 0xa438, 0xc6b8,
+        0xa438, 0xc700, 0xa438, 0xc800, 0xa438, 0xc900, 0xa438, 0xc008,
+        0xa438, 0x4019, 0xa438, 0x1000, 0xa438, 0x02cc, 0xa438, 0xd700,
+        0xa438, 0x5fa5, 0xa438, 0x8580, 0xa438, 0x8d02, 0xa438, 0x1800,
+        0xa438, 0x018f, 0xa438, 0x1000, 0xa438, 0x02cc, 0xa438, 0xd700,
+        0xa438, 0x6124, 0xa438, 0xd73e, 0xa438, 0x5f75, 0xa438, 0xd700,
+        0xa438, 0x5f2c, 0xa438, 0x1000, 0xa438, 0x8024, 0xa438, 0x9a20,
+        0xa438, 0xfff5, 0xa438, 0x1800, 0xa438, 0x00b8, 0xa438, 0x0c0f,
+        0xa438, 0x0503, 0xa438, 0xad02, 0xa438, 0x68c8, 0xa438, 0x1000,
+        0xa438, 0x02c0, 0xa438, 0xd700, 0xa438, 0x6848, 0xa438, 0x604d,
+        0xa438, 0xfffb, 0xa438, 0xd73e, 0xa438, 0x6082, 0xa438, 0x1000,
+        0xa438, 0x02a1, 0xa438, 0x8a0f, 0xa438, 0x1000, 0xa438, 0x02c0,
+        0xa438, 0xd700, 0xa438, 0x5fae, 0xa438, 0x1000, 0xa438, 0x02de,
+        0xa438, 0x1000, 0xa438, 0x02c0, 0xa438, 0xd700, 0xa438, 0x5faf,
+        0xa438, 0x8d01, 0xa438, 0x8b0f, 0xa438, 0x1000, 0xa438, 0x02c0,
+        0xa438, 0xd700, 0xa438, 0x2a58, 0xa438, 0x80c5, 0xa438, 0x2a5b,
+        0xa438, 0x80cd, 0xa438, 0x2b53, 0xa438, 0x80d9, 0xa438, 0xfff7,
+        0xa438, 0x1000, 0xa438, 0x022a, 0xa438, 0x1000, 0xa438, 0x02e5,
+        0xa438, 0xba40, 0xa438, 0x1000, 0xa438, 0x02fd, 0xa438, 0xf018,
+        0xa438, 0x1000, 0xa438, 0x022a, 0xa438, 0x1000, 0xa438, 0x02e5,
+        0xa438, 0xba40, 0xa438, 0x1000, 0xa438, 0x02c0, 0xa438, 0xd700,
+        0xa438, 0x5faa, 0xa438, 0x1000, 0xa438, 0x02fd, 0xa438, 0xf00c,
+        0xa438, 0x1000, 0xa438, 0x022a, 0xa438, 0x1000, 0xa438, 0x02fd,
+        0xa438, 0x1000, 0xa438, 0x02c0, 0xa438, 0xd700, 0xa438, 0x5fab,
+        0xa438, 0x1000, 0xa438, 0x02e5, 0xa438, 0xba40, 0xa438, 0x1000,
+        0xa438, 0x02c0, 0xa438, 0xd700, 0xa438, 0x6088, 0xa438, 0xfffc,
+        0xa438, 0x1800, 0xa438, 0x0120, 0xa438, 0x1800, 0xa438, 0x0122,
+        0xa436, 0xA08E, 0xa438, 0x00db, 0xa436, 0xA08C, 0xa438, 0x00b4,
+        0xa436, 0xA08A, 0xa438, 0x015a, 0xa436, 0xA088, 0xa438, 0x02d6,
+        0xa436, 0xA086, 0xa438, 0x02de, 0xa436, 0xA084, 0xa438, 0x0137,
+        0xa436, 0xA082, 0xa438, 0x0071, 0xa436, 0xA080, 0xa438, 0x0041,
+        0xa436, 0xA090, 0xa438, 0x00ff, 0xa436, 0xA016, 0xa438, 0x0020,
+        0xa436, 0xA012, 0xa438, 0x0000, 0xa436, 0xA014, 0xa438, 0x1800,
+        0xa438, 0x8010, 0xa438, 0x1800, 0xa438, 0x8019, 0xa438, 0x1800,
+        0xa438, 0x809e, 0xa438, 0x1800, 0xa438, 0x80b9, 0xa438, 0x1800,
+        0xa438, 0x80cc, 0xa438, 0x1800, 0xa438, 0x811c, 0xa438, 0x1800,
+        0xa438, 0x8123, 0xa438, 0x1800, 0xa438, 0x812f, 0xa438, 0xd71f,
+        0xa438, 0x6080, 0xa438, 0xd141, 0xa438, 0xd043, 0xa438, 0xf003,
+        0xa438, 0xd101, 0xa438, 0xd040, 0xa438, 0x1800, 0xa438, 0x0ac8,
+        0xa438, 0x8980, 0xa438, 0xd702, 0xa438, 0x6126, 0xa438, 0xd704,
+        0xa438, 0x4063, 0xa438, 0xd702, 0xa438, 0x6060, 0xa438, 0xd702,
+        0xa438, 0x6077, 0xa438, 0x8410, 0xa438, 0xf002, 0xa438, 0xa410,
+        0xa438, 0xce02, 0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0xcd81,
+        0xa438, 0xd412, 0xa438, 0x1000, 0xa438, 0x1125, 0xa438, 0xcd82,
+        0xa438, 0xd40e, 0xa438, 0x1000, 0xa438, 0x1125, 0xa438, 0xcd83,
+        0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0xd71f, 0xa438, 0x5fb4,
+        0xa438, 0xd702, 0xa438, 0x6c46, 0xa438, 0xd704, 0xa438, 0x4063,
+        0xa438, 0xd702, 0xa438, 0x6060, 0xa438, 0xd702, 0xa438, 0x6b97,
+        0xa438, 0xa340, 0xa438, 0x0c06, 0xa438, 0x0102, 0xa438, 0xce01,
+        0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0xa240, 0xa438, 0xa902,
+        0xa438, 0xa204, 0xa438, 0xa280, 0xa438, 0xa364, 0xa438, 0xab02,
+        0xa438, 0x8380, 0xa438, 0xa00a, 0xa438, 0xcd8d, 0xa438, 0x1000,
+        0xa438, 0x115a, 0xa438, 0xd706, 0xa438, 0x5fb5, 0xa438, 0xb920,
+        0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0xd71f, 0xa438, 0x7fb4,
+        0xa438, 0x9920, 0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0xd71f,
+        0xa438, 0x6065, 0xa438, 0x7c74, 0xa438, 0xfffb, 0xa438, 0xb820,
+        0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0xd71f, 0xa438, 0x7fa5,
+        0xa438, 0x9820, 0xa438, 0xa410, 0xa438, 0x8902, 0xa438, 0xa120,
+        0xa438, 0xa380, 0xa438, 0xce02, 0xa438, 0x1000, 0xa438, 0x117a,
+        0xa438, 0x8280, 0xa438, 0xa324, 0xa438, 0xab02, 0xa438, 0xa00a,
+        0xa438, 0x8118, 0xa438, 0x863f, 0xa438, 0x87fb, 0xa438, 0xcd8e,
+        0xa438, 0xd193, 0xa438, 0xd047, 0xa438, 0x1000, 0xa438, 0x115a,
         0xa438, 0x1000, 0xa438, 0x115f, 0xa438, 0xd700, 0xa438, 0x5f7b,
-        0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0x1000, 0xa438, 0x115f,
-        0xa438, 0xd706, 0xa438, 0x5f79, 0xa438, 0x8120, 0xa438, 0xbb20,
-        0xa438, 0x1800, 0xa438, 0x0c8b, 0xa438, 0x0c03, 0xa438, 0x1502,
-        0xa438, 0x8f80, 0xa438, 0x9503, 0xa438, 0x1800, 0xa438, 0x0c3c,
-        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0xa608, 0xa438, 0x9503,
-        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8f80, 0xa438, 0x9503,
+        0xa438, 0xa280, 0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0x1000,
+        0xa438, 0x115f, 0xa438, 0xd706, 0xa438, 0x5f78, 0xa438, 0xa210,
+        0xa438, 0xd700, 0xa438, 0x6083, 0xa438, 0xd101, 0xa438, 0xd047,
+        0xa438, 0xf003, 0xa438, 0xd160, 0xa438, 0xd04b, 0xa438, 0x1000,
+        0xa438, 0x115a, 0xa438, 0x1000, 0xa438, 0x115f, 0xa438, 0xd700,
+        0xa438, 0x5f7b, 0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0x1000,
+        0xa438, 0x115f, 0xa438, 0xd706, 0xa438, 0x5f79, 0xa438, 0x8120,
+        0xa438, 0xbb20, 0xa438, 0x1800, 0xa438, 0x0c8b, 0xa438, 0x0c03,
+        0xa438, 0x1502, 0xa438, 0x8f80, 0xa438, 0x9503, 0xa438, 0x1800,
+        0xa438, 0x0c3c, 0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0xa608,
+        0xa438, 0x9503, 0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8f80,
+        0xa438, 0x9503, 0xa438, 0xd704, 0xa438, 0x6192, 0xa438, 0xd702,
+        0xa438, 0x4116, 0xa438, 0xce04, 0xa438, 0x1000, 0xa438, 0x117a,
+        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8f40, 0xa438, 0x9503,
+        0xa438, 0x1800, 0xa438, 0x0b3d, 0xa438, 0x0c03, 0xa438, 0x1502,
+        0xa438, 0xaf40, 0xa438, 0x9503, 0xa438, 0x1800, 0xa438, 0x0b48,
         0xa438, 0xd704, 0xa438, 0x6192, 0xa438, 0xd702, 0xa438, 0x4116,
         0xa438, 0xce04, 0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0x0c03,
         0xa438, 0x1502, 0xa438, 0x8f40, 0xa438, 0x9503, 0xa438, 0x1800,
-        0xa438, 0x0b3d, 0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0xaf40,
-        0xa438, 0x9503, 0xa438, 0x1800, 0xa438, 0x0b48, 0xa438, 0xd704,
-        0xa438, 0x6192, 0xa438, 0xd702, 0xa438, 0x4116, 0xa438, 0xce04,
+        0xa438, 0x1269, 0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0xaf40,
+        0xa438, 0x9503, 0xa438, 0x1800, 0xa438, 0x1274, 0xa438, 0x0c03,
+        0xa438, 0x1502, 0xa438, 0xa608, 0xa438, 0xc700, 0xa438, 0x9503,
+        0xa438, 0xce54, 0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0xa290,
+        0xa438, 0xa304, 0xa438, 0xab02, 0xa438, 0xd700, 0xa438, 0x6050,
+        0xa438, 0xab04, 0xa438, 0x0c38, 0xa438, 0x0608, 0xa438, 0xaa0b,
+        0xa438, 0xd702, 0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8d01,
+        0xa438, 0xae40, 0xa438, 0x4044, 0xa438, 0x8e20, 0xa438, 0x9503,
+        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8c20, 0xa438, 0x9503,
+        0xa438, 0xd700, 0xa438, 0x6078, 0xa438, 0xd700, 0xa438, 0x609a,
+        0xa438, 0xd109, 0xa438, 0xd074, 0xa438, 0xf003, 0xa438, 0xd109,
+        0xa438, 0xd075, 0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0xd704,
+        0xa438, 0x6252, 0xa438, 0xd702, 0xa438, 0x4116, 0xa438, 0xce54,
         0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0x0c03, 0xa438, 0x1502,
-        0xa438, 0x8f40, 0xa438, 0x9503, 0xa438, 0x1800, 0xa438, 0x1269,
-        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0xaf40, 0xa438, 0x9503,
-        0xa438, 0x1800, 0xa438, 0x1274, 0xa438, 0x0c03, 0xa438, 0x1502,
-        0xa438, 0xa608, 0xa438, 0xc700, 0xa438, 0x9503, 0xa438, 0xce54,
-        0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0xa290, 0xa438, 0xa304,
-        0xa438, 0xab02, 0xa438, 0xd700, 0xa438, 0x6050, 0xa438, 0xab04,
-        0xa438, 0x0c38, 0xa438, 0x0608, 0xa438, 0xaa0b, 0xa438, 0xd702,
-        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8d01, 0xa438, 0xae40,
-        0xa438, 0x4044, 0xa438, 0x8e20, 0xa438, 0x9503, 0xa438, 0x0c03,
-        0xa438, 0x1502, 0xa438, 0x8c20, 0xa438, 0x9503, 0xa438, 0xd700,
-        0xa438, 0x6078, 0xa438, 0xd700, 0xa438, 0x609a, 0xa438, 0xd109,
-        0xa438, 0xd074, 0xa438, 0xf003, 0xa438, 0xd109, 0xa438, 0xd075,
-        0xa438, 0x1000, 0xa438, 0x115a, 0xa438, 0xd704, 0xa438, 0x6252,
-        0xa438, 0xd702, 0xa438, 0x4116, 0xa438, 0xce54, 0xa438, 0x1000,
-        0xa438, 0x117a, 0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8f40,
-        0xa438, 0x9503, 0xa438, 0xa00a, 0xa438, 0xd704, 0xa438, 0x41e7,
-        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0xa570, 0xa438, 0x9503,
-        0xa438, 0xf00a, 0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0xaf40,
-        0xa438, 0x9503, 0xa438, 0x800a, 0xa438, 0x0c03, 0xa438, 0x1502,
-        0xa438, 0x8570, 0xa438, 0x9503, 0xa438, 0xd704, 0xa438, 0x60f3,
-        0xa438, 0xd71f, 0xa438, 0x60ee, 0xa438, 0xd700, 0xa438, 0x5bbe,
-        0xa438, 0x1800, 0xa438, 0x0e71, 0xa438, 0x1800, 0xa438, 0x0e7c,
-        0xa438, 0x1800, 0xa438, 0x0e7e, 0xa438, 0x0c03, 0xa438, 0x1502,
-        0xa438, 0xaf80, 0xa438, 0x9503, 0xa438, 0xcd62, 0xa438, 0x1800,
-        0xa438, 0x0bd2, 0xa438, 0x800a, 0xa438, 0x8530, 0xa438, 0x0c03,
-        0xa438, 0x1502, 0xa438, 0x8d10, 0xa438, 0x9503, 0xa438, 0xd700,
-        0xa438, 0x6050, 0xa438, 0xaa20, 0xa438, 0x8306, 0xa438, 0x1800,
-        0xa438, 0x0cb6, 0xa438, 0xd105, 0xa438, 0xd040, 0xa438, 0x1000,
-        0xa438, 0x0d8f, 0xa438, 0xd700, 0xa438, 0x5fbb, 0xa438, 0x0c03,
-        0xa438, 0x1502, 0xa438, 0x8608, 0xa438, 0x9503, 0xa438, 0x1000,
-        0xa438, 0x0d8f, 0xa438, 0xd704, 0xa438, 0x7fb6, 0xa438, 0x0c03,
-        0xa438, 0x1502, 0xa438, 0x87f0, 0xa438, 0x9503, 0xa438, 0xce88,
-        0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0x0c03, 0xa438, 0x1502,
-        0xa438, 0xa608, 0xa438, 0x9503, 0xa438, 0xd73e, 0xa438, 0x60a5,
-        0xa438, 0xd705, 0xa438, 0x4071, 0xa438, 0x1800, 0xa438, 0x0d65,
-        0xa438, 0x1800, 0xa438, 0x0d6f, 0xa436, 0xA10E, 0xa438, 0x0d58,
-        0xa436, 0xA10C, 0xa438, 0x0cb5, 0xa436, 0xA10A, 0xa438, 0x0bd1,
-        0xa436, 0xA108, 0xa438, 0x0e37, 0xa436, 0xA106, 0xa438, 0x1267,
-        0xa436, 0xA104, 0xa438, 0x0b3b, 0xa436, 0xA102, 0xa438, 0x0c38,
-        0xa436, 0xA100, 0xa438, 0x0c24, 0xa436, 0xA110, 0xa438, 0x00ff,
-        0xa436, 0xA016, 0xa438, 0x0020, 0xa436, 0xA012, 0xa438, 0x1ff8,
-        0xa436, 0xA014, 0xa438, 0x0000, 0xa438, 0x0000, 0xa438, 0x0000,
-        0xa438, 0x0000, 0xa438, 0x0000, 0xa438, 0x0000, 0xa438, 0x0000,
-        0xa438, 0x0000, 0xa436, 0xA164, 0xa438, 0x0ceb, 0xa436, 0xA166,
-        0xa438, 0x0e73, 0xa436, 0xA168, 0xa438, 0x0deb, 0xa436, 0xA16A,
-        0xa438, 0x3fff, 0xa436, 0xA16C, 0xa438, 0x3fff, 0xa436, 0xA16E,
-        0xa438, 0x3fff, 0xa436, 0xA170, 0xa438, 0x3fff, 0xa436, 0xA172,
-        0xa438, 0x3fff, 0xa436, 0xA162, 0xa438, 0x0007, 0xa436, 0xb87c,
-        0xa438, 0x85bf, 0xa436, 0xb87e, 0xa438, 0xaf85, 0xa438, 0xd7af,
-        0xa438, 0x85fb, 0xa438, 0xaf86, 0xa438, 0x10af, 0xa438, 0x8638,
-        0xa438, 0xaf86, 0xa438, 0x47af, 0xa438, 0x8647, 0xa438, 0xaf86,
-        0xa438, 0x47af, 0xa438, 0x8647, 0xa438, 0xbf85, 0xa438, 0xf802,
-        0xa438, 0x627f, 0xa438, 0xbf61, 0xa438, 0xc702, 0xa438, 0x627f,
-        0xa438, 0xae0c, 0xa438, 0xbf85, 0xa438, 0xf802, 0xa438, 0x6276,
-        0xa438, 0xbf61, 0xa438, 0xc702, 0xa438, 0x6276, 0xa438, 0xee85,
-        0xa438, 0x4200, 0xa438, 0xaf1b, 0xa438, 0x2333, 0xa438, 0xa484,
-        0xa438, 0xbf86, 0xa438, 0x0a02, 0xa438, 0x627f, 0xa438, 0xbf86,
-        0xa438, 0x0d02, 0xa438, 0x627f, 0xa438, 0xaf1b, 0xa438, 0x8422,
-        0xa438, 0xa484, 0xa438, 0x66ac, 0xa438, 0x0ef8, 0xa438, 0xfbef,
-        0xa438, 0x79fb, 0xa438, 0xe080, 0xa438, 0x16ad, 0xa438, 0x230f,
-        0xa438, 0xee85, 0xa438, 0x4200, 0xa438, 0x1f44, 0xa438, 0xbf86,
-        0xa438, 0x30d7, 0xa438, 0x0008, 0xa438, 0x0264, 0xa438, 0xa3ff,
-        0xa438, 0xef97, 0xa438, 0xfffc, 0xa438, 0x0485, 0xa438, 0xf861,
-        0xa438, 0xc786, 0xa438, 0x0a86, 0xa438, 0x0de1, 0xa438, 0x8feb,
-        0xa438, 0xe583, 0xa438, 0x20e1, 0xa438, 0x8fea, 0xa438, 0xe583,
-        0xa438, 0x21af, 0xa438, 0x41a7, 0xa436, 0xb85e, 0xa438, 0x1b05,
-        0xa436, 0xb860, 0xa438, 0x1b78, 0xa436, 0xb862, 0xa438, 0x1a08,
-        0xa436, 0xb864, 0xa438, 0x419F, 0xa436, 0xb886, 0xa438, 0xffff,
-        0xa436, 0xb888, 0xa438, 0xffff, 0xa436, 0xb88a, 0xa438, 0xffff,
-        0xa436, 0xb88c, 0xa438, 0xffff, 0xa436, 0xb838, 0xa438, 0x000f,
-        0xb820, 0x0010, 0xa436, 0x0000, 0xa438, 0x0000, 0xB82E, 0x0000,
-        0xa436, 0x8023, 0xa438, 0x0000, 0xa436, 0x801E, 0xa438, 0x0013,
-        0xB820, 0x0000, 0xFFFF, 0xFFFF
+        0xa438, 0x8f40, 0xa438, 0x9503, 0xa438, 0xa00a, 0xa438, 0xd704,
+        0xa438, 0x41e7, 0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0xa570,
+        0xa438, 0x9503, 0xa438, 0xf00a, 0xa438, 0x0c03, 0xa438, 0x1502,
+        0xa438, 0xaf40, 0xa438, 0x9503, 0xa438, 0x800a, 0xa438, 0x0c03,
+        0xa438, 0x1502, 0xa438, 0x8570, 0xa438, 0x9503, 0xa438, 0xd704,
+        0xa438, 0x60f3, 0xa438, 0xd71f, 0xa438, 0x60ee, 0xa438, 0xd700,
+        0xa438, 0x5bbe, 0xa438, 0x1800, 0xa438, 0x0e71, 0xa438, 0x1800,
+        0xa438, 0x0e7c, 0xa438, 0x1800, 0xa438, 0x0e7e, 0xa438, 0x0c03,
+        0xa438, 0x1502, 0xa438, 0xaf80, 0xa438, 0x9503, 0xa438, 0xcd62,
+        0xa438, 0x1800, 0xa438, 0x0bd2, 0xa438, 0x800a, 0xa438, 0x8530,
+        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8d10, 0xa438, 0x9503,
+        0xa438, 0xd700, 0xa438, 0x6050, 0xa438, 0xaa20, 0xa438, 0x8306,
+        0xa438, 0x1800, 0xa438, 0x0cb6, 0xa438, 0xd105, 0xa438, 0xd040,
+        0xa438, 0x1000, 0xa438, 0x0d8f, 0xa438, 0xd700, 0xa438, 0x5fbb,
+        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x8608, 0xa438, 0x9503,
+        0xa438, 0x1000, 0xa438, 0x0d8f, 0xa438, 0xd704, 0xa438, 0x7fb6,
+        0xa438, 0x0c03, 0xa438, 0x1502, 0xa438, 0x87f0, 0xa438, 0x9503,
+        0xa438, 0xce88, 0xa438, 0x1000, 0xa438, 0x117a, 0xa438, 0x0c03,
+        0xa438, 0x1502, 0xa438, 0xa608, 0xa438, 0x9503, 0xa438, 0xd73e,
+        0xa438, 0x60a5, 0xa438, 0xd705, 0xa438, 0x4071, 0xa438, 0x1800,
+        0xa438, 0x0d65, 0xa438, 0x1800, 0xa438, 0x0d6f, 0xa436, 0xA10E,
+        0xa438, 0x0d58, 0xa436, 0xA10C, 0xa438, 0x0cb5, 0xa436, 0xA10A,
+        0xa438, 0x0bd1, 0xa436, 0xA108, 0xa438, 0x0e37, 0xa436, 0xA106,
+        0xa438, 0x1267, 0xa436, 0xA104, 0xa438, 0x0b3b, 0xa436, 0xA102,
+        0xa438, 0x0c24, 0xa436, 0xA100, 0xa438, 0x0ac6, 0xa436, 0xA110,
+        0xa438, 0x00ff, 0xa436, 0xA016, 0xa438, 0x0020, 0xa436, 0xA012,
+        0xa438, 0x1ff8, 0xa436, 0xA014, 0xa438, 0x0000, 0xa438, 0x0000,
+        0xa438, 0x0000, 0xa438, 0xd100, 0xa438, 0x0000, 0xa438, 0x0000,
+        0xa438, 0x0000, 0xa438, 0x0000, 0xa436, 0xA164, 0xa438, 0x0ceb,
+        0xa436, 0xA166, 0xa438, 0x0e73, 0xa436, 0xA168, 0xa438, 0x0deb,
+        0xa436, 0xA16A, 0xa438, 0x0c63, 0xa436, 0xA16C, 0xa438, 0x3fff,
+        0xa436, 0xA16E, 0xa438, 0x3fff, 0xa436, 0xA170, 0xa438, 0x3fff,
+        0xa436, 0xA172, 0xa438, 0x3fff, 0xa436, 0xA162, 0xa438, 0x000f,
+        0xa436, 0xb87c, 0xa438, 0x85bf, 0xa436, 0xb87e, 0xa438, 0xaf85,
+        0xa438, 0xd7af, 0xa438, 0x85fb, 0xa438, 0xaf86, 0xa438, 0x10af,
+        0xa438, 0x8638, 0xa438, 0xaf86, 0xa438, 0x47af, 0xa438, 0x8647,
+        0xa438, 0xaf86, 0xa438, 0x47af, 0xa438, 0x8647, 0xa438, 0xbf85,
+        0xa438, 0xf802, 0xa438, 0x627f, 0xa438, 0xbf61, 0xa438, 0xc702,
+        0xa438, 0x627f, 0xa438, 0xae0c, 0xa438, 0xbf85, 0xa438, 0xf802,
+        0xa438, 0x6276, 0xa438, 0xbf61, 0xa438, 0xc702, 0xa438, 0x6276,
+        0xa438, 0xee85, 0xa438, 0x4200, 0xa438, 0xaf1b, 0xa438, 0x2333,
+        0xa438, 0xa484, 0xa438, 0xbf86, 0xa438, 0x0a02, 0xa438, 0x627f,
+        0xa438, 0xbf86, 0xa438, 0x0d02, 0xa438, 0x627f, 0xa438, 0xaf1b,
+        0xa438, 0x8422, 0xa438, 0xa484, 0xa438, 0x66ac, 0xa438, 0x0ef8,
+        0xa438, 0xfbef, 0xa438, 0x79fb, 0xa438, 0xe080, 0xa438, 0x16ad,
+        0xa438, 0x230f, 0xa438, 0xee85, 0xa438, 0x4200, 0xa438, 0x1f44,
+        0xa438, 0xbf86, 0xa438, 0x30d7, 0xa438, 0x0008, 0xa438, 0x0264,
+        0xa438, 0xa3ff, 0xa438, 0xef97, 0xa438, 0xfffc, 0xa438, 0x0485,
+        0xa438, 0xf861, 0xa438, 0xc786, 0xa438, 0x0a86, 0xa438, 0x0de1,
+        0xa438, 0x8feb, 0xa438, 0xe583, 0xa438, 0x20e1, 0xa438, 0x8fea,
+        0xa438, 0xe583, 0xa438, 0x21af, 0xa438, 0x41a7, 0xa436, 0xb85e,
+        0xa438, 0x1b05, 0xa436, 0xb860, 0xa438, 0x1b78, 0xa436, 0xb862,
+        0xa438, 0x1a08, 0xa436, 0xb864, 0xa438, 0x419F, 0xa436, 0xb886,
+        0xa438, 0xffff, 0xa436, 0xb888, 0xa438, 0xffff, 0xa436, 0xb88a,
+        0xa438, 0xffff, 0xa436, 0xb88c, 0xa438, 0xffff, 0xa436, 0xb838,
+        0xa438, 0x000f, 0xb820, 0x0010, 0xa436, 0x0000, 0xa438, 0x0000,
+        0xB82E, 0x0000, 0xa436, 0x8023, 0xa438, 0x0000, 0xa436, 0x801E,
+        0xa438, 0x0014, 0xB820, 0x0000, 0xFFFF, 0xFFFF
 };
 
 static const u16  phy_mcu_ram_code_8125d_2_2[] = {
@@ -12773,8 +13133,8 @@ static const u16 phy_mcu_ram_code_8125cp_1_1[] = {
         0xa436, 0xA014, 0xa438, 0x1800, 0xa438, 0x8010, 0xa438, 0x1800,
         0xa438, 0x801b, 0xa438, 0x1800, 0xa438, 0x802b, 0xa438, 0x1800,
         0xa438, 0x8031, 0xa438, 0x1800, 0xa438, 0x8037, 0xa438, 0x1800,
-        0xa438, 0x8037, 0xa438, 0x1800, 0xa438, 0x8037, 0xa438, 0x1800,
-        0xa438, 0x8037, 0xa438, 0x800a, 0xa438, 0x8530, 0xa438, 0x0c03,
+        0xa438, 0x8039, 0xa438, 0x1800, 0xa438, 0x8039, 0xa438, 0x1800,
+        0xa438, 0x8039, 0xa438, 0x800a, 0xa438, 0x8530, 0xa438, 0x0c03,
         0xa438, 0x1502, 0xa438, 0x8d10, 0xa438, 0x9503, 0xa438, 0xd700,
         0xa438, 0x6050, 0xa438, 0xaa20, 0xa438, 0x1800, 0xa438, 0x0d53,
         0xa438, 0xd707, 0xa438, 0x40f6, 0xa438, 0x8901, 0xa438, 0xd704,
@@ -12784,24 +13144,62 @@ static const u16 phy_mcu_ram_code_8125cp_1_1[] = {
         0xa438, 0xd700, 0xa438, 0x4063, 0xa438, 0x1800, 0xa438, 0x0d15,
         0xa438, 0x1800, 0xa438, 0x0d18, 0xa438, 0xd700, 0xa438, 0x6063,
         0xa438, 0x1800, 0xa438, 0x0ca6, 0xa438, 0x1800, 0xa438, 0x0ca7,
-        0xa436, 0xA10E, 0xa438, 0xffff, 0xa436, 0xA10C, 0xa438, 0xffff,
-        0xa436, 0xA10A, 0xa438, 0xffff, 0xa436, 0xA108, 0xa438, 0xffff,
-        0xa436, 0xA106, 0xa438, 0x0ca2, 0xa436, 0xA104, 0xa438, 0x0d13,
-        0xa436, 0xA102, 0xa438, 0x0dbf, 0xa436, 0xA100, 0xa438, 0x0d52,
-        0xa436, 0xA110, 0xa438, 0x000f, 0xa436, 0xb87c, 0xa438, 0x85bd,
-        0xa436, 0xb87e, 0xa438, 0xaf85, 0xa438, 0xd5af, 0xa438, 0x85fb,
-        0xa438, 0xaf85, 0xa438, 0xfbaf, 0xa438, 0x85fb, 0xa438, 0xaf85,
-        0xa438, 0xfbaf, 0xa438, 0x85fb, 0xa438, 0xaf85, 0xa438, 0xfbaf,
-        0xa438, 0x85fb, 0xa438, 0xac28, 0xa438, 0x0bd4, 0xa438, 0x0294,
-        0xa438, 0xbf85, 0xa438, 0xf802, 0xa438, 0x61c2, 0xa438, 0xae09,
-        0xa438, 0xd414, 0xa438, 0x50bf, 0xa438, 0x85f8, 0xa438, 0x0261,
-        0xa438, 0xc2bf, 0xa438, 0x60de, 0xa438, 0x0261, 0xa438, 0xe1bf,
-        0xa438, 0x80cf, 0xa438, 0xaf24, 0xa438, 0xe8f0, 0xa438, 0xac52,
-        0xa436, 0xb85e, 0xa438, 0x24e5, 0xa436, 0xb860, 0xa438, 0xffff,
-        0xa436, 0xb862, 0xa438, 0xffff, 0xa436, 0xb864, 0xa438, 0xffff,
-        0xa436, 0xb886, 0xa438, 0xffff, 0xa436, 0xb888, 0xa438, 0xffff,
-        0xa436, 0xb88a, 0xa438, 0xffff, 0xa436, 0xb88c, 0xa438, 0xffff,
-        0xa436, 0xb838, 0xa438, 0x0001, 0xb820, 0x0010, 0xB82E, 0x0000,
+        0xa438, 0x1800, 0xa438, 0x0c60, 0xa436, 0xA10E, 0xa438, 0xffff,
+        0xa436, 0xA10C, 0xa438, 0xffff, 0xa436, 0xA10A, 0xa438, 0xffff,
+        0xa436, 0xA108, 0xa438, 0x0c5c, 0xa436, 0xA106, 0xa438, 0x0ca2,
+        0xa436, 0xA104, 0xa438, 0x0d13, 0xa436, 0xA102, 0xa438, 0x0dbf,
+        0xa436, 0xA100, 0xa438, 0x0d52, 0xa436, 0xA110, 0xa438, 0x001f,
+        0xa436, 0xb87c, 0xa438, 0x85bd, 0xa436, 0xb87e, 0xa438, 0xaf85,
+        0xa438, 0xd5af, 0xa438, 0x85fb, 0xa438, 0xaf86, 0xa438, 0x24af,
+        0xa438, 0x8624, 0xa438, 0xaf86, 0xa438, 0x24af, 0xa438, 0x8624,
+        0xa438, 0xaf86, 0xa438, 0x24af, 0xa438, 0x8624, 0xa438, 0xac28,
+        0xa438, 0x0bd4, 0xa438, 0x0294, 0xa438, 0xbf85, 0xa438, 0xf802,
+        0xa438, 0x61c2, 0xa438, 0xae09, 0xa438, 0xd414, 0xa438, 0x50bf,
+        0xa438, 0x85f8, 0xa438, 0x0261, 0xa438, 0xc2bf, 0xa438, 0x60de,
+        0xa438, 0x0261, 0xa438, 0xe1bf, 0xa438, 0x80cf, 0xa438, 0xaf24,
+        0xa438, 0xe8f0, 0xa438, 0xac52, 0xa438, 0xef79, 0xa438, 0xf705,
+        0xa438, 0xeeff, 0xa438, 0xd200, 0xa438, 0xbf86, 0xa438, 0x22d7,
+        0xa438, 0xc201, 0xa438, 0x87d4, 0xa438, 0x0001, 0xa438, 0x025a,
+        0xa438, 0x0abf, 0xa438, 0x8623, 0xa438, 0xd7c2, 0xa438, 0xcc17,
+        0xa438, 0xd400, 0xa438, 0x0102, 0xa438, 0x5a0a, 0xa438, 0xf605,
+        0xa438, 0xaf33, 0xa438, 0x78ff, 0xa438, 0xff00, 0xa436, 0xb85e,
+        0xa438, 0x24e5, 0xa436, 0xb860, 0xa438, 0x3376, 0xa436, 0xb862,
+        0xa438, 0xffff, 0xa436, 0xb864, 0xa438, 0xffff, 0xa436, 0xb886,
+        0xa438, 0xffff, 0xa436, 0xb888, 0xa438, 0xffff, 0xa436, 0xb88a,
+        0xa438, 0xffff, 0xa436, 0xb88c, 0xa438, 0xffff, 0xa436, 0xb838,
+        0xa438, 0x0003, 0xb820, 0x0010, 0xB82E, 0x0000, 0xa436, 0x8023,
+        0xa438, 0x0000, 0xB820, 0x0000, 0xFFFF, 0xFFFF
+};
+
+static const u16 phy_mcu_ram_code_9151a_1_1[] = {
+        0xa436, 0x8023, 0xa438, 0x5100, 0xa436, 0xB82E, 0xa438, 0x0001,
+        0xb820, 0x0090, 0xa436, 0xA016, 0xa438, 0x0020, 0xa436, 0xA012,
+        0xa438, 0x0000, 0xa436, 0xA014, 0xa438, 0x1800, 0xa438, 0x8010,
+        0xa438, 0x1800, 0xa438, 0x8017, 0xa438, 0x1800, 0xa438, 0x8028,
+        0xa438, 0x1800, 0xa438, 0x8028, 0xa438, 0x1800, 0xa438, 0x8028,
+        0xa438, 0x1800, 0xa438, 0x8028, 0xa438, 0x1800, 0xa438, 0x8028,
+        0xa438, 0x1800, 0xa438, 0x8028, 0xa438, 0x8901, 0xa438, 0xd707,
+        0xa438, 0x4076, 0xa438, 0x1800, 0xa438, 0x1399, 0xa438, 0x1800,
+        0xa438, 0x139f, 0xa438, 0xa00a, 0xa438, 0x0c06, 0xa438, 0x0102,
+        0xa438, 0xa240, 0xa438, 0xa290, 0xa438, 0xa344, 0xa438, 0xab02,
+        0xa438, 0xa404, 0xa438, 0xd1c7, 0xa438, 0xd045, 0xa438, 0x1000,
+        0xa438, 0x125f, 0xa438, 0xd700, 0xa438, 0x5fbb, 0xa438, 0xa320,
+        0xa438, 0x1800, 0xa438, 0x0cc2, 0xa436, 0xA10E, 0xa438, 0xffff,
+        0xa436, 0xA10C, 0xa438, 0xffff, 0xa436, 0xA10A, 0xa438, 0xffff,
+        0xa436, 0xA108, 0xa438, 0xffff, 0xa436, 0xA106, 0xa438, 0xffff,
+        0xa436, 0xA104, 0xa438, 0xffff, 0xa436, 0xA102, 0xa438, 0x0cb4,
+        0xa436, 0xA100, 0xa438, 0x1398, 0xa436, 0xA110, 0xa438, 0x0003,
+        0xb820, 0x0010, 0xa436, 0x844e, 0xa438, 0xaf84, 0xa438, 0x66af,
+        0xa438, 0x847b, 0xa438, 0xaf84, 0xa438, 0x7baf, 0xa438, 0x847b,
+        0xa438, 0xaf84, 0xa438, 0x7baf, 0xa438, 0x847b, 0xa438, 0xaf84,
+        0xa438, 0x7baf, 0xa438, 0x847b, 0xa438, 0xd400, 0xa438, 0x04bf,
+        0xa438, 0x645d, 0xa438, 0x026a, 0xa438, 0x4cd4, 0xa438, 0x0004,
+        0xa438, 0xbf64, 0xa438, 0x6002, 0xa438, 0x6a4c, 0xa438, 0xaf61,
+        0xa438, 0x1600, 0xa436, 0xb818, 0xa438, 0x6110, 0xa436, 0xb81a,
+        0xa438, 0xffff, 0xa436, 0xb81c, 0xa438, 0xffff, 0xa436, 0xb81e,
+        0xa438, 0xffff, 0xa436, 0xb850, 0xa438, 0x03d1, 0xa436, 0xb852,
+        0xa438, 0xffff, 0xa436, 0xb878, 0xa438, 0xffff, 0xa436, 0xb884,
+        0xa438, 0xffff, 0xa436, 0xb832, 0xa438, 0x0001, 0xB82E, 0x0000,
         0xa436, 0x8023, 0xa438, 0x0000, 0xB820, 0x0000, 0xFFFF, 0xFFFF
 };
 
@@ -12990,6 +13388,26 @@ rtl8125_set_phy_mcu_8125cp_1(struct net_device *dev)
 }
 
 static void
+rtl8125_real_set_phy_mcu_9151a_1_1(struct net_device *dev)
+{
+        rtl8125_set_phy_mcu_ram_code(dev,
+                                     phy_mcu_ram_code_9151a_1_1,
+                                     ARRAY_SIZE(phy_mcu_ram_code_9151a_1_1));
+}
+
+static void
+rtl8125_set_phy_mcu_9151a_1(struct net_device *dev)
+{
+        struct rtl8125_private *tp = netdev_priv(dev);
+
+        rtl8125_set_phy_mcu_patch_request(tp);
+
+        rtl8125_real_set_phy_mcu_9151a_1_1(dev);
+
+        rtl8125_clear_phy_mcu_patch_request(tp);
+}
+
+static void
 rtl8125_init_hw_phy_mcu(struct net_device *dev)
 {
         struct rtl8125_private *tp = netdev_priv(dev);
@@ -13032,10 +13450,21 @@ rtl8125_init_hw_phy_mcu(struct net_device *dev)
                 rtl8125_set_phy_mcu_8125d_1(dev);
                 break;
         case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 rtl8125_set_phy_mcu_8125d_2(dev);
                 break;
         case CFG_METHOD_12:
                 rtl8125_set_phy_mcu_8125cp_1(dev);
+                break;
+        case CFG_METHOD_14:
+                rtl8125_set_phy_mcu_9151a_1(dev);
+                break;
+        case CFG_METHOD_15:
+                /* nothing to do */
+                break;
+        default:
                 break;
         }
 
@@ -13048,6 +13477,13 @@ rtl8125_init_hw_phy_mcu(struct net_device *dev)
 
         tp->HwHasWrRamCodeToMicroP = TRUE;
 }
+#else
+static void
+rtl8125_set_phy_mcu_8125d_1_efuse(struct net_device *dev)
+{
+        (void)dev;
+}
+
 #endif
 
 static void
@@ -13056,6 +13492,19 @@ rtl8125_enable_phy_aldps(struct rtl8125_private *tp)
         //enable aldps
         //GPHY OCP 0xA430 bit[2] = 0x1 (en_aldps)
         rtl8125_set_eth_phy_ocp_bit(tp, 0xA430, BIT_2);
+}
+
+static void
+rtl8125_tgphy_irq_mask_and_ack(struct rtl8125_private *tp)
+{
+        switch (tp->mcfg) {
+        case CFG_METHOD_12:
+                rtl8125_mdio_direct_write_phy_ocp(tp, 0xA4D2, 0x0000);
+                (void)rtl8125_mdio_direct_read_phy_ocp(tp, 0xA4D4);
+                break;
+        default:
+                break;
+        }
 }
 
 static void
@@ -13865,7 +14314,7 @@ rtl8125_hw_phy_config_8125b_2(struct net_device *dev)
 
 #ifdef ENABLE_LIB_SUPPORT
         /* disable phy speed down */
-        ClearEthPhyOcpBit(tp, 0xA442, BIT_3 | BIT_2);
+        rtl8125_clear_eth_phy_ocp_bit(tp, 0xA442, BIT_3 | BIT_2);
 #endif /* ENABLE_LIB_SUPPORT */
 
 
@@ -13954,6 +14403,9 @@ rtl8125_hw_phy_config_8125cp_1(struct net_device *dev)
 {
         struct rtl8125_private *tp = netdev_priv(dev);
 
+        rtl8125_tgphy_irq_mask_and_ack(tp);
+
+
         rtl8125_set_eth_phy_ocp_bit(tp, 0xA442, BIT_11);
 
 
@@ -13962,6 +14414,12 @@ rtl8125_hw_phy_config_8125cp_1(struct net_device *dev)
                                               0x007F,
                                               0x000B);
         rtl8125_set_eth_phy_ocp_bit(tp, 0xad78, BIT_4);
+
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xB87C, 0x807F);
+        rtl8125_clear_and_set_eth_phy_ocp_bit(tp,
+                                              0xB87E,
+                                              0xFF00,
+                                              0x5300);
 
 
         rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x81B8);
@@ -13972,6 +14430,63 @@ rtl8125_hw_phy_config_8125cp_1(struct net_device *dev)
         rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, 0x0104);
         rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x81D0);
         rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, 0x054D);
+
+
+        rtl8125_set_eth_phy_ocp_bit(tp, 0xA430, BIT_1 | BIT_0);
+        rtl8125_set_eth_phy_ocp_bit(tp, 0xA442, BIT_7);
+        rtl8125_clear_eth_phy_ocp_bit(tp, 0xA430, BIT_12);
+
+
+        if (aspm && HW_HAS_WRITE_PHY_MCU_RAM_CODE(tp))
+                rtl8125_enable_phy_aldps(tp);
+}
+
+static void
+rtl8125_hw_phy_config_9151a_1(struct net_device *dev)
+{
+        struct rtl8125_private *tp = netdev_priv(dev);
+
+        rtl8125_set_eth_phy_ocp_bit(tp, 0xA442, BIT_11);
+
+
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xB87C, 0x8079);
+        rtl8125_clear_and_set_eth_phy_ocp_bit(tp,
+                                              0xB87E,
+                                              0xFF00,
+                                              0x4400);
+        rtl8125_clear_and_set_eth_phy_ocp_bit(tp,
+                                              0xAC16,
+                                              0x00FF,
+                                              0x0001);
+        rtl8125_clear_and_set_eth_phy_ocp_bit(tp,
+                                              0xAD0E,
+                                              0x007F,
+                                              0x000D);
+
+
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x80B6);
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA438, 0xB6C3);
+
+
+        rtl8125_set_phy_mcu_patch_request(tp);
+
+        rtl8125_set_eth_phy_ocp_bit(tp, 0xA466, BIT_1);
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x837C);
+        rtl8125_clear_eth_phy_ocp_bit(tp, 0xA438, BIT_14);
+
+        rtl8125_clear_phy_mcu_patch_request(tp);
+
+
+        if (aspm && HW_HAS_WRITE_PHY_MCU_RAM_CODE(tp))
+                rtl8125_enable_phy_aldps(tp);
+}
+
+static void
+rtl8125_hw_phy_config_9151a_2(struct net_device *dev)
+{
+        struct rtl8125_private *tp = netdev_priv(dev);
+
+        rtl8125_set_eth_phy_ocp_bit(tp, 0xA442, BIT_11);
 
 
         if (aspm && HW_HAS_WRITE_PHY_MCU_RAM_CODE(tp))
@@ -14414,6 +14929,19 @@ rtl8125_hw_phy_config_8125d_2(struct net_device *dev)
         rtl8125_clear_eth_phy_ocp_bit(tp, 0xA586, BIT_10);
 
 
+        rtl8125_clear_eth_phy_ocp_bit(tp, 0xA4E0, BIT_15);
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x8155);
+        rtl8125_clear_and_set_eth_phy_ocp_bit(tp,
+                                              0xA438,
+                                              0xFF00,
+                                              0x0200);
+        rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x815C);
+        rtl8125_clear_and_set_eth_phy_ocp_bit(tp,
+                                              0xA438,
+                                              0xFF00,
+                                              0x0200);
+
+
         rtl8125_set_eth_phy_ocp_bit(tp, 0xA430, BIT_12 | BIT_0);
         rtl8125_set_eth_phy_ocp_bit(tp, 0xA442, BIT_7);
 
@@ -14468,10 +14996,21 @@ rtl8125_hw_phy_config(struct net_device *dev)
                 rtl8125_hw_phy_config_8125d_1(dev);
                 break;
         case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 rtl8125_hw_phy_config_8125d_2(dev);
                 break;
         case CFG_METHOD_12:
                 rtl8125_hw_phy_config_8125cp_1(dev);
+                break;
+        case CFG_METHOD_14:
+                rtl8125_hw_phy_config_9151a_1(dev);
+                break;
+        case CFG_METHOD_15:
+                rtl8125_hw_phy_config_9151a_2(dev);
+                break;
+        default:
                 break;
         }
 
@@ -14776,6 +15315,15 @@ rtl8125_init_software_variable(struct net_device *dev)
 #ifdef ENABLE_LIB_SUPPORT
         tp->ring_lib_enabled = 1;
 #endif
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                if (pdev->revision == 0x14 || pdev->revision == 0x1E)
+                        s5wol = 0;
+                break;
+        default:
+                break;
+        }
 
         switch (tp->mcfg) {
         case CFG_METHOD_2:
@@ -14787,6 +15335,7 @@ rtl8125_init_software_variable(struct net_device *dev)
         break;
         case CFG_METHOD_8:
         case CFG_METHOD_9:
+        case CFG_METHOD_12:
                 tp->HwSuppDashVer = 4;
                 break;
         default:
@@ -14827,6 +15376,11 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwPcieSNOffset = 0x168;
                 break;
         }
@@ -14865,10 +15419,19 @@ rtl8125_init_software_variable(struct net_device *dev)
                 case CFG_METHOD_9:
                 case CFG_METHOD_10:
                 case CFG_METHOD_11:
+                case CFG_METHOD_13:
+                case CFG_METHOD_16:
+                case CFG_METHOD_17:
                         tp->org_pci_offset_180 = rtl8125_csi_fun0_read_byte(tp, 0x210);
                         break;
                 case CFG_METHOD_12:
                         tp->org_pci_offset_180 = rtl8125_csi_fun0_read_byte(tp, 0x184);
+                        break;
+                case CFG_METHOD_14:
+                case CFG_METHOD_15:
+                        tp->org_pci_offset_180 = rtl8125_csi_fun0_read_byte(tp, 0x1A8);
+                        break;
+                default:
                         break;
                 }
         }
@@ -14888,6 +15451,10 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppMaxPhyLinkSpeed = 2500;
                 break;
         default:
@@ -14914,6 +15481,11 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_7:
         case CFG_METHOD_10:
         case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppMagicPktVer = WAKEUP_MAGIC_PACKET_V3;
                 break;
         default:
@@ -14927,6 +15499,10 @@ rtl8125_init_software_variable(struct net_device *dev)
                 tp->HwSuppEsdVer = 4;
                 break;
         case CFG_METHOD_10:
+        case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppEsdVer = 5;
                 break;
         default:
@@ -14956,6 +15532,11 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppD0SpeedUpVer = 2;
                 break;
         }
@@ -14976,6 +15557,11 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppTxNoCloseVer = 6;
                 break;
         }
@@ -15032,10 +15618,21 @@ rtl8125_init_software_variable(struct net_device *dev)
                 tp->sw_ram_code_ver = NIC_RAMCODE_VERSION_CFG_METHOD_10;
                 break;
         case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->sw_ram_code_ver = NIC_RAMCODE_VERSION_CFG_METHOD_11;
                 break;
         case CFG_METHOD_12:
                 tp->sw_ram_code_ver = NIC_RAMCODE_VERSION_CFG_METHOD_12;
+                break;
+        case CFG_METHOD_14:
+                tp->sw_ram_code_ver = NIC_RAMCODE_VERSION_CFG_METHOD_14;
+                break;
+        case CFG_METHOD_15:
+                tp->sw_ram_code_ver = NIC_RAMCODE_VERSION_CFG_METHOD_15;
+                break;
+        default:
                 break;
         }
 
@@ -15068,8 +15665,13 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppNumTxQueues = 2;
-                tp->HwSuppNumRxQueues = 4;
+                tp->HwSuppNumRxQueues = 8;
                 break;
         default:
                 tp->HwSuppNumTxQueues = 1;
@@ -15081,12 +15683,14 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_4:
         case CFG_METHOD_5:
         case CFG_METHOD_7:
-                /* mac ptp */
-                tp->HwSuppPtpVer = 1;
-                break;
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 /* phy ptp */
                 tp->HwSuppPtpVer = 3;
                 break;
@@ -15109,6 +15713,11 @@ rtl8125_init_software_variable(struct net_device *dev)
                 break;
         case CFG_METHOD_10:
         case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppIsrVer = 5;
                 break;
         case CFG_METHOD_12:
@@ -15146,6 +15755,11 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppRssVer = 5;
                 tp->HwSuppIndirTblEntries = 128;
                 break;
@@ -15158,10 +15772,8 @@ rtl8125_init_software_variable(struct net_device *dev)
                 tp->EnableRss = 1;
 #else
         if (tp->HwSuppRssVer > 0 && tp->HwCurrIsrVer > 1) {
-                u8 rss_queue_num = netif_get_num_default_rss_queues();
-                tp->num_rx_rings = (tp->HwSuppNumRxQueues > rss_queue_num)?
-                                   rss_queue_num : tp->HwSuppNumRxQueues;
-
+                u16 rss_queue_num = netif_get_num_default_rss_queues();
+                tp->num_rx_rings = min(tp->HwSuppNumRxQueues, rss_queue_num);
                 if (!(tp->num_rx_rings >= 2 && tp->irq_nvecs >= tp->num_rx_rings))
                         tp->num_rx_rings = 1;
 
@@ -15194,6 +15806,11 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppIntMitiVer = 6;
                 break;
         }
@@ -15214,6 +15831,11 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 timer_count_v2 /= 2;
                 break;
         }
@@ -15221,6 +15843,9 @@ rtl8125_init_software_variable(struct net_device *dev)
         switch (tp->mcfg) {
         case CFG_METHOD_10:
         case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->RequiredPfmPatch = TRUE;
                 break;
         }
@@ -15239,6 +15864,11 @@ rtl8125_init_software_variable(struct net_device *dev)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->HwSuppRxDescType = RX_DESC_RING_TYPE_4;
                 break;
         default:
@@ -15325,8 +15955,6 @@ rtl8125_init_software_variable(struct net_device *dev)
                 eee->tx_lpi_enabled = eee_enable;
                 eee->tx_lpi_timer = dev->mtu + ETH_HLEN + 0x20;
         }
-
-        tp->ptp_master_mode = enable_ptp_master_mode;
 
 #ifdef ENABLE_RSS_SUPPORT
         if (tp->EnableRss)
@@ -16115,6 +16743,7 @@ static int rtl8125_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
                                   void __user *data, int cmd)
 {
         struct rtl8125_private *tp = netdev_priv(dev);
+        struct ifreq ifrdata = { .ifr_data = data };
         int ret = 0;
 
         switch (cmd) {
@@ -16129,7 +16758,7 @@ static int rtl8125_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
                         break;
                 }
 
-                ret = rtl8125_dash_ioctl(dev, ifr);
+                ret = rtl8125_dash_ioctl(dev, &ifrdata);
                 break;
 #endif
 
@@ -16140,7 +16769,7 @@ static int rtl8125_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
                         break;
                 }
 
-                ret = rtl8125_realwow_ioctl(dev, ifr);
+                ret = rtl8125_realwow_ioctl(dev, &ifrdata);
                 break;
 #endif
 
@@ -16150,7 +16779,7 @@ static int rtl8125_siocdevprivate(struct net_device *dev, struct ifreq *ifr,
                         break;
                 }
 
-                ret = rtl8125_tool_ioctl(tp, ifr);
+                ret = rtl8125_tool_ioctl(tp, &ifrdata);
                 break;
 
         default:
@@ -16321,7 +16950,9 @@ rtl8125_init_board(struct pci_dev *pdev,
         tp->msg_enable = netif_msg_init(debug.msg_enable, R8125_MSG_DEFAULT);
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2,6,26)
-        if (!aspm)
+        if (aspm)
+                pci_disable_link_state(pdev, PCIE_LINK_STATE_L0S);
+        else
                 pci_disable_link_state(pdev, PCIE_LINK_STATE_L0S | PCIE_LINK_STATE_L1 |
                                        PCIE_LINK_STATE_CLKPM);
 #endif
@@ -16482,7 +17113,7 @@ rtl8125_test_phy_ocp_v4(struct rtl8125_private *tp)
         if ((val & 0x03) != 0x00) {
                 u32 wait_cnt = 0;
 
-                while ((val & 0x03) != 0x00 && wait_cnt < 5) {
+                while ((val & 0x03) != 0x00 && wait_cnt < 50) {
                         rtl8125_set_eth_phy_ocp_bit(tp, 0xBC02, 0x000C);
                         rtl8125_set_eth_phy_ocp_bit(tp, 0xBC04, 0x03FC);
                         rtl8125_set_eth_phy_ocp_bit(tp, 0xBC4C, 0x1F00);
@@ -16508,7 +17139,7 @@ rtl8125_test_phy_ocp_v4(struct rtl8125_private *tp)
 
         rtl8125_set_eth_phy_ocp_bit(tp, 0xA468, BIT_0);
 
-        rtl8125_wait_phy_state_ready(tp, HW_PHY_STATUS_LAN_ON, 500000);
+        rtl8125_wait_phy_state_ready(tp, HW_PHY_STATUS_LAN_ON, 100000);
 
         if (phy_fatal_err) {
                 rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x801C);
@@ -16554,7 +17185,11 @@ rtl8125_test_phy_ocp_v5(struct rtl8125_private *tp)
         if (val & 0x0F) {
                 u32 wait_cnt = 0;
 
-                while (val & 0x0F && wait_cnt < 5) {
+                while (val & 0x0F && wait_cnt < 50) {
+                        rtl8125_clear_and_set_eth_phy_ocp_bit(tp, 0xBC02, 0x0003, 0x0002);
+
+                        udelay(4);
+
                         rtl8125_set_eth_phy_ocp_bit(tp, 0xBC02, 0x000C);
                         rtl8125_set_eth_phy_ocp_bit(tp, 0xBC04, 0x03FC);
                         rtl8125_set_eth_phy_ocp_bit(tp, 0xBC4C, 0x1F00);
@@ -16571,6 +17206,10 @@ rtl8125_test_phy_ocp_v5(struct rtl8125_private *tp)
                         rtl8125_clear_eth_phy_ocp_bit(tp, 0xBC4C, 0x1F00);
                         rtl8125_clear_eth_phy_ocp_bit(tp, 0xBC04, 0x03FC);
                         rtl8125_clear_eth_phy_ocp_bit(tp, 0xBC02, 0x000C);
+
+                        udelay(4);
+
+                        rtl8125_clear_eth_phy_ocp_bit(tp, 0xBC02, 0x0003);
 
                         mdelay(100);
                         val = rtl8125_mdio_direct_read_phy_ocp(tp, 0xC404);
@@ -16589,7 +17228,7 @@ rtl8125_test_phy_ocp_v5(struct rtl8125_private *tp)
 
         rtl8125_clear_phy_ups_reg(tp->dev);
 
-        rtl8125_wait_phy_state_ready(tp, HW_PHY_STATUS_LAN_ON, 500000);
+        rtl8125_wait_phy_state_ready(tp, HW_PHY_STATUS_LAN_ON, 100000);
 
         if (phy_fatal_err) {
                 rtl8125_mdio_direct_write_phy_ocp(tp, 0xA436, 0x801C);
@@ -16760,17 +17399,17 @@ rtl8125_esd_checker(struct rtl8125_private *tp)
         }
 
         if (tp->HwPcieSNOffset > 0) {
-                pci_sn_l = rtl8125_csi_read(tp, tp->HwPcieSNOffset);
+                pci_sn_l = rtl8125_pci_config_read(tp, tp->HwPcieSNOffset);
                 if (pci_sn_l != tp->pci_cfg_space.pci_sn_l) {
                         printk(KERN_ERR "%s: pci_sn_l = 0x%08x, should be 0x%08x \n.", dev->name, pci_sn_l, tp->pci_cfg_space.pci_sn_l);
-                        rtl8125_csi_write(tp, tp->HwPcieSNOffset, tp->pci_cfg_space.pci_sn_l);
+                        rtl8125_pci_config_write(tp, tp->HwPcieSNOffset, tp->pci_cfg_space.pci_sn_l);
                         tp->esd_flag |= BIT_13;
                 }
 
-                pci_sn_h = rtl8125_csi_read(tp, tp->HwPcieSNOffset + 4);
+                pci_sn_h = rtl8125_pci_config_read(tp, tp->HwPcieSNOffset + 4);
                 if (pci_sn_h != tp->pci_cfg_space.pci_sn_h) {
                         printk(KERN_ERR "%s: pci_sn_h = 0x%08x, should be 0x%08x \n.", dev->name, pci_sn_h, tp->pci_cfg_space.pci_sn_h);
-                        rtl8125_csi_write(tp, tp->HwPcieSNOffset + 4, tp->pci_cfg_space.pci_sn_h);
+                        rtl8125_pci_config_write(tp, tp->HwPcieSNOffset + 4, tp->pci_cfg_space.pci_sn_h);
                         tp->esd_flag |= BIT_14;
                 }
         }
@@ -16914,6 +17553,11 @@ static int rtl8125_try_msi(struct rtl8125_private *tp)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 hw_supp_irq_nvecs = R8125_MAX_MSIX_VEC_8125D;
                 break;
         default:
@@ -16937,6 +17581,11 @@ static int rtl8125_try_msi(struct rtl8125_private *tp)
                 break;
         case CFG_METHOD_10:
         case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 tp->max_irq_nvecs = tp->hw_supp_irq_nvecs;
                 tp->min_irq_nvecs = R8125_MIN_MSIX_VEC_8125D;
                 break;
@@ -17001,6 +17650,21 @@ static int rtl8125_get_irq(struct pci_dev *pdev)
 #endif
 }
 
+#ifdef ENABLE_DASH_SUPPORT
+static u32
+rtl8125_get_dash_message_id(struct rtl8125_private *tp)
+{
+        switch (tp->HwCurrIsrVer) {
+        case 4:
+                return 31;
+        case 7:
+                return 48;
+        default:
+                return UINT_MAX;
+        }
+}
+#endif /* ENABLE_DASH_SUPPORT */
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5,11,0)
 static void
 rtl8125_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *stats)
@@ -17009,7 +17673,7 @@ rtl8125_get_stats64(struct net_device *dev, struct rtnl_link_stats64 *stats)
         struct rtl8125_counters *counters = tp->tally_vaddr;
         dma_addr_t paddr = tp->tally_paddr;
 
-        if (!counters)
+        if (!counters || test_bit(R8125_FLAG_SHUTDOWN, tp->task_flags))
                 return;
 
         netdev_stats_to_stats64(stats, &dev->stats);
@@ -17148,7 +17812,7 @@ static int rtl8125_poll_msix_ring(napi_ptr napi, napi_budget budget)
 
         if (work_done < work_to_do) {
 #ifdef ENABLE_DASH_SUPPORT
-                if (message_id == 31)
+                if (message_id == rtl8125_get_dash_message_id(tp))
                         if (rtl8125_check_dash_interrupt(tp))
                                 rtl8125_schedule_dash_work(tp);
 #endif
@@ -17565,7 +18229,7 @@ rtl8125_init_one(struct pci_dev *pdev,
         rtl8125_sysfs_init(dev);
 #endif /* ENABLE_R8125_SYSFS */
 
-        printk("%s", GPL_CLAIM);
+        printk(KERN_INFO "%s", GPL_CLAIM);
 
 out:
         return rc;
@@ -17601,9 +18265,6 @@ rtl8125_remove_one(struct pci_dev *pdev)
 
         rtl8125_cancel_all_schedule_work(tp);
 
-#ifdef  CONFIG_R8125_NAPI
-        rtl8125_del_napi(tp);
-#endif
         if (HW_DASH_SUPPORT_DASH(tp))
                 rtl8125_driver_stop(tp);
 
@@ -17614,6 +18275,9 @@ rtl8125_remove_one(struct pci_dev *pdev)
 #endif //ENABLE_R8125_SYSFS
 
         unregister_netdev(dev);
+#ifdef  CONFIG_R8125_NAPI
+        rtl8125_del_napi(tp);
+#endif
         rtl8125_disable_msi(pdev, tp);
 #ifdef ENABLE_R8125_PROCFS
         rtl8125_proc_remove(dev);
@@ -17670,6 +18334,11 @@ rtl8125_set_rms(struct rtl8125_private *tp, u16 rms)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 rms |= AcceppVlanPhys;
                 break;
         default:
@@ -17972,14 +18641,23 @@ _rtl8125_set_l1_l0s_entry_latency(struct rtl8125_private *tp, u8 setting)
         /*set PCI configuration space offset 0x70F to setting*/
         /*When the register offset of PCI configuration space larger than 0xff, use CSI to access it.*/
 
-        csi_tmp = rtl8125_csi_read(tp, 0x70c) & 0xc0ffffff;
-        rtl8125_csi_write(tp, 0x70c, csi_tmp | temp);
+        csi_tmp = rtl8125_pci_config_read(tp, 0x70c);
+        csi_tmp &= 0xc0ffffff;
+        rtl8125_pci_config_write(tp, 0x70c, csi_tmp | temp);
 }
 
 static void
 rtl8125_set_l1_l0s_entry_latency(struct rtl8125_private *tp)
 {
-        _rtl8125_set_l1_l0s_entry_latency(tp, 0x27);
+        switch (tp->mcfg) {
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+                /* nothing to do */
+                break;
+        default:
+                _rtl8125_set_l1_l0s_entry_latency(tp, 0x27);
+                break;
+        }
 }
 
 static void
@@ -18146,6 +18824,11 @@ rtl8125_get_l1off_cap_bits(struct rtl8125_private *tp)
         case CFG_METHOD_10:
         case CFG_METHOD_11:
         case CFG_METHOD_12:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 l1offCapBits |= (BIT_2 | BIT_3);
                 break;
         default:
@@ -18153,6 +18836,24 @@ rtl8125_get_l1off_cap_bits(struct rtl8125_private *tp)
         }
 
         return l1offCapBits;
+}
+
+static void
+rtl8125_set_rx_crc_drop(struct rtl8125_private *tp, bool enable)
+{
+        switch (tp->mcfg) {
+        case CFG_METHOD_8 ... CFG_METHOD_16:
+                /* nothing to do */
+                break;
+        default:
+                return;
+        }
+
+#define R8125_RX_CRC_DROP_EN BIT(0)
+        if (enable)
+                RTL_W8(tp, 0xd8, RTL_R8(tp, 0xd8) | R8125_RX_CRC_DROP_EN);
+        else
+                RTL_W8(tp, 0xd8, RTL_R8(tp, 0xd8) & ~R8125_RX_CRC_DROP_EN);
 }
 
 void
@@ -18283,10 +18984,20 @@ rtl8125_hw_config(struct net_device *dev)
                 break;
         }
 
-        if (tp->mcfg == CFG_METHOD_10 || tp->mcfg == CFG_METHOD_11)
+        switch (tp->mcfg) {
+        case CFG_METHOD_10:
+        case CFG_METHOD_11:
+        case CFG_METHOD_13:
+        case CFG_METHOD_14:
+        case CFG_METHOD_15:
+        case CFG_METHOD_16:
+        case CFG_METHOD_17:
                 rtl8125_mac_ocp_write(tp, 0xE0C0, 0x4403);
-        else
-                rtl8125_mac_ocp_write(tp, 0xE0C0, 0x4000);
+                break;
+        default:
+                rtl8125_mac_ocp_write(tp, 0xE0C0, 0x4400);
+                break;
+        }
 
         rtl8125_set_mac_ocp_bit(tp, 0xE052, (BIT_6 | BIT_5));
         rtl8125_clear_mac_ocp_bit(tp, 0xE052, BIT_3 | BIT_7);
@@ -18307,18 +19018,21 @@ rtl8125_hw_config(struct net_device *dev)
         mac_ocp_data |= 0x45F;
         rtl8125_mac_ocp_write(tp, 0xD430, mac_ocp_data);
 
-        //rtl8125_mac_ocp_write(tp, 0xE0C0, 0x4F87);
-        if (!tp->DASH)
-                RTL_W8(tp, 0xD0, RTL_R8(tp, 0xD0) | BIT_6 | BIT_7);
-        else
-                RTL_W8(tp, 0xD0, RTL_R8(tp, 0xD0) & ~(BIT_6 | BIT_7));
+        if (tp->DASH) {
+                RTL_W8(tp, 0xD0, RTL_R8(tp, 0xD0) & ~BIT_6);
+                RTL_W8(tp, 0xF2, RTL_R8(tp, 0xF2) & ~BIT_6);
+                RTL_W8(tp, 0xD0, RTL_R8(tp, 0xD0) & ~BIT_7);
+        } else {
+                RTL_W8(tp, 0xD0, RTL_R8(tp, 0xD0) | BIT_6);
+                RTL_W8(tp, 0xF2, RTL_R8(tp, 0xF2) | BIT_6);
+                RTL_W8(tp, 0xD0, RTL_R8(tp, 0xD0) | BIT_7);
+        }
 
         if (tp->mcfg == CFG_METHOD_2 || tp->mcfg == CFG_METHOD_3 ||
             tp->mcfg == CFG_METHOD_6)
                 RTL_W8(tp, MCUCmd_reg, RTL_R8(tp, MCUCmd_reg) | BIT_0);
 
-        if (tp->mcfg != CFG_METHOD_10 && tp->mcfg != CFG_METHOD_11)
-                rtl8125_disable_eee_plus(tp);
+        rtl8125_disable_eee_plus(tp);
 
         mac_ocp_data = rtl8125_mac_ocp_read(tp, 0xEA1C);
         mac_ocp_data &= ~(BIT_2);
@@ -18336,6 +19050,8 @@ rtl8125_hw_config(struct net_device *dev)
                         RTL_W8(tp, 0xd8, RTL_R8(tp, 0xd8) &
                                ~EnableRxDescV4_0);
         }
+
+        rtl8125_set_rx_crc_drop(tp, false);
 
         if (tp->mcfg == CFG_METHOD_12) {
                 rtl8125_clear_mac_ocp_bit(tp, 0xE00C, BIT_12);
@@ -18381,6 +19097,14 @@ rtl8125_hw_config(struct net_device *dev)
         else
                 rtl8125_disable_pci_offset_180(tp);
 
+        switch (tp->mcfg) {
+        case CFG_METHOD_12:
+                rtl8125_set_pfm_patch(tp, 1);
+                break;
+        default:
+                break;
+        }
+
         if (tp->RequiredPfmPatch)
                 rtl8125_set_pfm_patch(tp, 0);
 
@@ -18413,8 +19137,8 @@ rtl8125_hw_config(struct net_device *dev)
                 pci_read_config_word(pdev, PCI_SUBSYSTEM_VENDOR_ID, &tp->pci_cfg_space.resv_0x2c_l);
                 pci_read_config_word(pdev, PCI_SUBSYSTEM_VENDOR_ID + 2, &tp->pci_cfg_space.resv_0x2c_h);
                 if (tp->HwPcieSNOffset > 0) {
-                        tp->pci_cfg_space.pci_sn_l = rtl8125_csi_read(tp, tp->HwPcieSNOffset);
-                        tp->pci_cfg_space.pci_sn_h = rtl8125_csi_read(tp, tp->HwPcieSNOffset + 4);
+                        tp->pci_cfg_space.pci_sn_l = rtl8125_pci_config_read(tp, tp->HwPcieSNOffset);
+                        tp->pci_cfg_space.pci_sn_h = rtl8125_pci_config_read(tp, tp->HwPcieSNOffset + 4);
                 }
 
                 tp->pci_cfg_is_read = 1;
@@ -18426,6 +19150,8 @@ rtl8125_hw_config(struct net_device *dev)
 #ifdef ENABLE_DASH_SUPPORT
         rtl8125_check_and_enable_dash_interrupt(tp);
 #endif
+
+        rtl8125_set_radm_fifo_prot(tp, 1);
 
         rtl8125_enable_aspm_clkreq_lock(tp, aspm ? 1 : 0);
 
@@ -19151,11 +19877,6 @@ _rtl8125_wait_for_quiescence(struct net_device *dev)
         rtl8125_disable_napi(tp);
 #endif//CONFIG_R8125_NAPI
 
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2,5,67)
-        /* Give a racing hard_start_xmit a few cycles to complete. */
-        synchronize_net();
-#endif
-
         rtl8125_irq_mask_and_ack(tp);
 
         rtl8125_wait_for_irq_complete(tp);
@@ -19497,30 +20218,6 @@ __be16 get_protocol(struct sk_buff *skb)
 #endif
 }
 
-static inline
-u8 rtl8125_get_l4_protocol(struct sk_buff *skb)
-{
-        int no = skb_network_offset(skb);
-        struct ipv6hdr *i6h, _i6h;
-        struct iphdr *ih, _ih;
-        u8 ip_protocol = IPPROTO_RAW;
-
-        switch (get_protocol(skb)) {
-        case  __constant_htons(ETH_P_IP):
-                ih = skb_header_pointer(skb, no, sizeof(_ih), &_ih);
-                if (ih)
-                        ip_protocol = ih->protocol;
-                break;
-        case  __constant_htons(ETH_P_IPV6):
-                i6h = skb_header_pointer(skb, no, sizeof(_i6h), &_i6h);
-                if (i6h)
-                        ip_protocol = i6h->nexthdr;
-                break;
-        }
-
-        return ip_protocol;
-}
-
 static bool rtl8125_skb_pad_with_len(struct sk_buff *skb, unsigned int len)
 {
         if (skb_padto(skb, len))
@@ -19573,51 +20270,111 @@ static bool rtl8125_require_pad_ptp_pkt(struct rtl8125_private *tp)
         }
 }
 
+static u8 *rtl8125_get_l4_header(struct sk_buff *skb, u8 *ip_protocol)
+{
+        unsigned char *tail = skb_tail_pointer(skb);
+        unsigned char *nh = skb_network_header(skb);
+        struct ipv6hdr *i6h;
+        struct iphdr *ih;
+        u8 version;
+
+        if (nh >= tail)
+                return NULL;
+
+        version = *nh >> 4;
+
+        if (version == 4) {
+                ih = (struct iphdr *)nh;
+
+                if (nh + sizeof(*ih) > tail)
+                        return NULL;
+
+                if (ih->protocol != IPPROTO_TCP &&
+                    ih->protocol != IPPROTO_UDP)
+                        return NULL;
+
+                if (nh + ih->ihl * 4 > tail)
+                        return NULL;
+
+                *ip_protocol = ih->protocol;
+
+                return nh + ih->ihl * 4;
+        }
+
+        if (version == 6) {
+                i6h = (struct ipv6hdr *)nh;
+
+                if (nh + sizeof(*i6h) > tail)
+                        return NULL;
+
+                if (i6h->nexthdr != IPPROTO_TCP &&
+                    i6h->nexthdr != IPPROTO_UDP)
+                        return NULL;
+
+                *ip_protocol = i6h->nexthdr;
+
+                return nh + sizeof(*i6h);
+        }
+
+        return NULL;
+}
+
 #define MIN_PATCH_LEN (47)
 static u32
 rtl8125_get_patch_pad_len(struct rtl8125_private *tp,
                           struct sk_buff *skb)
 {
-        u32 pad_len = 0;
         int trans_data_len;
-        u32 hdr_len;
-        u32 pkt_len = skb->len;
         u8 ip_protocol;
-        bool has_trans = skb_transport_header_was_set(skb);
+        bool has_trans;
+        u16 dest_port;
+        __be16 _dest;
+        __be16 *dest;
+        u32 pad_len;
+        u32 pkt_len;
+        u32 hdr_len;
+        u8 *l4_hdr;
+
+        ip_protocol = IPPROTO_RAW;
+        pad_len = 0;
 
         if (!rtl8125_require_pad_ptp_pkt(tp))
                 goto no_padding;
 
+        pkt_len = skb->len;
+        has_trans = skb_transport_header_was_set(skb);
         if (!(has_trans && (pkt_len < 175))) //128 + MIN_PATCH_LEN
                 goto no_padding;
 
-        ip_protocol = rtl8125_get_l4_protocol(skb);
-        if (!(ip_protocol == IPPROTO_TCP || ip_protocol == IPPROTO_UDP))
+        l4_hdr = rtl8125_get_l4_header(skb, &ip_protocol);
+        if (!l4_hdr)
                 goto no_padding;
 
-        trans_data_len = pkt_len -
-                         (skb->transport_header -
-                          skb_headroom(skb));
-        if (ip_protocol == IPPROTO_UDP) {
-                if (trans_data_len > 3 && trans_data_len < MIN_PATCH_LEN) {
-                        u16 dest_port = 0;
+        trans_data_len = skb_tail_pointer(skb) - l4_hdr;
+        if (!(trans_data_len > 3 && trans_data_len < MIN_PATCH_LEN))
+                goto check_issue2;
 
-                        skb_copy_bits(skb, skb->transport_header - skb_headroom(skb) + 2, &dest_port, 2);
-                        dest_port = ntohs(dest_port);
+        dest = skb_header_pointer(skb, l4_hdr - skb->data +
+                                  offsetof(struct udphdr, dest),
+                                  sizeof(_dest), &_dest);
+        if (!dest)
+                goto check_issue2;
 
-                        if (dest_port == 0x13f ||
-                            dest_port == 0x140) {
-                                pad_len = MIN_PATCH_LEN - trans_data_len;
-                                goto out;
-                        }
-                }
+        dest_port = ntohs(*dest);
+        if (dest_port == 0x13f || dest_port == 0x140) {
+                pad_len = MIN_PATCH_LEN - trans_data_len;
+
+                goto out;
         }
 
-        hdr_len = 0;
+check_issue2:
         if (ip_protocol == IPPROTO_TCP)
                 hdr_len = 20;
         else if (ip_protocol == IPPROTO_UDP)
                 hdr_len = 8;
+        else
+                hdr_len = 0;
+
         if (trans_data_len < hdr_len)
                 pad_len = hdr_len - trans_data_len;
 
@@ -19628,7 +20385,6 @@ out:
         return pad_len;
 
 no_padding:
-
         return 0;
 }
 
@@ -19992,6 +20748,12 @@ err_stop:
         goto out;
 }
 
+static void
+rtl8125_desc_quirk(struct rtl8125_private *tp)
+{
+        RTL_R8(tp, tp->imr_reg[0]);
+}
+
 /* recycle tx no close desc*/
 static int
 rtl8125_tx_interrupt_noclose(struct rtl8125_tx_ring *ring, int budget)
@@ -20061,6 +20823,7 @@ rtl8125_tx_interrupt_close(struct rtl8125_tx_ring *ring, int budget)
         struct net_device *dev = tp->dev;
         unsigned int dirty_tx, tx_left;
         unsigned int count = 0;
+        u32 status;
 
         dirty_tx = ring->dirty_tx;
         tx_left = READ_ONCE(ring->cur_tx) - dirty_tx;
@@ -20069,8 +20832,18 @@ rtl8125_tx_interrupt_close(struct rtl8125_tx_ring *ring, int budget)
                 unsigned int entry = dirty_tx % ring->num_tx_desc;
                 struct ring_info *tx_skb = ring->tx_skb + entry;
 
-                if (le32_to_cpu(READ_ONCE(ring->TxDescArray[entry].opts1)) & DescOwn)
-                        break;
+                status = le32_to_cpu(READ_ONCE(ring->TxDescArray[entry].opts1));
+                if (status & DescOwn) {
+                        if (!tp->recheck_desc_ownbit)
+                                break;
+
+                        tp->recheck_desc_ownbit = FALSE;
+
+                        rtl8125_desc_quirk(tp);
+                        status = le32_to_cpu(READ_ONCE(ring->TxDescArray[entry].opts1));
+                        if (status & DescOwn)
+                                break;
+                }
 
                 rtl8125_unmap_tx_skb(tp->pci_dev,
                                      tx_skb,
@@ -20475,10 +21248,6 @@ rtl8125_rx_interrupt(struct net_device *dev,
         rx_left = rtl8125_rx_quota(rx_left, (u32)rx_quota);
 
         for (; rx_left > 0; rx_left--, cur_rx++) {
-#ifdef ENABLE_PTP_SUPPORT
-                u8 desc_type = RXDESC_TYPE_NORMAL;
-                struct RxDescV3 ptp_desc;
-#endif //ENABLE_PTP_SUPPORT
 #ifndef ENABLE_PAGE_REUSE
                 const void *rx_buf;
 #endif //!ENABLE_PAGE_REUSE
@@ -20488,7 +21257,12 @@ rtl8125_rx_interrupt(struct net_device *dev,
                 desc = rtl8125_get_rxdesc(tp, ring->RxDescArray, entry);
                 status = le32_to_cpu(rtl8125_rx_desc_opts1(tp, desc));
                 if (status & DescOwn) {
-                        RTL_R8(tp, tp->imr_reg[0]);
+                        if (!tp->recheck_desc_ownbit)
+                                break;
+
+                        tp->recheck_desc_ownbit = FALSE;
+
+                        rtl8125_desc_quirk(tp);
                         status = le32_to_cpu(rtl8125_rx_desc_opts1(tp, desc));
                         if (status & DescOwn)
                                 break;
@@ -20553,58 +21327,6 @@ rtl8125_rx_interrupt(struct net_device *dev,
                         goto drop_packet;
 #endif //!ENABLE_RX_PACKET_FRAGMENT || !ENABLE_PAGE_REUSE
 
-#ifdef ENABLE_PTP_SUPPORT
-                if (tp->HwSuppPtpVer == 1) {
-                        desc_type = rtl8125_rx_desc_type(status);
-                        if (desc_type == RXDESC_TYPE_NEXT && rx_left > 0) {
-                                u32 status_next;
-                                struct RxDescV3 *desc_next;
-                                unsigned int entry_next;
-
-                                cur_rx++;
-                                rx_left--;
-                                entry_next = cur_rx % ring->num_rx_desc;
-                                desc_next = (struct RxDescV3 *)rtl8125_get_rxdesc(tp, ring->RxDescArray, entry_next);
-                                status_next = le32_to_cpu(desc_next->RxDescNormalDDWord4.opts1);
-                                if (unlikely(status_next & DescOwn)) {
-                                        udelay(1);
-                                        status_next = le32_to_cpu(desc_next->RxDescNormalDDWord4.opts1);
-                                        if (unlikely(status_next & DescOwn)) {
-                                                if (netif_msg_rx_err(tp)) {
-                                                        printk(KERN_ERR
-                                                               "%s: Rx Next Desc ERROR. status = %08x\n",
-                                                               dev->name, status_next);
-                                                }
-                                                rtl8125_set_desc_dma_addr(tp, (struct RxDesc *)desc_next,
-                                                                          ring->RxDescPhyAddr[entry_next]);
-                                                wmb();
-                                                rtl8125_mark_to_asic(tp, (struct RxDesc *)desc_next, tp->rx_buf_sz);
-                                                goto drop_packet;
-                                        }
-                                }
-
-                                rmb();
-
-                                desc_type = rtl8125_rx_desc_type(status_next);
-                                if (desc_type == RXDESC_TYPE_PTP) {
-                                        ptp_desc = *desc_next;
-                                        rmb();
-                                        rtl8125_set_desc_dma_addr(tp, (struct RxDesc *)desc_next,
-                                                                  ring->RxDescPhyAddr[entry_next]);
-                                        wmb();
-                                        rtl8125_mark_to_asic(tp, (struct RxDesc *)desc_next, tp->rx_buf_sz);
-                                } else {
-                                        WARN_ON(1);
-                                        rtl8125_set_desc_dma_addr(tp, (struct RxDesc *)desc_next,
-                                                                  ring->RxDescPhyAddr[entry_next]);
-                                        wmb();
-                                        rtl8125_mark_to_asic(tp, (struct RxDesc *)desc_next, tp->rx_buf_sz);
-                                        goto drop_packet;
-                                }
-                        } else
-                                WARN_ON(desc_type != RXDESC_TYPE_NORMAL);
-                }
-#endif
 #ifdef ENABLE_PAGE_REUSE
                 rxb = &ring->rx_buffer[entry];
                 skb = rxb->skb;
@@ -20628,14 +21350,15 @@ rtl8125_rx_interrupt(struct net_device *dev,
                         skb_add_rx_frag(skb, skb_shinfo(skb)->nr_frags, rxb->page,
                                         rxb->page_offset, pkt_size, tp->rx_buf_page_size / 2);
 
-                //recycle desc
-                rtl8125_put_rx_buffer(tp, ring, cur_rx, rxb);
-
                 dma_sync_single_range_for_cpu(tp_to_dev(tp),
                                               rxb->dma,
                                               rxb->page_offset,
                                               tp->rx_buf_sz,
                                               DMA_FROM_DEVICE);
+
+                //recycle desc
+                rtl8125_put_rx_buffer(tp, ring, cur_rx, rxb);
+
 #else //ENABLE_PAGE_REUSE
                 skb = RTL_ALLOC_SKB_INTR(&tp->r8125napi[ring->index].napi, pkt_size + R8125_RX_ALIGN);
                 if (!skb) {
@@ -20663,9 +21386,7 @@ rtl8125_rx_interrupt(struct net_device *dev,
 #endif //ENABLE_PAGE_REUSE
 
 #ifdef ENABLE_PTP_SUPPORT
-                if (tp->HwSuppPtpVer == 1 && desc_type == RXDESC_TYPE_PTP)
-                        rtl8125_rx_mac_ptp_pktstamp(tp, skb, &ptp_desc);
-                else if (tp->HwSuppPtpVer == 3 && (tp->flags & RTL_FLAG_RX_HWTSTAMP_ENABLED))
+                if (tp->flags & RTL_FLAG_RX_HWTSTAMP_ENABLED)
                         rtl8125_rx_phy_ptp_timestamp(tp, skb);
 #endif // ENABLE_PTP_SUPPORT
 
@@ -20826,10 +21547,12 @@ static irqreturn_t rtl8125_interrupt(int irq, void *dev_instance)
                         rtl8125_schedule_linkchg_work(tp);
 
 #ifdef ENABLE_DASH_SUPPORT
-                if ((status & ISRIMR_V4_LAYER2_INTR_STS) &&
+                if ((status & ISRIMR_DASH_INTR_EN) &&
                     rtl8125_check_dash_interrupt(tp))
                         rtl8125_schedule_dash_work(tp);
 #endif
+
+                tp->recheck_desc_ownbit = TRUE;
 
 #ifdef CONFIG_R8125_NAPI
                 if (status & tp->intr_mask || tp->keep_intr_cnt-- > 0) {
@@ -20861,12 +21584,6 @@ static irqreturn_t rtl8125_interrupt(int irq, void *dev_instance)
 #else
                         rtl8125_rx_interrupt(dev, tp, &tp->rx_ring[0], budget);
 #endif	//LINUX_VERSION_CODE < KERNEL_VERSION(2,6,24)
-
-#ifdef ENABLE_DASH_SUPPORT
-                        if ((status & ISRIMR_V4_LAYER2_INTR_STS) &&
-                            rtl8125_check_dash_interrupt(tp))
-                                rtl8125_schedule_dash_work(tp);
-#endif
 
                         rtl8125_switch_to_timer_interrupt(tp);
                 } else {
@@ -20907,7 +21624,7 @@ static irqreturn_t rtl8125_interrupt_msix(int irq, void *dev_instance)
                 }
 
 #ifdef ENABLE_DASH_SUPPORT
-                if (message_id == 31) {
+                if (message_id == rtl8125_get_dash_message_id(tp)) {
                         if (rtl8125_check_dash_interrupt(tp))
                                 rtl8125_disable_hw_interrupt_v2(tp, message_id);
                         rtl8125_clear_hw_isr_v2(tp, message_id);
@@ -20917,19 +21634,18 @@ static irqreturn_t rtl8125_interrupt_msix(int irq, void *dev_instance)
                 }
 #endif
 
-#ifdef CONFIG_R8125_NAPI
-                if (likely(RTL_NETIF_RX_SCHEDULE_PREP(dev, &r8125napi->napi))) {
-                        rtl8125_disable_hw_interrupt_v2(tp, message_id);
-                        __RTL_NETIF_RX_SCHEDULE(dev, &r8125napi->napi);
-                } else if (netif_msg_intr(tp))
-                        printk(KERN_INFO "%s: interrupt message id %d in poll_msix\n",
-                               dev->name, message_id);
-                rtl8125_clear_hw_isr_v2(tp, message_id);
-#else
+                tp->recheck_desc_ownbit = TRUE;
+
                 rtl8125_disable_hw_interrupt_v2(tp, message_id);
 
                 rtl8125_clear_hw_isr_v2(tp, message_id);
-
+#ifdef CONFIG_R8125_NAPI
+                if (likely(RTL_NETIF_RX_SCHEDULE_PREP(dev, &r8125napi->napi)))
+                        __RTL_NETIF_RX_SCHEDULE(dev, &r8125napi->napi);
+                else if (netif_msg_intr(tp))
+                        printk(KERN_INFO "%s: interrupt message id %d in poll_msix\n",
+                               dev->name, message_id);
+#else
                 rtl8125_tx_interrupt_with_vector(tp, message_id, ~(u32)0);
 
                 if (message_id < tp->num_rx_rings) {
@@ -21020,7 +21736,11 @@ static void rtl8125_shutdown(struct pci_dev *pdev)
         struct net_device *dev = pci_get_drvdata(pdev);
         struct rtl8125_private *tp = netdev_priv(dev);
 
+        rtl8125_cancel_all_schedule_work(tp);
+
         rtnl_lock();
+
+        set_bit(R8125_FLAG_SHUTDOWN, tp->task_flags);
 
         if (HW_DASH_SUPPORT_DASH(tp))
                 rtl8125_driver_stop(tp);
@@ -21070,6 +21790,8 @@ rtl8125_suspend(struct pci_dev *pdev, pm_message_t state)
         u32 pci_pm_state = pci_choose_state(pdev, state);
 #endif
         rtnl_lock();
+
+        set_bit(R8125_FLAG_SUSPEND, tp->task_flags);
 
         if (!netif_running(dev))
                 goto out;
@@ -21158,6 +21880,8 @@ rtl8125_resume(struct device *device)
         u32 err;
 
         rtnl_lock();
+
+        clear_bit(R8125_FLAG_SUSPEND, tp->task_flags);
 
         err = pci_enable_device(pdev);
         if (err) {
