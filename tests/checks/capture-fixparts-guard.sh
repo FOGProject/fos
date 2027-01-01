@@ -21,7 +21,10 @@
 #      re-reads once (error if still GPT-MBR, no loop; continues if changed);
 #      captureautorepair=0 raises the GPT-MBR message with no fixparts.
 #   4. A handleError that returns still does not reach fixparts (opt-out).
-#   5. Edges: only the exact value "up" refuses; a missing sgdisk (127) refuses
+#   5. type=down with nombr=1 (one partition, fogproject#4683): fixparts never
+#      runs. A capture of one partition still repairs. gdisk gets an empty
+#      input, because it asks a question on a disk with both tables.
+#   6. Edges: only the exact value "up" refuses; a missing sgdisk (127) refuses
 #      on a capture; sgdisk rc 0 on an MBR disk is unchanged.
 #
 # Mechanism mirrors tests/checks/move-partition.sh: source a sandbox copy of
@@ -67,6 +70,10 @@ STUB
 cat > "$STUBBIN/gdisk" <<'STUB'
 #!/bin/bash
 cat "$FAKE_GDISK"
+if [[ -n $FAKE_GDISK_ASKS ]]; then
+    read -r -t 2 answer
+    [[ $? -gt 128 ]] && echo waited >> "$SANDBOX/gdisk.waited"
+fi
 STUB
 # fixparts double: records every call.
 cat > "$STUBBIN/fixparts" <<'STUB'
@@ -155,6 +162,18 @@ for fn in getPartitionTableType hasHybridMBR hasGPT; do
     run_case "deploy, damaged table: $fn runs fixparts once" 2 gdisk.hybrid down "$fn" repair
     run_case "mode task (type empty), damaged table: $fn runs fixparts" 2 gdisk.hybrid "" "$fn" repair
     run_case "capture, healthy table: $fn runs nothing" 0 gdisk.hybrid up "$fn" none
+done
+for fn in getPartitionTableType hasHybridMBR hasGPT; do
+    nombr=1
+    run_case "deploy of one partition, damaged table: $fn runs nothing" 2 gdisk.gptmbr down "$fn" none
+    run_case "capture of one partition, damaged table: $fn repairs once and warns" 2 gdisk.hybrid up "$fn" warn
+    rm -f "$SANDBOX/gdisk.waited"
+    FAKE_SGDISK_V_RC=2 FAKE_GDISK="$SANDBOX/gdisk.gptmbr"
+    export FAKE_SGDISK_V_RC FAKE_GDISK
+    ( type=down; export FAKE_GDISK_ASKS=1; "$fn" /dev/sda >/dev/null 2>&1 ) < <(exec sleep 5)
+    [[ ! -e $SANDBOX/gdisk.waited ]] && verdict "deploy of one partition: gdisk never waits for a key in $fn" ok \
+        || verdict "deploy of one partition: gdisk never waits for a key in $fn" bad "it waited"
+    nombr=""
 done
 run_case "UP is not a capture: fixparts runs" 2 gdisk.hybrid UP getPartitionTableType repair
 run_case "sgdisk missing (127) on a capture, captureautorepair=0, refuses" 127 gdisk.hybrid up getPartitionTableType refuse

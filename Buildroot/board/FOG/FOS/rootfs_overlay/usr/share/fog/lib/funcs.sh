@@ -10462,6 +10462,8 @@ runFixparts() {
     local disk="$1"
     local reason="${2:-sgdisk -v failed}"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # A deploy of one partition writes only that partition (fogproject#4683)
+    [[ $type == down && $nombr -eq 1 ]] && return 0
     local repairedcapture=0
     if [[ $type == up ]]; then
         # fos#283 follow-up: repairing the source disk during a capture is the
