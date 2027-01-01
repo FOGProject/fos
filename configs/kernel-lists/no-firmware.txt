@@ -1,0 +1,58 @@
+# Firmware that a driver asks for and FOS does not have, each with the reason
+# (fos#398).
+#
+#   <file or driver source> [<arch>,<arch>] <reason>
+#
+# The first word can be a pattern. Use the driver source for a driver that does not
+# name its file. Without an architecture the line is for all three.
+# kernel-lists.py check reads this. "Not in linux-firmware" also means: look again
+# at the next kernel update.
+
+# The driver works without the file
+bnx2x/*-7.13.21.0.fw The driver then takes 7.13.15.0, which FOS has.
+tigon/tg3.bin Only for the 5701 A0, a first sample.
+tigon/tg3_tso*.bin The driver then does not use TSO.
+e100/d101*_ucode.bin The card works without it, with more interrupts.
+cxgb4/t?fw.bin The card starts with the firmware in its flash.
+intel/ice/ddp/ice.pkg The card then runs in Safe Mode, with one queue. 1.4 MB.
+myri10ge_* The driver then uses the firmware that runs on the card.
+phanfw.bin The card starts with the firmware in its flash.
+isci/isci_firmware.bin The settings come from the BIOS of the computer.
+rtl_nic/rtl8157-1.fw Not in linux-firmware. The driver warns and goes on.
+rtl_nic/rtl8159-1.fw Not in linux-firmware. The driver warns and goes on.
+
+# Not in linux-firmware
+sun/cassini.bin Not in linux-firmware.
+tehuti/aqr105-tn40xx.cld Not in linux-firmware.
+drivers/scsi/aic94xx/aic94xx_seq.c aic94xx-seq.fw is not in linux-firmware, so an Adaptec 94xx does not start.
+
+# Too large for a rare card
+liquidio/* A Cavium LiquidIO does not start. 1.2 MB for each of four models.
+netronome/* A Netronome Agilio does not start. 3.2 MB for each of eleven models.
+
+# Boards that FOS does not support
+microchip/mscc_vsc85*.bin The network chip of switches with a device tree.
+drivers/net/phy/aquantia/aquantia_firmware.c Only for a board that names the file in its device tree. Other boards have it in flash.
+drivers/net/ethernet/marvell/octeontx2/af/rvu_npc.c Only for a profile that the user names.
+drivers/net/ethernet/mellanox/mlxsw/* Switches. Computers do not have this chip.
+
+# The file is for an update that a user starts, or is named elsewhere
+arch/x86/kernel/cpu/microcode/* Updates of the processor. The BIOS of the computer brings them.
+drivers/base/firmware_loader/* This is the loader itself.
+drivers/net/ethernet/broadcom/bnxt/bnxt_ethtool.c An update that a user starts.
+drivers/net/ethernet/brocade/bna/bnad_ethtool.c An update that a user starts.
+drivers/net/ethernet/brocade/bna/cna_fwimg.c bnad.c names the files.
+drivers/net/ethernet/chelsio/cxgb4/cxgb4_ethtool.c An update that a user starts.
+drivers/net/ethernet/emulex/benet/be_main.c An update that a user starts.
+drivers/net/ethernet/intel/i40e/i40e_ddp.c An update that a user starts.
+drivers/net/ethernet/mellanox/mlx5/core/en_ethtool.c An update that a user starts.
+drivers/net/ethernet/qlogic/netxen/netxen_nic_init.c The card starts with the firmware in its flash.
+drivers/net/ethernet/qlogic/qlcnic/qlcnic*_init.c The card starts with the firmware in its flash.
+drivers/net/ethernet/realtek/r8169_firmware.c r8169_main.c names the files.
+drivers/scsi/aic94xx/aic94xx_init.c An update that a user starts.
+drivers/scsi/ipr.c An update that a user starts.
+drivers/scsi/isci/probe_roms.c init.c names the file.
+drivers/scsi/libsas/sas_scsi_host.c Only for a card without an address of its own.
+drivers/scsi/pm8001/pm8001_ctl.c An update that a user starts.
+drivers/usb/typec/* Updates of a USB-C controller, which has its own firmware.
+drivers/mmc/host/vub300.c Only for SDIO cards. A memory card works without it.

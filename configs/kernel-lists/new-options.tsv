@@ -1,0 +1,112 @@
+# Made by kernel-lists.py. Do not edit.
+# kernel 7.3.11
+# compared with 6.18.65
+ARM64_ERRATUM_2738461	arch/arm64/Kconfig	Cortex-A715/Cortex-A720: workaround for AMEVCNTR00 incrementing incorrectly	ARM64_AMU_EXTN
+ARM64_ERRATUM_4311569	arch/arm64/Kconfig	SI L1: 4311569: workaround for premature CMO completion erratum
+ARM64_LSUI	arch/arm64/Kconfig	Support Unprivileged Load Store Instructions (LSUI)	AS_HAS_LSUI && !CPU_BIG_ENDIAN
+ARM64_MPAM	arch/arm64/Kconfig	Enable support for MPAM
+HISILICON_ERRATUM_162100125	arch/arm64/Kconfig	Hisilicon erratum 162100125
+NVIDIA_OLYMPUS_1027_ERRATUM	arch/arm64/Kconfig	NVIDIA Olympus: device store/load ordering erratum
+RENESAS_ERRATUM_GEN4GICITS1	arch/arm64/Kconfig	Renesas R-Car Gen4: GIC600 can not access physical addresses above 4 GiB
+ARCH_BST	arch/arm64/Kconfig.platforms	Black Sesame Technologies SoC Family
+X86_CPU_RESCTRL_INTEL_AET	arch/x86/Kconfig	Intel Application Energy Telemetry	X86_64 && X86_CPU_RESCTRL && CPU_SUP_INTEL && INTEL_PMT_TELEMETRY=y && INTEL_TPMI=y
+ACPI_APEI_GHES_NVIDIA	drivers/acpi/apei/Kconfig	NVIDIA GHES vendor record handler	ACPI_APEI_GHES
+DRIVER_SWNODE_KUNIT_TEST	drivers/base/test/Kconfig	KUnit Tests for software node fw_devlink links	KUNIT
+STM32_DBG_BUS	drivers/bus/Kconfig	OP-TEE based debug access bus	OPTEE && STM32_FIREWALL && ARCH_STM32 || COMPILE_TEST
+S390_CPUIDLE	drivers/cpuidle/Kconfig.s390	S390 CPU idle driver
+ARM_SDEI_NMI	drivers/firmware/Kconfig	SDEI-based cross-CPU NMI service (arm64)	ARM_SDE_INTERFACE
+QCOM_PAS	drivers/firmware/qcom/Kconfig	Qualcomm generic PAS interface driver
+QCOM_PAS_TEE	drivers/firmware/qcom/Kconfig	Qualcomm PAS TEE interface driver	TEE && !CPU_BIG_ENDIAN
+MSHV_VTL	drivers/hv/Kconfig	Microsoft Hyper-V VTL driver	X86_64 && HYPERV_VTL_MODE && HYPERV_VMBUS && TRANSPARENT_HUGEPAGE && !MTRR
+IOMMU_DEBUG_PAGEALLOC	drivers/iommu/Kconfig	Debug IOMMU mappings against page allocations	DEBUG_PAGEALLOC && IOMMU_API && PAGE_EXTENSION
+IOMMU_IO_PGTABLE_LPAE_KUNIT_TEST	drivers/iommu/Kconfig	KUnit tests for LPAE	IOMMU_IO_PGTABLE_LPAE && KUNIT
+VSI_IOMMU	drivers/iommu/Kconfig	Verisilicon IOMMU Support	(ARCH_ROCKCHIP && ARM64) || COMPILE_TEST
+AMD_IOMMU_IOMMUFD	drivers/iommu/amd/Kconfig	Enable IOMMUFD features for AMD IOMMU (EXPERIMENTAL)	IOMMUFD && AMD_IOMMU
+DEBUG_GENERIC_PT	drivers/iommu/generic_pt/Kconfig	Extra debugging checks for GENERIC_PT
+GENERIC_PT	drivers/iommu/generic_pt/Kconfig	Generic Radix Page Table
+IOMMU_PT	drivers/iommu/generic_pt/Kconfig	IOMMU Page Tables	IOMMU_SUPPORT && GENERIC_PT
+IOMMU_PT_AMDV1	drivers/iommu/generic_pt/Kconfig	IOMMU page table for 64-bit AMD IOMMU v1	!GENERIC_ATOMIC64 # for cmpxchg64
+IOMMU_PT_KUNIT_TEST	drivers/iommu/generic_pt/Kconfig	IOMMU Page Table KUnit Test	KUNIT && IOMMU_PT_AMDV1 || !IOMMU_PT_AMDV1 && IOMMU_PT_RISCV64 || !IOMMU_PT_RISCV64 && IOMMU_PT_X86_64 || !IOMMU_PT_X86_64 && IOMMU_PT_VTDSS || !IOMMU_PT_VTDSS
+IOMMU_PT_RISCV64	drivers/iommu/generic_pt/Kconfig	IOMMU page table for RISC-V 64 bit Sv57/Sv48/Sv39	!GENERIC_ATOMIC64 # for cmpxchg64
+IOMMU_PT_VTDSS	drivers/iommu/generic_pt/Kconfig	IOMMU page table for Intel VT-d Second Stage	!GENERIC_ATOMIC64 # for cmpxchg64
+IOMMU_PT_X86_64	drivers/iommu/generic_pt/Kconfig	IOMMU page table for x86 64-bit, 4/5 levels	!GENERIC_ATOMIC64 # for cmpxchg64
+ASPEED_AST2700_INTC	drivers/irqchip/Kconfig	ASPEED AST2700 Interrupt Controller support	OF && ARCH_ASPEED || COMPILE_TEST
+ASPEED_AST2700_INTC_TEST	drivers/irqchip/Kconfig	Tests for the ASPEED AST2700 Interrupt Controller	ASPEED_AST2700_INTC && KUNIT=y
+RENESAS_RZT2H_ICU	drivers/irqchip/Kconfig	Renesas RZ/{T2H,N2H} ICU support
+STARFIVE_JHB100_INTC	drivers/irqchip/Kconfig	StarFive JHB100 External Interrupt Controller	ARCH_STARFIVE || COMPILE_TEST
+DM_INLINECRYPT	drivers/md/Kconfig	Inline encryption target support	BLK_DEV_DM && (KEYS || KEYS=n) && BLK_INLINE_ENCRYPTION
+MFD_PF1550	drivers/mfd/Kconfig	NXP PF1550 PMIC Support	I2C=y && OF
+AMD_SBTSI	drivers/misc/amd-sbi/Kconfig	AMD side band TSI support	I3C_OR_I2C && ARM || ARM64 || COMPILE_TEST
+INTEL_SSEI	drivers/misc/issei/Kconfig	Intel Silicon Security Engine Interface	X86
+INTEL_SSEI_HW_HECI	drivers/misc/issei/Kconfig	Intel Silicon Security Engine Interface Hardware	X86 && PCI
+INTEL_MEI_CSC	drivers/misc/mei/Kconfig	Intel MEI CSC embedded device	INTEL_MEI_ME
+MMC_SDHCI_BST	drivers/mmc/host/Kconfig	SDHCI support for Black Sesame Technologies BST C1200 controller	ARCH_BST || COMPILE_TEST && MMC_SDHCI_PLTFM && OF
+MTD_VIRT_CONCAT	drivers/mtd/Kconfig	Virtual concatenated MTD devices	MTD_PARTITIONED_MASTER
+ADIN1140	drivers/net/ethernet/adi/Kconfig	Analog Devices ADIN1140 MAC-PHY	SPI
+ALIBABA_EEA	drivers/net/ethernet/alibaba/Kconfig	Alibaba Elastic Ethernet Adapter support	PCI_MSI && 64BIT
+NET_VENDOR_ALIBABA	drivers/net/ethernet/alibaba/Kconfig	Alibaba Devices
+IXD	drivers/net/ethernet/intel/ixd/Kconfig	Intel(R) Control Plane Function Support	PCI_MSI
+MGBE	drivers/net/ethernet/mucse/Kconfig	Mucse(R) 1GbE PCI Express adapters support	PCI
+NET_VENDOR_MUCSE	drivers/net/ethernet/mucse/Kconfig	Mucse devices
+SFC_CXL	drivers/net/ethernet/sfc/Kconfig	Solarflare SFC9100-family CXL support	SFC && CXL_MEM >= SFC
+DWMAC_EIC7700	drivers/net/ethernet/stmicro/stmmac/Kconfig	Support for Eswin eic7700 ethernet driver	OF && HAS_DMA && ARCH_ESWIN || COMPILE_TEST
+DWMAC_MOTORCOMM	drivers/net/ethernet/stmicro/stmmac/Kconfig	Motorcomm PCI DWMAC support	PCI
+DWMAC_NUVOTON	drivers/net/ethernet/stmicro/stmmac/Kconfig	Nuvoton MA35 dwmac support	OF && (ARCH_MA35 || COMPILE_TEST)
+DWMAC_SPACEMIT	drivers/net/ethernet/stmicro/stmmac/Kconfig	Spacemit dwmac support	OF && (ARCH_SPACEMIT || COMPILE_TEST)
+NET_VENDOR_ZTE	drivers/net/ethernet/zte/Kconfig	ZTE devices
+DINGHAI	drivers/net/ethernet/zte/dinghai/Kconfig	ZTE DingHai Ethernet driver	PCI
+DINGHAI_PF	drivers/net/ethernet/zte/dinghai/Kconfig	ZTE DingHai PF (Physical Function) driver
+MCTP_TRANSPORT_USBLIB	drivers/net/mctp/Kconfig	MCTP over USB common library	USB
+MCTP_TRANSPORT_USBLIB_TEST	drivers/net/mctp/Kconfig	MCTP usblib tests	MCTP_TRANSPORT_USBLIB=y && KUNIT=y
+MDIO_PIC64HPSC	drivers/net/mdio/Kconfig	PIC64-HPSC/HX MDIO interface support	ARCH_MICROCHIP || COMPILE_TEST && HAS_IOMEM && OF_MDIO
+ADIN1140_PHY	drivers/net/phy/Kconfig	Analog Devices ADIN1140 10BASE-T1S PHY
+AIR_AN8801_PHY	drivers/net/phy/Kconfig	Airoha AN8801 Gigabit PHY
+DAP8211R_PHY	drivers/net/phy/Kconfig	DAPU Telecom DAP8211R(I) Gigabit Ethernet PHY	OF
+MEDIATEK_FE_SOC_PHY	drivers/net/phy/mediatek/Kconfig	MediaTek SoC Fast Ethernet PHYs	SOC_MT7620 || COMPILE_TEST
+PSE_REALTEK_MCU_I2C	drivers/net/pse-pd/Kconfig	Realtek PSE MCU driver (I2C transport)	I2C
+PSE_REALTEK_MCU_UART	drivers/net/pse-pd/Kconfig	Realtek PSE MCU driver (UART transport)	SERIAL_DEV_BUS
+RAMDAX	drivers/nvdimm/Kconfig	Support persistent memory interfaces on RAM carveouts	X86_PMEM_LEGACY || OF || COMPILE_TEST
+NVME_AUTH_KUNIT_TEST	drivers/nvme/common/Kconfig	KUnit tests for NVMe authentication	KUNIT && NVME_AUTH
+NVME_TARGET_AUTH_DEBUG	drivers/nvme/target/Kconfig	NVMe over Fabrics In-band Authentication debug messages	NVME_TARGET_AUTH
+PCI_TSM	drivers/pci/Kconfig	PCI TSM: Device security protocol support
+PCIE_ASPEED	drivers/pci/controller/Kconfig	ASPEED PCIe controller	ARCH_ASPEED || COMPILE_TEST && OF && PCI_MSI
+PCIE_RENESAS_RZG3S_HOST	drivers/pci/controller/Kconfig	Renesas RZ/G3S PCIe host controller	ARCH_RENESAS || COMPILE_TEST
+PCIE_TEGRA264	drivers/pci/controller/Kconfig	NVIDIA Tegra264 PCIe controller	ARCH_TEGRA || COMPILE_TEST
+PCIE_CADENCE_DEBUGFS	drivers/pci/controller/cadence/Kconfig	Cadence PCIe debugfs entries	DEBUG_FS && PCIE_CADENCE_HOST || PCIE_CADENCE_EP
+PCI_SKY1_HOST	drivers/pci/controller/cadence/Kconfig	CIX SKY1 PCIe controller (host mode)	OF && (ARCH_CIX || COMPILE_TEST)
+PCIE_ANDES_QILAI	drivers/pci/controller/dwc/Kconfig	Andes QiLai PCIe controller	ARCH_ANDES || COMPILE_TEST && PCI_MSI
+PCIE_ESWIN	drivers/pci/controller/dwc/Kconfig	ESWIN PCIe controller	ARCH_ESWIN || COMPILE_TEST && PCI_MSI
+PCIE_NXP_S32G	drivers/pci/controller/dwc/Kconfig	NXP S32G PCIe controller (host mode)	ARCH_S32 || COMPILE_TEST
+PCIE_SPACEMIT_K1	drivers/pci/controller/dwc/Kconfig	SpacemiT K1 PCIe controller (host mode)	ARCH_SPACEMIT || COMPILE_TEST && HAS_IOMEM
+PCIE_ULTRARISC	drivers/pci/controller/dwc/Kconfig	UltraRISC PCIe host controller	ARCH_ULTRARISC || COMPILE_TEST
+PCI_PWRCTRL_GENERIC	drivers/pci/pwrctrl/Kconfig	Generic PCI Power Control driver for PCI slots and endpoints
+PCI_PWRCTRL_TC9563	drivers/pci/pwrctrl/Kconfig	PCI Power Control driver for TC9563 PCIe switch	I2C
+EC_QCOM_HAMOA	drivers/platform/arm64/Kconfig	Embedded Controller driver for Qualcomm Hamoa/Glymur reference devices	ARCH_QCOM || COMPILE_TEST && I2C && THERMAL || THERMAL=n
+ACPI_WMI_MARSHALLING_KUNIT_TEST	drivers/platform/wmi/tests/Kconfig	KUnit Test for ACPI-WMI marshalling	KUNIT
+ACPI_WMI_STRING_KUNIT_TEST	drivers/platform/wmi/tests/Kconfig	KUnit Test for ACPI-WMI string conversion	KUNIT
+ASUS_ARMOURY	drivers/platform/x86/Kconfig	ASUS Armoury driver	ASUS_WMI
+ASUS_WMI_DEPRECATED_ATTRS	drivers/platform/x86/Kconfig	BIOS option support in WMI platform (DEPRECATED)	ASUS_WMI
+AYANEO_EC	drivers/platform/x86/Kconfig	Ayaneo EC platform control	DMI && ACPI_EC && ACPI_BATTERY && HWMON
+BITLAND_MIFS_WMI	drivers/platform/x86/Kconfig	Bitland MIFS (MiInterface) WMI driver	ACPI_WMI && HWMON && INPUT && LEDS_CLASS && POWER_SUPPLY
+AMD_HALO_LED	drivers/platform/x86/amd/Kconfig	AMD Halo Box RGB LED Driver	ACPI_WMI && LEDS_CLASS_MULTICOLOR
+AMD_PMF_UTIL_SUPPORT	drivers/platform/x86/amd/pmf/Kconfig	AMD PMF Util layer support	AMD_PMF
+DELL_DW5826E_RESET	drivers/platform/x86/dell/Kconfig	Dell DW5826e PLDR reset support	ACPI
+INTEL_EHL_PSE_IO	drivers/platform/x86/intel/Kconfig	Intel Elkhart Lake PSE I/O driver	PCI
+LENOVO_YB9_KBDOCK	drivers/platform/x86/lenovo/Kconfig	Lenovo Yoga Book 9 keyboard dock detection	ACPI_WMI && DMI && INPUT
+UNIWILL_LAPTOP	drivers/platform/x86/uniwill/Kconfig	Uniwill Laptop Extras	ACPI && ACPI_WMI && ACPI_BATTERY && HWMON && INPUT && LEDS_CLASS_MULTICOLOR && DMI
+X86_PLATFORM_DRIVERS_UNIWILL	drivers/platform/x86/uniwill/Kconfig	Uniwill X86 Platform Specific Device Drivers	X86_PLATFORM_DEVICES
+SCSI_LEAPRAID	drivers/scsi/leapraid/Kconfig	LeapIO RAID Adapter	PCI && SCSI
+APPLE_PMGR_MISC	drivers/soc/apple/Kconfig	Apple SoC PMGR miscellaneous support	PM
+POLARFIRE_SOC_IRQ_MUX	drivers/soc/microchip/Kconfig	Microchip PolarFire SoC's GPIO IRQ Mux	ARCH_MICROCHIP
+POLARFIRE_SOC_SYSCONS	drivers/soc/microchip/Kconfig	PolarFire SoC (MPFS) syscon drivers	ARCH_MICROCHIP
+QCOM_SOC	drivers/soc/qcom/Kconfig	Qualcomm SoC drivers	ARCH_QCOM || COMPILE_TEST
+ARCH_R9A08G046	drivers/soc/renesas/Kconfig	ARM64 Platform support for R9A08G046 (RZ/G3L)
+RCAR_MFIS	drivers/soc/renesas/Kconfig	Renesas R-Car MFIS driver	ARCH_RENESAS || COMPILE_TEST && MAILBOX
+RZN1_IRQMUX	drivers/soc/renesas/Kconfig	Renesas RZ/N1 GPIO IRQ multiplexer support
+SYSC_R9A08G046	drivers/soc/renesas/Kconfig	Renesas System controller support for R9A08G046 (RZ/G3L)
+ARCH_TEGRA_238_SOC	drivers/soc/tegra/Kconfig	NVIDIA Tegra238 SoC	!CPU_BIG_ENDIAN
+USB4_STREAM	drivers/thunderbolt/Kconfig	Stream data over Thunderbolt/USB4 cable	USB4_CONFIGFS
+SCSI_UFS_AMD_VERSAL2	drivers/ufs/host/Kconfig	AMD Versal Gen 2 UFS controller platform driver	SCSI_UFSHCD_PLATFORM && (ARCH_ZYNQMP || COMPILE_TEST)
+USB_DWC3_APPLE	drivers/usb/dwc3/Kconfig	Apple Silicon DWC3 Platform Driver	OF && ARCH_APPLE
+USB_DWC3_GOOGLE	drivers/usb/dwc3/Kconfig	Google Platform
+USB_DWC3_IMX	drivers/usb/dwc3/Kconfig	NXP iMX Platform	OF && COMMON_CLK && (ARCH_MXC && ARM64) || COMPILE_TEST
