@@ -38,6 +38,8 @@ trap 'rm -rf "$SANDBOX"' EXIT
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+    -e "s#/tmp/shutdown\.fog#$SANDBOX/shutdown.fog#g" \
+    -e "s#/tmp/hinfo\.end#$SANDBOX/tmp-hinfo.end#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"
@@ -215,6 +217,63 @@ run_handle_warning "Could not determine the disk size (getDiskSize)"
 why=""
 [[ $OUT != *"Will continue in 1 minute"* ]] && why="handleWarning did not finish after curl failed"
 note "a failed warning report does not stop handleWarning finishing" "$why"
+
+# 10. The last box says what S99fog does after the error (fogproject#4616). The
+#     real end of S99fog runs here, with a child process that calls handleError.
+#     The child can have another shutdown= and shutdownforced= than S99fog,
+#     because it reads the reply of a USB boot or of a later task.
+S99="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay/etc/init.d/S99fog"
+sed -n '/^    \*)$/,/^        ;;$/p' "$S99" | sed -e '1d;$d' -e "s#/tmp/#$SANDBOX/tmp-#g" > "$SANDBOX/end.sh"
+cat > "$STUBBIN/fog" <<'EOF'
+#!/bin/bash
+. "$SANDBOX/funcs.sh" >/dev/null 2>&1
+web=""
+isdebug=""
+[[ -n $CHILD_SHUTDOWN ]] && export shutdown="$CHILD_SHUTDOWN" shutdownforced="$CHILD_SHUTDOWN"
+handleError "It failed"
+EOF
+chmod +x "$STUBBIN/fog"
+# $1 shutdown= of S99fog, $2 of the child ("" for the same), $3 the answer of
+# the server ("" for none), $4 shutdownforced= of S99fog
+end_after_error() {
+    rm -f "$SANDBOX/shutdown.fog"
+    [[ -n $3 ]] && echo "$3" > "$SANDBOX/shutdown.fog"
+    OUT="$(
+        set +u
+        export PATH="$STUBBIN:$PATH" SANDBOX CHILD_SHUTDOWN="$2"
+        . "$SANDBOX/funcs.sh" >/dev/null 2>&1
+        continueIntoFirmware() { :; }
+        poweroff() { echo "DID power off"; }
+        reboot() { echo "DID reboot"; }
+        unset shutdown shutdownforced
+        [[ -n $1 ]] && export shutdown="$1"
+        [[ -n $4 ]] && export shutdownforced="$4"
+        . "$SANDBOX/end.sh"
+    )" 2>&1
+}
+why=""
+[[ -s $SANDBOX/end.sh ]] || why="the end of S99fog was not found"
+for own in "" 0 1; do
+    for child in "" 0 1; do
+        for answer in "" 0 1; do
+            for forced in "" 1; do
+                end_after_error "$own" "$child" "$answer" "$forced"
+                did=$(sed -n 's/^DID //p' <<< "$OUT")
+                box=$(sed -n 's/^# *Computer will \(.*\) in 1 minute *#$/\1/p' <<< "$OUT")
+                [[ -n $did && $box == "$did" ]] || why="${why:+$why; }shutdown='$own' child='$child' answer='$answer' forced='$forced': the box says '$box', the computer does '$did'"
+            done
+        done
+    done
+done
+note "the last box says what S99fog does: power off or reboot" "$why"
+
+# 11. Each line of the box has the same length, with both texts.
+why=""
+for own in 0 1; do
+    end_after_error "$own" "" "" ""
+    [[ $(grep '^#' <<< "$OUT" | awk '{print length($0)}' | sort -u) == 78 ]] || why="${why:+$why; }shutdown=$own: a line is not 78 characters"
+done
+note "the box is aligned" "$why"
 
 echo
 echo "$PASS passed, $FAIL failed"

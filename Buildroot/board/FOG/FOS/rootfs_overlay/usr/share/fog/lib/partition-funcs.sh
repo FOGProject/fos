@@ -557,10 +557,12 @@ processSfdisk() {
 #
 # Prints the MBR state that gdisk reports (hybrid, protective, present, ...).
 # Only reads the disk. It never runs sgdisk -v or fixparts.
+# The input is empty: on an MBR disk with leftover GPT data, gdisk prints the
+# state and then asks which table to use. It must not wait for a key.
 #
 # $1 : device name of drive
 mbrState() {
-    gdisk -l "$1" | awk '/^[ ]*MBR:/{print $2}'
+    gdisk -l "$1" </dev/null | awk '/^[ ]*MBR:/{print $2}'
 }
 # $1 : device name of drive
 getPartitionTableType() {
@@ -572,7 +574,7 @@ getPartitionTableType() {
     status="$?"
     [[ ! $status -eq 0 ]] && runFixparts "$disk"
     local mbr=$(mbrState "$disk")
-    local gpt=$(gdisk -l $disk | awk '/^[ ]*GPT:/{print $2}')
+    local gpt=$(gdisk -l $disk </dev/null | awk '/^[ ]*GPT:/{print $2}')
     local type=""
     local mbrtype=""
     local gpttype=""
@@ -652,7 +654,7 @@ hasGPT() {
     sgdisk -v $disk >/dev/null 2>&1
     status="$?"
     [[ ! $status -eq 0 ]] && runFixparts "$disk"
-    local gpt=$(gdisk -l $disk | awk -F'[(: )]' '/GPT:/ {print $5}')
+    local gpt=$(gdisk -l $disk </dev/null | awk -F'[(: )]' '/GPT:/ {print $5}')
     [[ $gpt == present ]] && hasgpt=1
     [[ $gpt == not ]] && hasgpt=0
 }

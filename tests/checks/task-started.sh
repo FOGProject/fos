@@ -37,7 +37,7 @@ note() {
         case $ANSWER in *,*) n=$((${n:-0} + 1)); a=$(cut -d, -f$n <<< "$ANSWER"); a=${a:-${ANSWER##*,}}
             case $a in go) serverBody="##@GO" ;; gone) serverBody="No active task"; serverTask=none ;; old) serverBody="text" ;; esac ;; esac; }'
     sed -n '/^taskStarted() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh"
-    for f in taskKind taskKindIn goIsForThisTask startOrStop hostInfoStatements; do
+    for f in taskIdField taskKind taskKindIn goIsForThisTask startOrStop hostInfoStatements; do
         sed -n "/^$f() {/,/^}/p" "$OVERLAY/usr/share/fog/lib/funcs.sh"
     done | sed "s#/tmp/#$WORK/#g"
     # NOW is what the server has now: mode/wipemode/winuser, or "lost" for no
@@ -73,6 +73,7 @@ note "each request has a time limit" "$(ANSWER=down; . "$WORK/lib.sh"; taskStart
 # 2.
 post() { (ANSWER=go; mac=aa; . "$WORK/lib.sh"; taskStarted | awk '/^POST/ { print $2 }'); }
 note "the post has the task id" "$(fogtaskid=7 post)" "sysuuid=uuid&mac=aa&taskid=7"
+note "the post has the task id in a debug task too" "$(isdebug=yes fogtaskid=7 post)" "sysuuid=uuid&mac=aa&taskid=7"
 note "the post has no empty task id" "$(fogtaskid='' post)" "sysuuid=uuid&mac=aa"
 
 # 3 to 5. The real scripts, with doubles for the tools.
@@ -80,7 +81,8 @@ cat > "$WORK/funcs.sh" <<EOF
 clearScreen() { :; }; displayBanner() { :; }; ensureStorageFamily() { :; }
 getHardDisk() { hd=/dev/zz; }; getAllHardDisks() { disks="/dev/zz"; }; getPartitions() { parts="/dev/zz1"; }
 getSAMLoc() { sam="$WORK/sam"; }; mount() { :; }; umount() { :; }
-wipeDisk() { echo "CHANGE wipe"; }; chntpw() { echo "CHANGE password" >&3; }
+wipeDisk() { echo "CHANGE wipe"; }; chntpw() { echo "CHANGE password" >&3; return 2; }
+hasBitlockerSignature() { return 1; }; fsTypeSetting() { fstype=ntfs; }; ntfs-3g() { :; }
 testdisk() { echo "TOOL testdisk"; }; photorec() { echo "TOOL photorec"; }
 handleError() { echo "REPORT \$1"; exit 1; }
 . "$WORK/lib.sh"

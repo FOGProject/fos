@@ -24,6 +24,11 @@
 #   * the function never fails the registration: it always returns 0.
 #   * fog.man.reg continues only when the person chose "deploy now"; fog.auto.reg
 #     continues after its Secure Boot step.
+#   * a boot that does not go on into a task says why, and waits 10 seconds
+#     (fos#390): the key request failed (A) or was refused (B), hostinfo.php
+#     failed (C) or refused (D). When the task needs a restart, one line says so
+#     (E). No key, token or password shows, and a text of the server is one line
+#     that runs nothing.
 #
 # Mechanism mirrors tests/checks/server-post-reporting.sh: a sandbox copy of
 # funcs.sh with its hardcoded paths rewritten, PATH-shadowed fog.curl, dmidecode
@@ -52,20 +57,22 @@ CMDLINE="$SANDBOX/cmdline"
 printf 'loglevel=3 web=http://fog.example/fog/ mac=%s mode=manreg\n' "$MAC" > "$CMDLINE"
 
 cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
-sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
+# The /tmp rule goes first: the sandbox itself can be under /tmp.
+sed -e "s#/tmp/#$SANDBOX/#g" \
+    -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#/proc/cmdline#$CMDLINE#g" \
-    -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
-    -e "s#/tmp/fogcontent\.#$SANDBOX/fogcontent.#g" \
-    -e "s#/tmp/fogreport\.#$SANDBOX/fogreport.#g" \
-    -e "s#/tmp/fog\.nohost#$SANDBOX/fog.nohost#g" \
-    -e "s#/tmp/fog\.unfinished#$SANDBOX/fog.unfinished#g" \
-    -e "s#/tmp/foghost\.#$SANDBOX/foghost.#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"
 mkdir -p "$STUBBIN"
 printf '#!/bin/bash\nprintf "%%s" "44454C4C-4C00-1034-8044-C4C04F435431"\n' > "$STUBBIN/dmidecode"
-printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/usleep"
+printf '#!/bin/bash\necho "$1" >> "$SANDBOX/slept"\n' > "$STUBBIN/usleep"
+# ip double: one global address, or none with an empty FAKE_ADDR
+cat > "$STUBBIN/ip" <<'EOF'
+#!/bin/bash
+addr="${FAKE_ADDR-192.0.2.7}"
+[[ "$*" != "-o addr show" || -z $addr ]] || echo "2: eth0    inet $addr/24 brd 192.0.2.255 scope global eth0"
+EOF
 
 # fog.curl double: writes the hostinfo fixture a case chose to the -o file and
 # records the post data, so a case can see whether the call was made at all.
@@ -82,7 +89,8 @@ while [[ $# -gt 0 ]]; do
 done
 printf '%s\n' "$data" >> "$SANDBOX/hostinfo.calls"
 [[ ${FAKE_HINFO_RC:-0} -ne 0 ]] && exit "$FAKE_HINFO_RC"
-[[ -n $out ]] && printf '%s\n' "$FAKE_HINFO" > "$out"
+# A variable cannot hold a NUL byte, so <NUL> stands for one.
+[[ -n $out ]] && printf '%s\n' "$FAKE_HINFO" | sed 's/<NUL>/\x00/g' > "$out"
 # A transfer cut off mid-stream: curl leaves what it got and exits non-zero.
 exit "${FAKE_HINFO_CUT_RC:-0}"
 EOF
@@ -96,7 +104,7 @@ cat > "$STUBBIN/fog.download" <<'EOF'
 printf 'mode=[%s] storage=[%s] type=[%s] img=[%s] desc=[%s]\n' \
     "$mode" "$storage" "$type" "$img" "$hostdesc" > "$SANDBOX/download.ran"
 EOF
-chmod +x "$STUBBIN/dmidecode" "$STUBBIN/usleep" "$STUBBIN/fog.curl" "$STUBBIN/fog.download"
+chmod +x "$STUBBIN/dmidecode" "$STUBBIN/usleep" "$STUBBIN/ip" "$STUBBIN/fog.curl" "$STUBBIN/fog.download"
 
 # What service/hostinfo.php prints: one `[[ -z $x ]] && export x=...` line per
 # field, values through escapeshellarg (so an apostrophe is '\'' ).
@@ -110,6 +118,8 @@ hinfo() {
 [[ -z \$samebootok ]] && export samebootok='$1'
 [[ -z \$hostadpass ]] && export hostadpass='s3cret'
 [[ -z \$hostproductkey ]] && export hostproductkey='AAAAA-BBBBB'
+[[ -z \$fogcontenttoken ]] && export fogcontenttoken='c0ntent-t0ken'
+[[ -z \$fogreporttoken ]] && export fogreporttoken='rep0rt-t0ken'
 EOF
 }
 
@@ -125,10 +135,16 @@ note() {
 
 # run <hinfo text> [var=value ...] -- drives continueIntoTask in a subshell and
 # prints its return code. FAKE_KEY / FAKE_KEY_RC steer the hostgetkey reply.
+# The screen is in $SANDBOX/screen, and the waits are in $SANDBOX/slept.
+# OLD_HINFO is a hinfo.txt from before the call, HOST_NONE=1 a server that named
+# no host.
 run() {
     local hi="$1"; shift
     rm -f "$SANDBOX/download.ran" "$SANDBOX/hostinfo.calls" "$SANDBOX/keycalls" \
-          "$SANDBOX/hinfo.txt" "$SANDBOX/hinfo.continue"
+          "$SANDBOX/hinfo.txt" "$SANDBOX/hinfo.continue" "$SANDBOX/hinfo.end" \
+          "$SANDBOX/fog.nohost" "$SANDBOX/fog.unfinished" "$SANDBOX/slept" "$SANDBOX/foghost.mac"
+    [[ -z $OLD_HINFO ]] || printf '%s\n' "$OLD_HINFO" > "$SANDBOX/hinfo.txt"
+    [[ -z $HOST_NONE ]] || echo none > "$SANDBOX/foghost.mac"
     (
         set +u
         export PATH="$STUBBIN:$PATH"
@@ -138,14 +154,15 @@ run() {
         callServer() {
             printf '%s %s\n' "$1" "$2" >> "$SANDBOX/keycalls"
             serverBody="${FAKE_KEY-$KEY}"
-            serverReason="stubbed"
+            serverReason=""
+            [[ ${FAKE_KEY_RC:-0} -eq 0 ]] || serverReason="stubbed"
             return "${FAKE_KEY_RC:-0}"
         }
         web="http://fog.example/fog/"
         for kv in "$@"; do export "$kv"; done
         # An empty web must be tested as empty, not as the cmdline's value.
         [[ " $* " == *" web= "* ]] && web=""
-        continueIntoTask >/dev/null 2>&1
+        continueIntoTask > "$SANDBOX/screen" 2>&1
         echo $?
     )
 }
@@ -320,7 +337,7 @@ note "15. fetchHostInfo writes the reply 0600, replacing a looser file" "$err"
 # The block is cut out of bin/fog by its braces, so the shipped lines run. Its
 # own refusal handling stays what it was: it prints a message and carries on.
 USBBLOCK=$(awk '/^if \[\[ \$boottype == usb/ {on=1} on {print} on && /^fi$/ {exit}' "$REPO_BIN/fog" \
-    | sed "s#/tmp/hinfo\\.#$SANDBOX/hinfo.#g")
+    | sed -e "s#/tmp/hinfo\\.#$SANDBOX/hinfo.#g" -e "s#/tmp/fog\\.nohost#$SANDBOX/fog.nohost#g")
 [[ -n $USBBLOCK ]] || { echo "FAIL: no USB block in bin/fog"; exit 1; }
 usb() {
     # $1 = key reply
@@ -626,7 +643,7 @@ if [[ -n $out ]]; then
     echo hostinfo >> "$SANDBOX/s99.hostinfo"
     printf '%s\n' "$FAKE_HINFO" > "$out"
 else
-    printf '%s\n200' "$KEY"
+    printf '%s\n200' "${FAKE_KEY-$KEY}"
 fi
 EOF
 chmod +x "$S99BIN/fog.curl"
@@ -634,23 +651,22 @@ chmod +x "$S99BIN/fog.curl"
 # answers from $MAC (the real one reads the NICs).
 sed -e "s#$CMDLINE#$CMD99#g" \
     -e 's#^getMACAddresses() {#getMACAddresses() { echo "$MAC"; return 0#' \
-    -e "s#/tmp/shutdown\.fog#$SANDBOX/shutdown.fog#g" \
     "$SANDBOX/funcs.sh" > "$SANDBOX/funcs99.sh"
 sed -e '/^\[\[ ! -h \/dev\//d' \
+    -e "s#/tmp/#$SANDBOX/#g" \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $SANDBOX/funcs99.sh#" \
-    -e "s#/tmp/hinfo\.#$SANDBOX/hinfo.#g" \
     -e "s#^\( *\)resolveShutdown\$#\1resolveShutdown $SANDBOX/shutdown.fog#" \
     -e "s#^\( *\)continueIntoFirmware\$#\1continueIntoFirmware $SANDBOX/next.fog#" \
     "$OVERLAY/etc/init.d/S99fog" > "$SANDBOX/S99fog.test"
 # s99 <kernel args> <server reply lines> -- prints the commands S99fog ran.
 s99() {
-    rm -f "$SANDBOX/s99.log" "$SANDBOX/s99.hostinfo" "$SANDBOX/hinfo.txt" "$SANDBOX/hinfo.continue"
+    rm -f "$SANDBOX/s99.log" "$SANDBOX/s99.hostinfo" "$SANDBOX/hinfo.txt" "$SANDBOX/hinfo.continue" "$SANDBOX/hinfo.end"
     printf 'loglevel=3 web=http://fog.example/fog/ mac=%s ftp= %s\n' "$MAC" "$1" > "$CMD99"
     (
         export PATH="$S99BIN:$STUBBIN:$PATH" SANDBOX KEY MAC
         export FAKE_HINFO="$(printf "[[ -z \$mac ]] && export mac='%s'\n%s" "$MAC" "$2")"
         unset isdebug shutdown taskinfo
-        bash "$SANDBOX/S99fog.test" >/dev/null 2>&1
+        bash "$SANDBOX/S99fog.test" </dev/null > "$SANDBOX/s99.screen" 2>&1
     )
     tr '\n' ',' < "$SANDBOX/s99.log" 2>/dev/null
 }
@@ -689,6 +705,80 @@ err=""
 [[ $got == *"poweroff"* && $got != *"fog.debug"* && ! -e $SANDBOX/s99.hostinfo ]] \
     || err="kernel shutdown=1 without taskinfo did not power off alone: $got"
 note "18e. S99fog without taskinfo: kernel shutdown is used, no request" "$err"
+
+# A registration goes on into a deploy, and S99fog ends the boot with the settings
+# of that deploy (fos#388). "fog" is the registration here. $FAKE_OLD is a hinfo.end
+# from before the deploy. The deploy fails, or it queues a firmware update that fails.
+cat > "$S99BIN/fog" <<'EOF'
+#!/bin/bash
+[[ -z $FAKE_OLD ]] || printf '%s\n' "$FAKE_OLD" > "$SANDBOX/hinfo.end"
+. "$SANDBOX/funcs99.sh" >/dev/null 2>&1
+continueIntoTask
+EOF
+cat > "$S99BIN/fog.download" <<'EOF'
+#!/bin/bash
+. "$SANDBOX/funcs99.sh" >/dev/null 2>&1
+echo "${0##*/}" >> "$SANDBOX/s99.log"
+if [[ -n $FAKE_NEXT && ${0##*/} == fog.download ]]; then
+    echo firmware > "$SANDBOX/next.fog"
+    echo 0 > "$SANDBOX/shutdown.fog"
+    exit 0
+fi
+handleError "It failed" > "$SANDBOX/s99.box"
+EOF
+cp "$S99BIN/fog.download" "$S99BIN/fog.fwupdate"
+printf '#!/bin/bash\nexit 0\n' > "$S99BIN/umount"
+chmod +x "$S99BIN/fog.download" "$S99BIN/umount"
+S99_SAME="[[ -z \$samebootok ]] && export samebootok='1'"
+S99_FORCED="[[ -z \$shutdownforced ]] && export shutdownforced='1'"
+# regend <kernel args> <reply lines>: the commands, the box and the lines of hinfo.end
+regend() {
+    local ran
+    rm -f "$SANDBOX/shutdown.fog" "$SANDBOX/next.fog" "$SANDBOX/s99.box"
+    ran=$(s99 "$@" | sed 's/mdadm [^,]*,//g')
+    echo "$ran$(sed -n 's/^# *Computer will \(.*\) in 1 minute *#$/\1/p' "$SANDBOX/s99.box" 2>/dev/null),$(paste -sd , "$SANDBOX/hinfo.end" 2>/dev/null)"
+}
+same() { [[ $1 == "$2" ]] || echo "got '$1', want '$2'"; }
+
+for mode in manreg autoreg replacehost; do
+    got=$(regend "mode=$mode" "$S99_SAME"$'\n'"$S99_SHUT")
+    note "18f. mode=$mode, then a deploy with shutdown=1 that fails: the computer powers off, and the box says so" \
+        "$(same "$got" "fog.download,poweroff ,power off,shutdown=1,shutdownforced=0")"
+    note "18f. mode=$mode: hinfo.end is 0600" "$(same "$(modeof "$SANDBOX/hinfo.end")" 600)"
+done
+
+export FAKE_OLD=$'shutdown=1\nshutdownforced=1'
+got=$(regend "mode=manreg shutdown=1 shutdownforced=1" "$S99_SAME")
+note "18g. a deploy with no shutdown setting restarts, whatever the kernel line and an older hinfo.end say" \
+    "$(same "$got" "fog.download,reboot -f,reboot,shutdown=0,shutdownforced=0")"
+unset FAKE_OLD
+
+got=$(regend "mode=manreg" "$S99_SAME"$'\n'"$S99_SHUT"$'\n'"$S99_FORCED"$'\n'"$S99_DEBUG")
+note "18h. a forced shutdown is kept, and isdebug of the deploy opens no debug shell" \
+    "$(same "${got##*,shutdown=1}" ",shutdownforced=1")$([[ $got == *"poweroff ,"* && $got != *fog.debug* ]] || echo " got '$got'")"
+
+got=$(regend "mode=manreg" "$S99_SHUT")
+note "18i. a registration that does not go on into a deploy ends as before, with no hinfo.end" "$(same "$got" "reboot -f,,")"
+got=$(regend "mode=manreg shutdown=1" "$S99_SHUT")
+note "18i. also with shutdown=1 on the kernel line" "$(same "$got" "poweroff ,,")"
+
+# The end that the message names is the one that S99fog runs (fos#390)
+for end in "restarts|reboot -f|" "powers off|poweroff |shutdown=1"; do
+    IFS='|' read -r word command line <<< "$end"
+    got=$(FAKE_KEY="Invalid Tasking" regend "mode=manreg $line" "$S99_SAME")
+    note "18k. a refused key: the screen says that the computer $word, and it does" \
+        "$(same "$got" "$command,,")$(grep -Fxq " * This computer $word now." "$SANDBOX/s99.screen" || echo " the screen: $(cat "$SANDBOX/s99.screen")")"
+done
+
+export FAKE_NEXT=1
+got=$(regend "mode=manreg" "$S99_SAME"$'\n'"$S99_SHUT")
+note "18j. a firmware update behind that deploy fails, with shutdown=1: the computer powers off" \
+    "$(same "$got" "fog.download,fog.fwupdate,poweroff ,power off,shutdown=1,shutdownforced=0")"
+got=$(regend "mode=manreg shutdown=1" "$S99_SAME")
+note "18j. and without it, the computer restarts" \
+    "$(same "$got" "fog.download,fog.fwupdate,reboot -f,reboot,shutdown=0,shutdownforced=0")"
+unset FAKE_NEXT
+rm -f "$S99BIN/fog.download" "$SANDBOX/shutdown.fog" "$SANDBOX/next.fog"
 
 # --- 19. a firmware update queued behind the deploy (fogproject#3147) -------
 # "fog" ends the deploy: fog.imgcomplete left next.fog and shutdown 0. The
@@ -755,7 +845,7 @@ note "19c. S99fog: the variables do not arrive, so the host reboots into the wai
 REGBIN="$SANDBOX/regbin"
 mkdir -p "$REGBIN"
 cp "$HERE/../lib/curl-writeout.sh" "$SANDBOX/"
-ln -s "$STUBBIN/dmidecode" "$STUBBIN/usleep" "$STUBBIN/fog.download" "$REGBIN/"
+ln -s "$STUBBIN/dmidecode" "$STUBBIN/usleep" "$STUBBIN/ip" "$STUBBIN/fog.download" "$REGBIN/"
 cat > "$REGBIN/fog.curl" <<'EOF'
 #!/bin/bash
 . "$SANDBOX/curl-writeout.sh"
@@ -771,21 +861,30 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 [[ $url == */auto.register.php ]] || unset FAKE_HOST_MAC
+status=200
 case $url in
     */auto.register.php) printf '%s' "${FAKE_REG_REPLY:-Done, with imaging}"; echo register >> "$SANDBOX/asked" ;;
-    */hostgetkey.php) base64 -d <<< "${data#mac=}" | sed 's/^/key /' >> "$SANDBOX/asked"; printf '%s' "$KEY" ;;
+    */hostgetkey.php)
+        base64 -d <<< "${data#mac=}" | sed 's/^/key /' >> "$SANDBOX/asked"
+        [[ -z $FAKE_KEY_CURL ]] || exit "$FAKE_KEY_CURL"
+        status="${FAKE_KEY_STATUS:-200}"
+        [[ $status == 200 ]] || FAKE_KEY="<h1>Server error</h1>"
+        printf '%s' "${FAKE_KEY-$KEY}"
+        ;;
     */hostinfo.php) mac=${data#*&mac=}; echo "hostinfo ${mac%%&*}" >> "$SANDBOX/asked"; printf '%s\n' "$FAKE_HINFO" > "$out"; exit 0 ;;
     */inventory.php) printf 'Done' ;;
 esac
-curl_writeout 200 "" "${args[@]}"
+curl_writeout "$status" "" "${args[@]}"
 EOF
 chmod +x "$REGBIN/fog.curl"
 export KEY
-# after <script> <header value>: ASKED is each request with its MAC
+# after <script> <header value>: ASKED is each request with its MAC. FAKE_KEY is
+# the answer to the key request, FAKE_KEY_STATUS its HTTP status and FAKE_KEY_CURL
+# the exit code of curl for it.
 after() {
     # fog.auto.reg shows the message of the server after its loop
     sed -n '/^while \[\[ -z \$res \]\]; do$/,/^done$/p; /^sbRegistrationReply$/p; /^echo "\$sbRegistrationMessage"$/p; /continueIntoTask$/p' "$REPO_BIN/$1" > "$SANDBOX/reglines"
-    rm -f "$SANDBOX"/foghost.mac "$SANDBOX"/asked "$SANDBOX"/download.ran "$SANDBOX"/hinfo.*
+    rm -f "$SANDBOX"/foghost.mac "$SANDBOX"/asked "$SANDBOX"/download.ran "$SANDBOX"/hinfo.* "$SANDBOX"/shutdown.fog "$SANDBOX"/slept
     REGOUT=$(
         set +u
         export PATH="$REGBIN:$PATH" FAKE_HOST_MAC="$2" FAKE_HINFO="$(hinfo 1)"
@@ -821,6 +920,9 @@ for script in fog.auto.reg fog.man.reg; do
         [[ $REGOUT == *"No task starts in this boot"*"restarts now"*"check the MAC addresses and the serial number"* ]] || err="$err; the screen: $REGOUT"
         note "20c. $script, '$value': nothing asks for a task, and the screen says what to do" "$err"
     done
+    shutdown=1 after "$script" none
+    note "20c. $script with shutdown=1: the screen says that the computer powers off (fogproject#4616)" \
+        "$([[ $REGOUT == *"This computer powers off now"* && $REGOUT != *"restarts now"* ]] || echo "the screen: $REGOUT")"
 
     # A refused registration: the server says why, and names no host
     FAKE_REG_REPLY="Hostname already used" after "$script" none
@@ -836,6 +938,136 @@ for script in fog.auto.reg fog.man.reg; do
     [[ $ASKED == "register key $MAC hostinfo $MAC" && $RAN == ran ]] || err="asked: $ASKED $RAN"
     note "20d. $script, no header: FOS asks with the network cards, as before" "$err"
 done
+
+# --- 21. why no task starts, through the lines of both scripts (fos#390) ------
+SETTING=FOG_HOSTKEY_ALLOWED_SOURCES
+NEXTBOOT=" * If FOG has a task for this computer, the boot menu starts it at the next network boot."
+# screenB <text> [address] [end]: message B
+screenB() {
+    cat <<EOF
+ * No task starts in this boot. The FOG server answered: $1
+ * This is normal when FOG has no task for this computer.
+ * If FOG has a task for it, the boot menu starts it at the next network boot.
+ * To start a task in the same boot, $SETTING in the FOG settings must be empty or include the address of this computer.
+EOF
+    [[ -z ${2-192.0.2.7} ]] || echo "   IP Address: ${2-192.0.2.7}"
+    echo " * This computer ${3:-restarts} now."
+}
+# screenA <rest of the first line> [end]: messages A, C and D
+screenA() {
+    printf ' * No task starts in this boot%s\n%s\n * This computer %s now.\n' "$1" "$NEXTBOOT" "${2:-restarts}"
+}
+KEYURL="http://fog.example/fog/status/hostgetkey.php"
+for script in fog.auto.reg fog.man.reg; do
+    FAKE_KEY="Invalid Tasking" after "$script" ""
+    err=""
+    [[ $REGOUT == *"$(screenB "Invalid Tasking")"* ]] || err="the screen: $REGOUT"
+    [[ $ASKED == "register key $MAC" && -z $RAN ]] || err="$err; asked: $ASKED $RAN"
+    [[ $(tail -n 1 "$SANDBOX/slept") == 10000000 ]] || err="$err; the last wait: $(tail -n 1 "$SANDBOX/slept")"
+    note "21. $script, the key is refused: the screen has the answer, both causes and the setting, for 10 seconds" "$err"
+
+    # What the case sets, and the reason of callServer()
+    for case in "FAKE_KEY_CURL=7|could not reach $KEYURL (curl exit 7)" \
+                "FAKE_KEY_STATUS=500|HTTP 500 from $KEYURL" \
+                "FAKE_KEY=|HTTP 200 from $KEYURL with an EMPTY body"; do
+        export "${case%%|*}"
+        after "$script" ""
+        unset "${case%%=*}"
+        err=""
+        [[ $REGOUT == *" * No task starts in this boot: ${case#*|}"*"$NEXTBOOT"$'\n'" * This computer restarts now."* ]] || err="the screen: $REGOUT"
+        [[ $REGOUT != *"$SETTING"* && -z $RAN ]] || err="$err; the screen names the setting, or the deploy ran: $REGOUT"
+        [[ $(tail -n 1 "$SANDBOX/slept") == 10000000 ]] || err="$err; the last wait: $(tail -n 1 "$SANDBOX/slept")"
+        note "21b. $script, ${case%%|*}: the screen has the reason of callServer(), and not the setting" "$err"
+    done
+done
+
+# --- 22. each way out of continueIntoTask() (fos#390) --------------------------
+noSecret() { ! grep -Eq '[[:xdigit:]]{32}|s3cret|AAAAA-BBBBB|t0ken' "$SANDBOX/screen"; }
+# says <name> <screen> <pause> <hinfo text> [var=value ...]: the whole screen, and
+# what holds for each way out that starts no task
+says() {
+    local name="$1" want="$2" pause="$3" rc err="" file got
+    shift 3
+    rc=$(run "$@")
+    got=$(cat "$SANDBOX/screen")
+    [[ $got == "$want" ]] || err="the screen: $got"
+    [[ $(cat "$SANDBOX/slept" 2>/dev/null) == "$pause" ]] || err="$err; waited '$(cat "$SANDBOX/slept" 2>/dev/null)'"
+    [[ $rc == 0 ]] || err="$err; returned $rc"
+    for file in hinfo.txt hinfo.end hinfo.continue fog.nohost fog.unfinished download.ran; do
+        [[ ! -e $SANDBOX/$file ]] || err="$err; there is a $file"
+    done
+    noSecret || err="$err; a secret is on the screen"
+    note "$name" "$err"
+}
+TEN=10000000
+ANSWERED=". The FOG server answered: "
+NOSETTINGS=": the FOG server did not send the task settings."
+RESTART=" * FOG has a task for this computer. It starts at the next network boot."
+UNKNOWN="an answer that FOS does not know"
+CUT="$(hinfo 1)"$'\n'"[[ -z \$hostfoo ]] && export hostfoo='ab"
+
+for end in restarts "powers off"; do
+    off=$([[ $end == restarts ]] && echo 0 || echo 1)
+    says "22. A, the key request failed: the computer $end" "$(screenA ": stubbed" "$end")" $TEN "" FAKE_KEY= FAKE_KEY_RC=1 shutdown=$off
+    says "22. B, the key was refused: the computer $end" "$(screenB "Host Invalid" 192.0.2.7 "$end")" $TEN "" "FAKE_KEY=Host Invalid" shutdown=$off
+    FAKE_HINFO_RC=7
+    says "22. C, hostinfo.php failed: the computer $end" "$(screenA "$NOSETTINGS" "$end")" $TEN "" shutdown=$off
+    FAKE_HINFO_RC=0
+    says "22. D, hostinfo.php refused: the computer $end" "$(screenA "${ANSWERED}Invalid tasking!" "$end")" $TEN "Invalid tasking!" shutdown=$off
+done
+says "22b. B, a computer with no address: no address line, and the rest" "$(screenB "Host Invalid" "")" $TEN "" "FAKE_KEY=Host Invalid" FAKE_ADDR=
+says "22c. C, a reply with the password that was cut off" "$(screenA "$NOSETTINGS")" $TEN "$CUT" FAKE_HINFO_CUT_RC=18
+says "22d. C, a reply with settings and no mac line" "$(screenA "$NOSETTINGS")" $TEN "$(hinfo 0 | grep -v 'z \$mac')"
+
+says "22e. E, samebootok=0: one line and no pause" "$RESTART" "" "$(hinfo 0)"
+says "22e. E, no samebootok line" "$RESTART" "" "$(hinfo 1 | grep -v samebootok)"
+says "22e. E, sbEnrollWrote=1" "$RESTART" "" "$(hinfo 1)" sbEnrollWrote=1
+
+for hi in "$(hinfo 1)" "$(hinfo 1 | grep -v 'z \$mac')"; do
+    run "$hi" >/dev/null
+    err=""
+    [[ -f $SANDBOX/download.ran ]] || err="the deploy did not run"
+    ! grep -q 'No task starts\|FOG has a task\|This computer' "$SANDBOX/screen" || err="$err; the screen: $(cat "$SANDBOX/screen")"
+    [[ ! -e $SANDBOX/slept ]] || err="$err; it waited"
+    noSecret || err="$err; a secret is on the screen"
+    note "22f. samebootok=1 starts the deploy with none of the texts ($(grep -c 'z \$mac' <<< "$hi") mac line)" "$err"
+done
+
+# The server named no host (fogproject#4550): the older message, with its 5 seconds
+NOHOST=" * No task starts in this boot: the FOG server named no host for this registration."
+CHECKHOST=" * Read the message above. If there is none, check the MAC addresses and the serial number of the host in FOG."
+export OLD_HINFO="$(hinfo 1)" HOST_NONE=1
+says "22g. no host: the message is unchanged, and an older hinfo.txt goes" "$NOHOST
+ * This computer restarts now. If FOG has a task for it, the boot menu starts the task.
+$CHECKHOST" 5000000 ""
+says "22g. no host, shutdown=1" "$NOHOST
+ * This computer powers off now. If FOG has a task for it, the boot menu starts the task at the next network boot.
+$CHECKHOST" 5000000 "" shutdown=1
+unset OLD_HINFO HOST_NONE
+
+# --- 23. a text of the server on the screen (fos#390) --------------------------
+# both <name> <text> <screen text>: as the answer to the key request and as that of
+# hostinfo.php
+both() {
+    says "23. B, $1" "$(screenB "$3")" $TEN "" "FAKE_KEY=$2"
+    says "23. D, $1" "$(screenA "$ANSWERED$3")" $TEN "$2"
+}
+typed='\n \e[31m \x41 $(touch '"$SANDBOX/x"') `touch '"$SANDBOX/x"'` %s '
+long=$(printf 'z%.0s' {1..1000})
+shown="A B C  D $typed$long"
+both "control characters, typed escapes, a command and 1000 characters: one line of 300" $'A\001B\nC\r\033D '"$typed$long" "${shown:0:300}"
+note "23b. nothing in that text runs" "$([[ -e $SANDBOX/x ]] && echo "the command ran")"
+both "nothing printable" $'\001\033\t\002' nothing
+says "23c. D, an empty answer" "$(screenA "${ANSWERED}nothing")" $TEN ""
+says "23c. D, NUL bytes go" "$(screenA "${ANSWERED}Invalid tasking!")" $TEN "Inv<NUL>alid tasking!<NUL>"
+says "23c. D, a key with a NUL byte in it" "$(screenA "$ANSWERED$UNKNOWN")" $TEN "${KEY:0:20}<NUL>${KEY:0:20}"
+
+both "a key with one digit more" "${KEY}0" "$UNKNOWN"
+both "a key with one digit less" "${KEY:1}" "$UNKNOWN"
+both "290 characters and then a key" "${long:0:290}$KEY" "$UNKNOWN"
+both "290 characters and then a key in capitals" "${long:0:290}${KEY^^}" "$UNKNOWN"
+both "32 hexadecimal digits" "id ${KEY:0:32}." "$UNKNOWN"
+both "31 hexadecimal digits" "id ${KEY:0:31}." "id ${KEY:0:31}."
 
 echo
 echo "passed: $PASS   failed: $FAIL"

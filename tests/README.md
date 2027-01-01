@@ -208,6 +208,10 @@ tests/checks/capture-fixparts-guard.sh
                               # naming the disk, and fixparts never runs. A
                               # deploy and a mode task still run fixparts
                               # (fos#283)
+tests/checks/one-partition-identifiers.sh
+                              # a deploy of one partition writes no disk GUID
+                              # and no partition type or GUID. A deploy of the
+                              # whole disk writes them (fogproject#4683)
 tests/checks/hybrid-mbr.sh
                               # a GPT disk with a hybrid MBR (fos#283): a
                               # capture records each hybrid entry in
@@ -381,8 +385,10 @@ tests/checks/error-report.sh  # the failure report handleError() sends to
                               # "\n" the callers embed is expanded before
                               # sending, nothing it does reaches the operator's
                               # console, a failed report still lets handleError
-                              # reach its reboot notice, and no $web means no
-                              # attempt at all
+                              # reach its last box, and no $web means no
+                              # attempt at all. The last box says what the real
+                              # end of S99fog then does, power off or reboot
+                              # (fogproject#4616)
 tests/checks/client-ip.sh     # the client's IP address on the screen
 tests/checks/vista-mbr.sh     # the boot sector correction of a Windows Vista capture
                               # (fogproject#4012): the interface that reaches a
@@ -567,6 +573,17 @@ tests/checks/lldpd-no-boot.sh
                               # dir> (for example fssourcex64/output/target) the
                               # built rootfs has usr/sbin/lldpd and lldpcli and
                               # no lldpd init script
+tests/checks/boot-report.sh
+                              # the boot report, mode=bootdiag (fos#402): only
+                              # allow-listed values of the kernel command line are
+                              # in it, from dmesg and the console too; serial
+                              # numbers, the system UUID, MAC and IP addresses and
+                              # the host name are masked; a missing tool does not
+                              # stop it; only USB drives are offered, and no file
+                              # is overwritten; the end of the input ends the menu;
+                              # S40network tries each card once for IPv4 and once
+                              # for IPv6, then goes on, and S99fog
+                              # runs the report before loadTaskInfo and mdadm
 tests/checks/result-pause.sh
                               # a task that shows results goes on by itself
                               # after 10 seconds, a debug task waits; the Disk
@@ -779,6 +796,24 @@ tests/checks/hostinfo-booted-host.sh
                               # each post get the same MAC. The
                               # replies are captured from a real server
                               # (fixtures/hostinfo-booted-host)
+tests/checks/usb-boot-refusal.sh
+                              # fogproject#4547: a USB boot whose hostinfo.php
+                              # request is refused. Only a reply with the
+                              # settings line is sourced, and any other reply
+                              # is removed. With no mode and no type, bin/fog
+                              # stops and shows the text of the server, or that
+                              # it did not answer. With a mode (the registration
+                              # entries of the USB menu), its script runs.
+                              # Also the end of a USB boot (fos#388): the
+                              # shipped S99fog starts the shipped bin/fog. The
+                              # computer powers off or restarts as the reply
+                              # says, also after an error, and the box says the
+                              # same. A debug task opens the debug shell, and
+                              # each "fog" typed there with a clean environment
+                              # starts the task. shutdown= on the kernel line
+                              # wins, a mode= there means that the reply does
+                              # not count, and a host description or a wrong
+                              # value is never a setting
 tests/checks/shutdown-at-checkout.sh
                               # the shutdown flag at task end (fogproject#2286).
                               # callServer() reads the X-FOG-Shutdown response
@@ -805,6 +840,17 @@ tests/checks/checkin-no-task.sh
                               # failed connection start the count again. With no
                               # header (an older server) FOS waits without a
                               # limit
+tests/checks/task-id-in-posts.sh
+                              # the task ID in every check-in and checkout, the
+                              # blame, the progress, the reports
+                              # (fogproject#4576) and a later request for the
+                              # settings (fogproject#4587). It is the number that
+                              # the server sent for this boot, never the kernel
+                              # line's. With no number, and in a debug task, the
+                              # posts are as before; a debug task asks for the
+                              # settings with its type. A task that is gone stops at
+                              # the check-in or the checkout with a clear text
+                              # and sends no error report
 tests/checks/tls-trust.sh
                               # fog.curl, the TLS trust decision on every FOS
                               # call to the FOG server (fos#102, ADR-0020). Runs
@@ -852,6 +898,16 @@ tests/checks/register-continue.sh
                               # the MAC in X-FOG-Host-MAC (fogproject#4550):
                               # no header means the network cards, and any other
                               # value means no task in this boot.
+                              # S99fog ends that boot with the shutdown
+                              # settings of the deploy only (fos#388), not with
+                              # those of the kernel line, also when the deploy
+                              # or a firmware update behind it fails.
+                              # When no task starts, the screen says why for 10
+                              # seconds (fos#390): the key request failed or was
+                              # refused, or hostinfo.php failed or refused; a
+                              # task that needs a restart gets one line. A text
+                              # of the server is one line of 300 characters that
+                              # runs nothing, and no key, token or password shows.
                               # Also
                               # loadTaskInfo (ADR-0023): with taskinfo=1 on a
                               # non-USB boot the task settings from hostinfo.php

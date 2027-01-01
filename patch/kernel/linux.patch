@@ -1306,3 +1306,38 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
  
  static __exit void fw_attributes_class_exit(void)
  {
+
+ACPI: EC: Honor DSDT GPE on Lenovo Ice Lake (*IIL*) laptops
+
+Lenovo Intel Ice Lake laptops (product version with "IIL", such as the
+V14-IIL) have a wrong ECDT. The kernel then waits on the wrong GPE, IRQ 9
+gets an interrupt storm, and the kernel disables it. On a V14-IIL, FOS then
+finds no network with a TP-Link UE330 unless "irqpoll" is set
+(fogproject#4564).
+
+Mainline commit 464349a58944 ("ACPI: EC: Honor DSDT GPE on Lenovo Ice Lake
+(*IIL*) laptops", Gabriel Monteiro de Souza), marked for stable and not in
+6.18.71. It widens the entry of the Yoga S740-14IIL, which 6.18 does not
+have, so here it is a new entry. Remove this part when the pinned kernel
+has it.
+
+--- a/drivers/acpi/ec.c
++++ b/drivers/acpi/ec.c
+@@ -2014,6 +2014,17 @@
+ 	},
+ 	{
+ 		/*
++		 * Lenovo Intel Ice Lake (*IIL*) laptops with broken ECDT GPE
++		 * https://bugzilla.kernel.org/show_bug.cgi?id=207749
++		 */
++		.callback = ec_honor_dsdt_gpe,
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
++			DMI_MATCH(DMI_PRODUCT_VERSION, "IIL"),
++		},
++	},
++	{
++		/*
+ 		 * Samsung hardware
+ 		 * https://bugzilla.kernel.org/show_bug.cgi?id=44161
+ 		 */

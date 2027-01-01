@@ -394,19 +394,25 @@ MACs of the cards and compares the reply with the kernel line
 
 - `hostname=` identifies the host, because a host name is unique in FOG. The
   server writes it on the line of 1.7, 1.8 and 1.9.
-- `type`, `mode`, `wipemode`, `img`, `imgid` and `osid` identify the task and its
-  image. `storage` identifies neither: the node can change.
+- `type`, `mode`, `wipemode`, `winuser`, `img`, `imgid` and `osid` identify the
+  task and its image. `storage` identifies neither: the node can change. The
+  `mode=debug` of an administrator does not count: the reply has `isdebug=yes` in
+  its place.
 
 Each `hostinfo.php` request ends the tokens of the task, also when it asks for
-none. So FOS first asks `man.hostexists.php` for the name of the host, which
-changes nothing. When the name is another one, FOS asks nothing more, and a task
-that runs on the other host keeps its tokens. When registration is off, the
-server sends no name. Then the reply of `hostinfo.php` alone decides, and the
-other host loses its tokens, as before this change.
+none. So FOS first asks `man.hostexists.php` for the name of the host of each
+card (`cardsOfHost()`), which changes nothing. Each card is a request of its own,
+because that page looks at the first MAC before the others. From then on FOS
+uses only the cards of the host on the kernel line. When there is none, FOS asks
+nothing more, and a task that runs on another host keeps its tokens. The answers
+are in the language of the server, so FOS compares only the name, and it asks for
+a key until it gets one, 26 times. When registration is off, the server sends no
+name. Then the reply of `hostinfo.php` alone decides, and the other host loses
+its tokens, as before this change.
 
-If everything is the same, FOS makes the normal request with the MACs of the
-cards. If not, or when the server gives no answer, FOS does not run the task and
-says why on the screen. The same holds for a `mac=` that is not valid, or when two
+If everything is the same, FOS makes the normal request with the MACs of these
+cards. If not, or when the server gives no answer, FOS does not run the task. The
+screen says why, and what the administrator does for that cause. The same holds for a `mac=` that is not valid, or when two
 are possible. A line with no `hostname=`, or with a second one from an
 administrator, does not identify the host, so the task does not run.
 
@@ -420,6 +426,65 @@ the MAC of the kernel line. That request could get the task of the other host.
 The kernel line then stands, as for any other failure.
 
 Guarded by `tests/checks/hostinfo-booted-host.sh`.
+
+## Amendment: the MAC after a registration (fogproject#4550)
+
+A registration has no kernel line with the MAC of the host. The network card can
+belong to another host, and `continueIntoTask()` then ran the deploy of that one.
+
+The server names the host in the `X-FOG-Host-MAC` header of its answer to
+`service/auto.register.php`. `keepRegisteredMac()` puts the MAC in
+`/tmp/foghost.mac`, and each later request of this boot uses it. The value is
+`none` when the server found no host by a MAC that FOS sent. FOS then asks for no
+task and restarts, and the boot menu selects the host. A value that is not one MAC
+counts as `none`.
+
+It is a header and not a line of the body, because an earlier FOS prints each
+line of the body that it does not know. An earlier FOS does not read the header.
+A server that does not send it gets the MACs of the network cards, as before.
+
+Guarded by `tests/checks/register-continue.sh`.
+
+## Amendment: a task that FOS reads late (fos#388)
+
+`S99fog` decides at the end of the boot if the computer powers off or restarts,
+and at the start if it opens the debug shell. It used `shutdown`,
+`shutdownforced` and `isdebug` as they were before it started `fog`. Two kinds of
+boot get their task later, in a child process: a USB boot, and a deploy that
+starts directly after a registration.
+
+The child now leaves the three settings in `/tmp/hinfo.end` (mode 0600), and
+`S99fog` reads the file directly after `fog` returns.
+
+- The file holds only the lines `shutdown=0` or `1`, `shutdownforced=0` or `1`
+  and `isdebug=1`. Nothing sources it, and each reader accepts only these lines.
+  `S99fog` does not source the reply itself after `fog`, because a reply can hold
+  a password.
+- `endSettingsIn()` takes the settings from the reply as data, with the statement
+  split of `hostInfoStatements()`. It accepts only `shutdown='1'`,
+  `shutdownforced='1'`, and `isdebug=` with `yes` or `y`. Any other value counts
+  as not there.
+- **USB boot** (`usbEndSettings()`): a name on the kernel line wins, as it does
+  when the reply is sourced, so it gets no line. With a `mode=` on the kernel
+  line, the boot runs an entry of the USB menu and not the task, so FOS writes
+  nothing.
+- **Debug task on a USB boot**: `bin/fog` ends before the post-init scripts, and
+  `S99fog` opens the debug screen. The debug shell is a process of init and gets
+  no variable from `S99fog`. So the `isdebug=1` line stays until the computer
+  restarts. It tells `bin/fog` that a person typed `fog`, and the task then runs.
+  A refused reply runs no task there, although the reply before it had a `type`.
+- **Deploy after a registration** (`deployEndSettings()`): the file always has
+  both shutdown lines. So only the settings of that deploy count, not a
+  `shutdown=1` on the kernel line of the registration. It has no `isdebug` line:
+  this deploy does not open the debug shell.
+- Both also export `endShutdown` and `endForced`, so that the screen says what
+  `S99fog` then does.
+
+A network boot of a task does not change: `loadTaskInfo()` reads the settings
+before `S99fog` uses them, and there is no `/tmp/hinfo.end`.
+
+Guarded by `tests/checks/usb-boot-refusal.sh` and
+`tests/checks/register-continue.sh`.
 
 ## References
 
