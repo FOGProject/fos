@@ -15,8 +15,9 @@
 #     mode, the kind of wipe and the account with the task the server has now.
 #  7. A task that stops leaves /tmp/fog.unfinished, and ends with status 1.
 #  8. fog.testdisk and fog.photorec check in, and run with every answer.
-#  9. fog.enrollsb changes a Secure Boot key only after a go. The boot menu
-#     entry has no task and asks nothing (fogproject#4699).
+#  9. fog.enrollsb and fog.enrollsbforce change a Secure Boot key only after a
+#     go. A boot with no task, as from the boot menu, asks nothing
+#     (fogproject#4699).
 #
 # Usage: bash tests/checks/task-started.sh
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,6 +43,7 @@ note() {
     for f in taskIdField taskKind taskKindIn goIsForThisTask startOrStop hostInfoStatements; do
         sed -n "/^$f() {/,/^}/p" "$OVERLAY/usr/share/fog/lib/funcs.sh"
     done | sed "s#/tmp/#$WORK/#g"
+    sed -n '/^sbStartOrStop() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/secureboot-funcs.sh"
     # NOW is what the server has now: mode/wipemode/winuser, or "lost" for no
     # reply. A list works as for ANSWER.
     echo "W='$WORK'"
@@ -87,6 +89,8 @@ wipeDisk() { echo "CHANGE wipe"; }; chntpw() { echo "CHANGE password" >&3; retur
 hasBitlockerSignature() { return 1; }; fsTypeSetting() { fstype=ntfs; }; ntfs-3g() { :; }
 testdisk() { echo "TOOL testdisk"; }; photorec() { echo "TOOL photorec"; }
 sbEnroll() { echo "CHANGE keys"; }; sbReport() { sbNoTask=\${NOTASK-0}; }; sbMaybeConfirmEnrollmentReboot() { :; }
+sbState() { echo setup; }; sbPlatformBits() { echo 64; }; sbFetchCert() { :; }; sbCertFingerprint() { :; }
+sbEnrollDb() { echo "CHANGE keys"; }; sbKeptReport() { :; }
 handleError() { echo "REPORT \$1"; exit 1; }
 . "$WORK/lib.sh"
 EOF
@@ -146,14 +150,16 @@ note "File Recovery runs with every answer" "$(run fog.photorec gone)" "POST TOO
 note "Test Disk runs with every answer" "$(run fog.testdisk gone)" "POST TOOL testdisk COMPLETE "
 note "Test Disk runs without an answer" "$(run fog.testdisk down)" "POST TOOL testdisk COMPLETE "
 note "File Recovery runs without an answer" "$(run fog.photorec down)" "POST TOOL photorec COMPLETE "
-enroll() { MODE=enrollsb run fog.enrollsb "$1"; }
-note "an enrollment asks first" "$(enroll go)" "POST CHANGE keys COMPLETE "
-note "a canceled enrollment changes no key" "$(enroll gone)" "POST  * This task was canceled "
-note "an enrollment without an answer changes no key" "$(enroll down)" "POST  * The FOG server did not confirm "
-note "an enrollment with another answer changes no key" "$(enroll old)" "POST  * The FOG server did not confirm "
-note "a canceled enrollment of a USB boot changes no key" "$(TI='' TK='&fogreporttoken=x' boottype=usb enroll gone)" "POST  * This task was canceled "
-note "a canceled debug enrollment changes no key" "$(isdebug=yes enroll gone)" "POST  * This task was canceled "
-note "an enrollment from the boot menu asks nothing" "$(TI='' ID='' NOTASK=1 enroll down)" "CHANGE keys "
-enroll gone >/dev/null
-note "a canceled enrollment says that no key changed" "$(ANSWER=gone taskinfo=1 mode=enrollsb bash "$WORK/run" 2>&1 | grep -c 'so no Secure Boot key was changed')" 1
+for s in enrollsb enrollsbforce; do
+    enroll() { MODE=$s run fog.$s "$1"; }
+    note "$s asks first" "$(enroll go)" "POST CHANGE keys COMPLETE "
+    note "$s: a canceled task changes no key" "$(enroll gone)" "POST  * This task was canceled "
+    note "$s: no answer changes no key" "$(enroll down)" "POST  * The FOG server did not confirm "
+    note "$s: another answer changes no key" "$(enroll old)" "POST  * The FOG server did not confirm "
+    note "$s: a canceled task of a USB boot changes no key" "$(TI='' TK='&fogreporttoken=x' boottype=usb enroll gone)" "POST  * This task was canceled "
+    note "$s: a canceled debug task changes no key" "$(isdebug=yes enroll gone)" "POST  * This task was canceled "
+    note "$s: a boot with no task asks nothing" "$(TI='' ID='' NOTASK=1 enroll down | sed 's/COMPLETE //')" "CHANGE keys "
+    enroll gone >/dev/null
+    note "$s: a canceled task says that no key changed" "$(ANSWER=gone taskinfo=1 mode=$s bash "$WORK/run" 2>&1 | grep -c 'so no Secure Boot key was changed')" 1
+done
 exit $fails
