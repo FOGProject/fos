@@ -9,6 +9,8 @@ cert="/tmp/MOK.der"
 echo " * [TEST] Forcing Secure Boot database write (no Setup Mode check)"
 echo
 
+sbStartOrStop
+
 dots "Checking firmware state"
 state=$(sbState)
 echo "$state"
