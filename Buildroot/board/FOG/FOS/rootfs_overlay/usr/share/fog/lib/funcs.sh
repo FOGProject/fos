@@ -7391,6 +7391,96 @@ prepareFogRaid() {
     fi
 }
 
+# Returns 0 when S99fog powers the computer off at the end of this boot, for a
+# message that says so before the end (fogproject#4616).
+#
+# S99fog leaves its own two values in the environment. The shutdown= of a script
+# can be another one: the script also reads the reply of a USB boot, or of a task
+# that began later in this boot. usbEndSettings() and deployEndSettings() set the
+# two again when S99fog will read other values from /tmp/hinfo.end.
+powersOffAtEnd() {
+    local shutdown="${endShutdown:-$shutdown}" shutdownforced="${endForced:-$shutdownforced}"
+    resolveShutdown
+    [[ $shutdown -eq 1 ]]
+}
+# A USB boot, and a deploy after a registration, get their task in a child process
+# of S99fog, so S99fog does not have its shutdown and debug settings. The next
+# functions give them to it in /tmp/hinfo.end (fos#388, ADR-0023).
+#
+# The file holds only the lines shutdown=0 or 1, shutdownforced=0 or 1 and
+# isdebug=1. It is read line by line and never sourced. S99fog removes an old one
+# before it starts fog.
+#
+# Prints shutdown, shutdownforced and isdebug, each on a line, when the reply asks
+# for it. The reply is read as data: any other value counts as not there.
+#
+# $1 is the reply file
+endSettingsIn() {
+    local line
+    while IFS= read -r line; do
+        case $line in
+            "export shutdown='1'") echo shutdown ;;
+            "export shutdownforced='1'") echo shutdownforced ;;
+            "export isdebug='"[Yy]"'"|"export isdebug='"[Yy][Ee][Ss]"'") echo isdebug ;;
+        esac
+    done < <(hostInfoStatements split /dev/null "$1")
+}
+# Writes the lines on stdin to /tmp/hinfo.end, in place of an older file.
+writeEndSettings() {
+    rm -f /tmp/hinfo.end
+    (umask 077; cat > /tmp/hinfo.end)
+}
+# Returns 0 when the task of this USB boot is a debug task. The line stays until
+# the computer restarts, so it also tells bin/fog that a person typed "fog" in the
+# debug shell.
+usbDebugTask() {
+    grep -Fxqs 'isdebug=1' /tmp/hinfo.end
+}
+# Keeps what the reply of a USB boot asks for. bin/fog runs it before it sources
+# the reply, so a name that is set here is on the kernel line. The kernel line
+# wins, as it does when the reply is sourced.
+usbEndSettings() {
+    local name lines=""
+    export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"
+    for name in $(endSettingsIn /tmp/hinfo.txt); do
+        [[ -z ${!name} ]] || continue
+        lines+="$name=1"$'\n'
+        case $name in
+            shutdown) endShutdown=1 ;;
+            shutdownforced) endForced=1 ;;
+        esac
+    done
+    [[ -z $lines ]] || printf '%s' "$lines" | writeEndSettings
+}
+# Keeps the shutdown settings of a deploy that starts after a registration. Both
+# lines are always there, so nothing older counts: not the kernel line, and not an
+# older file.
+deployEndSettings() {
+    local name
+    export endShutdown=0 endForced=0
+    for name in $(endSettingsIn /tmp/hinfo.txt); do
+        case $name in
+            shutdown) endShutdown=1 ;;
+            shutdownforced) endForced=1 ;;
+        esac
+    done
+    # In the debug shell S99fog has ended, and the isdebug line has to stay
+    usbDebugTask && return 0
+    printf 'shutdown=%s\nshutdownforced=%s\n' "$endShutdown" "$endForced" | writeEndSettings
+}
+# Sets $shutdown and $shutdownforced from /tmp/hinfo.end. A name with no line keeps
+# its value.
+readEndSettings() {
+    local line
+    [[ -f /tmp/hinfo.end ]] || return 0
+    while IFS= read -r line; do
+        case $line in
+            shutdown=[01]) shutdown="${line#*=}" ;;
+            shutdownforced=[01]) shutdownforced="${line#*=}" ;;
+        esac
+    done < /tmp/hinfo.end
+}
+
 rebootConfirmationPrompt() {
     local answer
     [[ -t 0 && -t 1 ]] || return 1
@@ -7417,6 +7507,48 @@ confirmIntermediateReboot() {
         sleep 1
     done
 }
+# Prints a text of the server as one line of 300 characters at most. Print the
+# result with printf and never with echo -e: anybody can answer in place of the
+# server.
+#
+# A text with 32 hexadecimal digits in a row can hold a key or a token, for
+# example a key with one digit too many. It is not shown. This looks at the whole
+# text: after the cut, only the first digits of a key can be left.
+#
+# $1 is the text
+serverTextLine() {
+    # +x: see contentRefetch()
+    local +x text="${1//[^[:print:]]/ }"
+    [[ ! $text =~ [[:xdigit:]]{32} ]] || text="an answer that FOS does not know"
+    text="${text:0:300}"
+    [[ -n ${text// /} ]] || text="nothing"
+    printf '%s\n' "$text"
+}
+# Says why no task starts after a registration, and waits so that a person can
+# read it (fos#390).
+#
+# The server refuses the key with one text for two causes: the computer has no
+# task, or FOG_HOSTKEY_ALLOWED_SOURCES does not include its address. FOS cannot
+# know which one it is, so "refused" names both.
+#
+# $1 is the rest of the first line
+# $2 is "refused" when the server refused the key, else empty
+noTaskStarts() {
+    local end="restarts"
+    powersOffAtEnd && end="powers off"
+    printf ' * No task starts in this boot%s\n' "$1"
+    if [[ $2 == refused ]]; then
+        echo " * This is normal when FOG has no task for this computer."
+        echo " * If FOG has a task for it, the boot menu starts it at the next network boot."
+        echo " * To start a task in the same boot, FOG_HOSTKEY_ALLOWED_SOURCES in the FOG settings must be empty or include the address of this computer."
+        printClientAddresses
+    else
+        echo " * If FOG has a task for this computer, the boot menu starts it at the next network boot."
+    fi
+    echo " * This computer $end now."
+    # Not read: a key that was pressed earlier would end the wait at once
+    usleep 10000000
+}
 # Runs the deploy in this session after a registration that asked for one.
 #
 # Registration used to end with a reboot, and the next PXE boot started the
@@ -7429,7 +7561,9 @@ confirmIntermediateReboot() {
 # an old server (no samebootok line), samebootok=0, a key or hostinfo call that
 # fails, and a Secure Boot enrollment that wrote firmware state this boot
 # (sbEnrollWrote=1, set in secureboot-funcs.sh), which only takes effect after a
-# reboot. It always returns 0 so it can never fail a registration.
+# reboot. It always returns 0 so it can never fail a registration. The screen says
+# why no task starts, also after a quick registration that asked for no deploy: FOS
+# cannot tell the two apart (fos#390).
 #
 # The same when the server named no host for this registration (hostMacs()). FOS
 # then asks for nothing, because the cards can belong to another host.
@@ -7438,28 +7572,53 @@ confirmIntermediateReboot() {
 # which also drops hostadpass and hostproductkey. Here mode is cleared as well, so
 # the sub-script does not re-enter registration. Every sub-script reads the file.
 continueIntoTask() {
-    local ok=0
+    local ok=0 why="" noSettingsText=": the FOG server did not send the task settings."
     [[ -z $web ]] && return 0
-    rm -f /tmp/hinfo.continue /tmp/fogcontent.vars
+    # A USB boot can have left a reply in hinfo.txt, with the join password
+    rm -f /tmp/hinfo.txt /tmp/hinfo.continue /tmp/fogcontent.vars
     if [[ $(hostMacs) == none ]]; then
         echo " * No task starts in this boot: the FOG server named no host for this registration."
-        echo " * This computer restarts now. If FOG has a task for it, the boot menu starts the task."
+        if powersOffAtEnd; then
+            echo " * This computer powers off now. If FOG has a task for it, the boot menu starts the task at the next network boot."
+        else
+            echo " * This computer restarts now. If FOG has a task for it, the boot menu starts the task."
+        fi
         echo " * Read the message above. If there is none, check the MAC addresses and the serial number of the host in FOG."
         usleep 5000000
         return 0
     fi
     # "strict": a reply that is not a key ends it here. content=1 asks for the
     # HTTPS content values; this reply goes through writeHostInfoOverride().
-    fetchHostInfo strict "&content=1" || { rm -f /tmp/hinfo.txt; return 0; }
+    if ! fetchHostInfo strict "&content=1"; then
+        # Not read: a reply that was cut off can hold the join password.
+        rm -f /tmp/hinfo.txt
+        if [[ $serverBody =~ ^[0-9a-f]{128}$ ]]; then
+            noTaskStarts "$noSettingsText"
+        elif [[ -n $serverReason ]]; then
+            noTaskStarts ": $serverReason"
+        else
+            noTaskStarts ". The FOG server answered: $(serverTextLine "$serverBody")" refused
+        fi
+        return 0
+    fi
     # Matched as a whole line and never sourced: an error body is not shell.
     if grep -Fxq "[[ -z \$samebootok ]] && export samebootok='1'" /tmp/hinfo.txt \
         && [[ ${sbEnrollWrote:-0} -eq 0 ]]; then
         writeHostInfoOverride
         echo "export mode=" >> /tmp/hinfo.continue
+        deployEndSettings
         ok=1
+    elif grep -q '^\[\[ -z \$mac \]\] && export mac=' /tmp/hinfo.txt; then
+        echo " * FOG has a task for this computer. It starts at the next network boot."
+    elif grep -Fq ']] && export ' /tmp/hinfo.txt; then
+        # Settings, so the text can hold the join password
+        why="$noSettingsText"
+    else
+        why=". The FOG server answered: $(serverTextLine "$(tr -d '\0' < /tmp/hinfo.txt)")"
     fi
     # The reply is no longer needed, and it can hold the join password.
     rm -f /tmp/hinfo.txt
+    [[ -z $why ]] || noTaskStarts "$why"
     # A registration that runs on into a deploy has a task now, so it fetches
     # the secrets here (fogproject#2607); bin/fog ran before it had one.
     [[ $ok -eq 1 ]] && { fetchFosSecrets; fog.download; }
@@ -8148,7 +8307,27 @@ hostNotConfirmed() {
     # Not echo -e: the file can hold a text of the server
     printf '%s\n\n' "$(< /tmp/fog.nohost)"
 }
+# Prints the hardware identity of this computer as post fields, on a boot from
+# USB (fogproject#4645). Such a boot has no boot menu, so the server needs the
+# fields to find the host as the menu does: a network card can belong to another
+# computer. The encoding is the one of the inventory. A network boot prints
+# nothing: the menu has decided its host, on the kernel line. An older server
+# ignores the fields.
+usbIdentity() {
+    [[ ${boottype-} == usb ]] || return 0
+    local field value out=""
+    for field in sysuuid:system-uuid sysserial:system-serial-number \
+        mbserial:baseboard-serial-number caseasset:chassis-asset-tag; do
+        value=$(dmidecode -s "${field#*:}")
+        out+="&${field%%:*}=$(echo ${value,,} | base64 | tr -d '\n')"
+    done
+    printf '%s&memserials=%s' "$out" "$(getMemSerials64)"
+}
 # Fetches this host's key and then its hostinfo reply into /tmp/hinfo.txt.
+#
+# A boot from USB sends usbIdentity() with both requests. When the server finds
+# the host by it, the key reply names the MAC of that host, as after a
+# registration (keepRegisteredMac()), and FOS asks with that one from then on.
 #
 # Shared by the USB boot path in bin/fog and by continueIntoTask(), so the two
 # cannot drift. Leaves the MAC in $hostInfoMac and the system UUID in $sysuuid.
@@ -8184,6 +8363,7 @@ fetchHostInfo() {
     local +x key="" lastkey=""
     local keyrc=0
     local up="" tries=1 try=0 rc=0 admission=0
+    local identity="" head=""
     [[ $2 == *'&firmwarecontent=1'* ]] && admission=1 tries=4
     hostInfoMac=$(hostMacs)
     if [[ $hostInfoMac == none ]]; then
@@ -8194,12 +8374,19 @@ fetchHostInfo() {
     fi
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
+    identity=$(usbIdentity)
+    head="sysuuid=${sysuuid}"
+    [[ -z $identity ]] || head="${identity#&}"
     while [[ $try -lt $tries ]]; do
         try=$((try + 1))
         [[ $try -gt 1 ]] && usleep 2000000
-        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)" "${3-}"
+        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)$identity" "${3-}"
         keyrc=$?
         key="$serverBody"
+        if [[ -n $identity && -n ${serverHostMac-} ]]; then
+            keepRegisteredMac
+            hostInfoMac=$(hostMacs)
+        fi
         if [[ $admission -eq 1 ]]; then
             hostInfoReplied "$serverCurlRc" || continue
             # A key that reached no hostinfo.php is still locked, and the server
@@ -8239,7 +8426,7 @@ fetchHostInfo() {
             umask 077
             # +x: a kernel-line variable of this name is exported, and a local
             # keeps that. This one can hold the token.
-            local +x post="sysuuid=${sysuuid}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
+            local +x post="${head}&mac=$hostInfoMac&hosttoken=${key}$2&report=1"
             local flags=-Ls
             [[ $admission -eq 1 ]] && flags=-fLs
             # On stdin, so the tokens are in no argument list
@@ -8415,7 +8602,11 @@ handleError() {
     if [[ -z $isdebug ]]; then
         echo "##############################################################################"
         echo "#                                                                            #"
-        echo "#                      Computer will reboot in 1 minute                      #"
+        if powersOffAtEnd; then
+            echo "#                    Computer will power off in 1 minute                     #"
+        else
+            echo "#                      Computer will reboot in 1 minute                      #"
+        fi
         echo "#                                                                            #"
         echo "##############################################################################"
         usleep 60000000
