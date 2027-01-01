@@ -1,0 +1,64 @@
+# New options that are off on purpose, each with the reason (fos#398).
+#
+#   <option> [<arch>,<arch>] <reason>
+#
+# <option> can be a pattern, also with the Kconfig file: drivers/soc/*:*. Without
+# an architecture the line is for all three. kernel-lists.py check reads this.
+
+# Decided for 7.3
+MGBE The driver in 7.3 drops each packet that it has to send. Look at it again in the next kernel.
+DINGHAI* In 7.3 the ZTE driver only finds the card. It has no network device yet.
+ALIBABA_EEA A virtual network card of Alibaba Cloud. FOS images computers and local VMs.
+IXD Only the control function of an Intel infrastructure card. The network goes through idpf.
+SFC_CXL Memory of a Solarflare card over CXL. The network works without it.
+ADIN1140* 10BASE-T1S over SPI, for industrial boards.
+QCOM_PAS* Starts the other processors of a Qualcomm chip. No disk or network needs it.
+INTEL_SSEI* Talks to the security engine of an Intel processor. FOS has no program that uses it.
+INTEL_MEI_CSC Firmware updates of Intel graphics cards.
+PCI_TSM Encrypts the PCIe link of confidential VMs.
+PCI_PWRCTRL_* Switches the power of PCIe slots on boards with a device tree.
+USB4_STREAM Sends data between two computers over a Thunderbolt cable.
+INTEL_EHL_PSE_IO GPIO and timer of Elkhart Lake. Its network ports use dwmac-intel.
+MSHV_VTL For the host side of Hyper-V.
+IOMMU_PT_AMDV1 Only AMD_IOMMU uses it, and FOS does not switch that on.
+AMD_IOMMU_IOMMUFD For the pass-through of devices to a VM.
+RAMDAX Uses a part of the memory as a disk.
+DM_INLINECRYPT Encryption in the storage controller. FOS opens LUKS with dm-crypt.
+MTD_VIRT_CONCAT Joins flash chips of a board.
+NVME_TARGET_AUTH_DEBUG The server side of NVMe over a network.
+MCTP_TRANSPORT_* Management controllers of servers.
+PSE_REALTEK_MCU_* Power over Ethernet in switches.
+MFD_PF1550 A power chip of NXP boards.
+ARM64_MPAM Shares the cache between programs.
+X86_CPU_RESCTRL_INTEL_AET Shares and measures the cache and the energy of programs.
+ACPI_APEI_GHES_NVIDIA Error reports of NVIDIA servers.
+ARM_SDEI_NMI Finds a hang of a processor.
+AMD_SBTSI Temperature of an AMD server, for its management controller.
+
+# Laptop extras: lights, fan profiles, keys, docks
+drivers/platform/x86/*:* Lights, fan profiles, keys or docks. Nothing that imaging needs.
+
+# Boards and chips that the arm64 kernel of FOS does not support (ADR-0015)
+ARCH_BST A chip for cars.
+MMC_SDHCI_BST The same chip.
+drivers/soc/*:* A chip family that FOS does not support.
+drivers/pci/controller/*:* The PCIe port of a chip family that FOS does not support. ACPI computers use the generic one.
+drivers/irqchip/*:* A chip family that FOS does not support.
+drivers/platform/arm64/*:* Qualcomm reference boards.
+DWMAC_EIC7700 A RISC-V chip.
+DWMAC_NUVOTON A chip family that FOS does not support.
+DWMAC_SPACEMIT A RISC-V chip.
+MDIO_PIC64HPSC A RISC-V chip.
+MEDIATEK_FE_SOC_PHY A chip for routers.
+SCSI_UFS_AMD_VERSAL2 A chip family that FOS does not support.
+USB_DWC3_* The USB port of a chip family that FOS does not support.
+STM32_DBG_BUS A chip family that FOS does not support.
+VSI_IOMMU A chip family that FOS does not support.
+IOMMU_PT_RISCV64 RISC-V only.
+S390_CPUIDLE IBM mainframes only.
+
+# Test and debug code
+*KUNIT* Test code.
+ASPEED_AST2700_INTC_TEST Test code.
+DEBUG_GENERIC_PT Debug code.
+IOMMU_DEBUG_PAGEALLOC Debug code.

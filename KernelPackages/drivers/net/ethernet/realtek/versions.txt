@@ -1,6 +1,10 @@
 Realtek download page: https://www.realtek.com/Download/List?cate_id=584
 
-2.5G Ethernet r8125 = 9.016.01 (2025/08/15)
-5G Ethernet r8126 = 10.016.00 (2025/07/01)
-10G Ethernet r8127 = 11.016.00 (2026/03/06)
-GBE Ethernet r8168 = 8.056.02 (2026/01/28)
+Copied from the tags of github.com/openwrt/rtl8125, rtl8126, rtl8127 and
+rtl8168, which publish the Realtek files unchanged (the page above needs a
+CAPTCHA). Only Makefile and Kconfig are FOS files.
+
+2.5G Ethernet r8125 = 9.018.00
+5G Ethernet r8126 = 10.018.00
+10G Ethernet r8127 = 11.017.02
+GBE Ethernet r8168 = 8.057.00

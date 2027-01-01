@@ -395,5 +395,8 @@ done
 sbEnrollAtRegistration "$registrationIdentity" && sbConfirmRegistrationReboot
 # Deploy now without a reboot when the server says the next boot would be the
 # same as this one. Returns at once otherwise, and the host reboots as before.
+# The deploy sends its screen to the server (fogproject#4012), and a typed
+# product key can still be on it.
+[[ -n $productKey && $realdoimage == "$(echo -n 1 | base64)" ]] && clear
 [[ $realdoimage == "$(echo -n 1 | base64)" ]] && continueIntoTask
 usleep 2000000

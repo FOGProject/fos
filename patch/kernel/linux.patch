@@ -19,9 +19,22 @@ This is those four patches combined and adapted to vanilla 6.12.35:
 
 Adaptation: dropped the pci_lock_rescan_remove()/pci_unlock_rescan_remove()
 calls in vmd_enable_domain, which exist only in Ubuntu's 6.11 tree, and
-Ubuntu's aspm_os_control field which mainline lacks. Everything else is
-verbatim. Remove this patch once the upstream series lands in the stable
-kernel FOS builds from.
+Ubuntu's aspm_os_control field which mainline lacks.
+
+Rebased on 7.3.11, which has bus numbers from the BIOS for device 28C1, a
+flush read before each interrupt on Meteor Lake and Arrow Lake, and a limit
+on the bus range. What the rebase changed in the Ubuntu code:
+
+- VMD_FEAT_HAS_PCH_ROOTBUS is bit 8. 7.3 uses bits 6 and 7.
+- vmd_cfg_addr() and vmd_domain_reset() use vmd_bus_to_ecam(). The reset loop
+  of both root buses stays inside the CFGBAR mapping.
+- The second root bus gets the host bridge flags under the same condition as
+  the first one (not in a guest).
+- When the second root bus cannot be created, the driver keeps the first one.
+  The Ubuntu code read a NULL pointer there.
+
+Remove this patch once the upstream series lands in the stable kernel FOS
+builds from. 7.3.11 does not have it.
 
 --- a/drivers/pci/controller/vmd.c
 +++ b/drivers/pci/controller/vmd.c
@@ -57,23 +70,23 @@ kernel FOS builds from.
 +	VMD_BUS_COUNT
 +};
 +
- enum vmd_features {
- 	/*
- 	 * Device may contain registers which hint the physical location of the
-@@ -77,6 +102,12 @@
- 	 * proper power management of the SoC.
+ /* DMR BAR4 register offsets */
+ #define SHADOW_MEMBAR1_28C1		0x2818 /* MEMBAR1 physical address */
+ #define SHADOW_MEMBAR2_28C1		0x2820 /* MEMBAR2 physical address */
+@@ -109,6 +134,12 @@
+ 	 * against the child's writes and is not sufficient (measured).
  	 */
- 	VMD_FEAT_BIOS_PM_QUIRK		= (1 << 5),
+ 	VMD_FEAT_INTERRUPT_QUIRK	= (1 << 7),
 +
 +	/*
 +	 * Starting from Intel Arrow Lake, VMD devices have their VMD rootports
 +	 * connected to CPU IOC and PCH rootbuses.
 +	 */
-+	VMD_FEAT_HAS_PCH_ROOTBUS	= (1 << 6)
++	VMD_FEAT_HAS_PCH_ROOTBUS	= (1 << 8),
  };
  
  #define VMD_BIOS_PM_QUIRK_LTR	0x1003	/* 3145728 ns */
-@@ -84,7 +115,8 @@
+@@ -116,7 +147,8 @@
  #define VMD_FEATS_CLIENT	(VMD_FEAT_HAS_MEMBAR_SHADOW_VSCAP |	\
  				 VMD_FEAT_HAS_BUS_RESTRICTIONS |	\
  				 VMD_FEAT_OFFSET_FIRST_VECTOR |		\
@@ -83,7 +96,7 @@ kernel FOS builds from.
  
  static DEFINE_IDA(vmd_instance_ida);
  
-@@ -135,10 +167,10 @@
+@@ -179,10 +211,10 @@
  	struct vmd_irq_list	*irqs;
  
  	struct pci_sysdata	sysdata;
@@ -97,7 +110,7 @@ kernel FOS builds from.
  	u8			first_vec;
  	char			*name;
  	int			instance;
-@@ -389,11 +421,30 @@
+@@ -444,21 +476,37 @@
  	}
  }
  
@@ -106,15 +119,23 @@ kernel FOS builds from.
 +	return vmd->busn_start[VMD_BUS_1] != 0;
 +}
 +
+ static unsigned int vmd_bus_to_ecam(struct vmd_dev *vmd, unsigned int busnr)
+ {
+ 	if (!!(vmd->features & VMD_FEAT_USE_BIOS_INFO))
+ 		return busnr;
+ 
+-	return busnr - vmd->busn_start;
++	return busnr - vmd->busn_start[VMD_BUS_0];
+ }
+ 
  static void __iomem *vmd_cfg_addr(struct vmd_dev *vmd, struct pci_bus *bus,
  				  unsigned int devfn, int reg, int len)
  {
--	unsigned int busnr_ecam = bus->number - vmd->busn_start;
--	u32 offset = PCIE_ECAM_OFFSET(busnr_ecam, devfn, reg);
 +	unsigned char bus_number;
-+	unsigned int busnr_ecam;
-+	u32 offset;
-+
+ 	unsigned int busnr_ecam;
+ 	u32 offset;
+ 
+-	busnr_ecam = vmd_bus_to_ecam(vmd, bus->number);
 +	/*
 +	 * VMD WA: for PCH rootbus, bus number is set to VMD_PRIMARY_PCH_BUS
 +	 * (see comment in vmd_create_pch_bus()) but original value is 0xE1
@@ -125,18 +146,27 @@ kernel FOS builds from.
 +	else
 +		bus_number = bus->number;
 +
-+	busnr_ecam = bus_number - vmd->busn_start[VMD_BUS_0];
-+	offset = PCIE_ECAM_OFFSET(busnr_ecam, devfn, reg);
++	busnr_ecam = vmd_bus_to_ecam(vmd, bus_number);
+ 	offset = PCIE_ECAM_OFFSET(busnr_ecam, devfn, reg);
  
  	if (offset + len >= resource_size(&vmd->dev->resource[VMD_CFGBAR]))
- 		return NULL;
-@@ -520,10 +571,15 @@
+@@ -590,7 +638,7 @@
+ 	unsigned int ecam_start;
  
+ 	cfgbar_buses = resource_size(&vmd->dev->resource[VMD_CFGBAR]) >> 20;
+-	ecam_start = vmd_bus_to_ecam(vmd, vmd->resources[0].start);
++	ecam_start = vmd_bus_to_ecam(vmd, vmd->resources[VMD_RES_CFGBAR].start);
+ 	if (ecam_start >= cfgbar_buses)
+ 		return 0;
+ 
+@@ -598,14 +646,19 @@
+ }
  static void vmd_domain_reset(struct vmd_dev *vmd)
  {
 -	u16 bus, max_buses = resource_size(&vmd->resources[0]);
 +	u16 bus, max_buses = resource_size(&vmd->resources[VMD_RES_CFGBAR]);
  	u8 dev, functions, fn, hdr_type;
+ 	unsigned int ecam_bus;
  	char __iomem *base;
  
 +	if (vmd_has_pch_rootbus(vmd)) {
@@ -144,10 +174,14 @@ kernel FOS builds from.
 +		max_buses += 2;
 +	}
 +
+ 	max_buses = min_t(u16, max_buses, vmd_cfgbar_ecam_space(vmd));
  	for (bus = 0; bus < max_buses; bus++) {
+-		ecam_bus = vmd_bus_to_ecam(vmd, vmd->resources[0].start + bus);
++		ecam_bus = vmd_bus_to_ecam(vmd, vmd->resources[VMD_RES_CFGBAR].start + bus);
  		for (dev = 0; dev < 32; dev++) {
- 			base = vmd->cfgbar + PCIE_ECAM_OFFSET(bus,
-@@ -568,8 +624,8 @@
+ 			base = vmd->cfgbar + PCIE_ECAM_OFFSET(ecam_bus,
+ 						PCI_DEVFN(dev, 0), 0);
+@@ -649,8 +702,8 @@
  
  static void vmd_attach_resources(struct vmd_dev *vmd)
  {
@@ -158,7 +192,7 @@ kernel FOS builds from.
  }
  
  static void vmd_detach_resources(struct vmd_dev *vmd)
-@@ -648,7 +704,7 @@
+@@ -713,7 +766,7 @@
  	return 0;
  }
  
@@ -167,7 +201,7 @@ kernel FOS builds from.
  {
  	struct pci_dev *dev = vmd->dev;
  	u16 reg;
-@@ -661,14 +717,25 @@
+@@ -726,14 +779,25 @@
  
  		switch (BUS_RESTRICT_CFG(reg)) {
  		case 0:
@@ -197,7 +231,25 @@ kernel FOS builds from.
  			break;
  		default:
  			pci_err(dev, "Unknown Bus Offset Setting (%d)\n",
-@@ -790,17 +857,252 @@
+@@ -770,7 +834,7 @@
+ 	bar4_2840 = readq(bar4 + BASE_ID_REG_28C1);
+ 	base_id = bar4_2840 & 0xFFFFFF;
+ 	base_bus = base_id >> 8;
+-	vmd->busn_start = base_bus;
++	vmd->busn_start[VMD_BUS_0] = base_bus;
+ 
+ 	/* Calculate offsets like vmd_get_phys_offsets() does */
+ 	if (phys1)
+@@ -887,7 +951,7 @@
+ 	 * limits the bus range to between 0-127, 128-255, or 224-255.
+ 	 */
+ 	if (features & VMD_FEAT_HAS_BUS_RESTRICTIONS) {
+-		ret = vmd_get_bus_number_start(vmd);
++		ret = vmd_get_bus_number_start(vmd, features);
+ 		if (ret)
+ 			return ret;
+ 	}
+@@ -954,18 +1018,255 @@
  	return 0;
  }
  
@@ -207,12 +259,16 @@ kernel FOS builds from.
 -	struct pci_sysdata *sd = &vmd->sysdata;
 -	struct resource *res;
 +	struct resource *res = &vmd->dev->resource[VMD_CFGBAR];
++	resource_size_t busn_end;
++
++	/* Do not let resource[0] end go out of bounds */
++	busn_end = vmd->busn_start[VMD_BUS_0] + (resource_size(res) >> 20) - 1;
++	busn_end = min_t(resource_size_t, busn_end, 0xff);
 +
 +	vmd->resources[VMD_RES_CFGBAR] = (struct resource){
 +		.name = "VMD CFGBAR",
 +		.start = vmd->busn_start[VMD_BUS_0],
-+		.end = vmd->busn_start[VMD_BUS_0] +
-+		       (resource_size(res) >> 20) - 1,
++		.end = busn_end,
 +		.flags = IORESOURCE_BUS | IORESOURCE_PCI_FIXED,
 +	};
 +
@@ -396,7 +452,7 @@ kernel FOS builds from.
 +}
 +
 +static int vmd_create_pch_bus(struct vmd_dev *vmd, struct pci_sysdata *sd,
-+			      resource_size_t *offset)
++			      resource_size_t *offset, bool vmd_in_guest)
 +{
 +	LIST_HEAD(resources_pch);
 +
@@ -412,8 +468,6 @@ kernel FOS builds from.
 +
 +	if (!vmd->bus[VMD_BUS_1]) {
 +		pci_free_resource_list(&resources_pch);
-+		pci_stop_root_bus(vmd->bus[VMD_BUS_1]);
-+		pci_remove_root_bus(vmd->bus[VMD_BUS_1]);
 +		return -ENODEV;
 +	}
 +
@@ -430,9 +484,10 @@ kernel FOS builds from.
 +	 */
 +	vmd->bus[VMD_BUS_1]->number = VMD_PRIMARY_PCH_BUS;
 +
-+	vmd_copy_host_bridge_flags(
-+		pci_find_host_bridge(vmd->dev->bus),
-+		to_pci_host_bridge(vmd->bus[VMD_BUS_1]->bridge));
++	if (!vmd_in_guest)
++		vmd_copy_host_bridge_flags(
++			pci_find_host_bridge(vmd->dev->bus),
++			to_pci_host_bridge(vmd->bus[VMD_BUS_1]->bridge));
 +
 +	if (vmd->irq_domain)
 +		dev_set_msi_domain(&vmd->bus[VMD_BUS_1]->dev,
@@ -450,33 +505,31 @@ kernel FOS builds from.
  	LIST_HEAD(resources);
  	resource_size_t offset[2] = {0};
  	resource_size_t membar2_offset = 0x2000;
+-	resource_size_t busn_end;
 -	struct pci_bus *child;
 -	struct pci_dev *dev;
+ 	bool vmd_in_guest;
  	int ret;
  
- 	/*
-@@ -825,18 +1127,12 @@
- 	 * limits the bus range to between 0-127, 128-255, or 224-255
- 	 */
- 	if (features & VMD_FEAT_HAS_BUS_RESTRICTIONS) {
--		ret = vmd_get_bus_number_start(vmd);
-+		ret = vmd_get_bus_number_start(vmd, features);
- 		if (ret)
- 			return ret;
- 	}
+@@ -974,16 +1275,7 @@
+ 	if (ret)
+ 		return ret;
  
+-	/* Do not let resource[0] end go out of bounds */
 -	res = &vmd->dev->resource[VMD_CFGBAR];
+-	busn_end = vmd->busn_start + (resource_size(res) >> 20) - 1;
+-	busn_end = min_t(resource_size_t, busn_end, 0xff);
 -	vmd->resources[0] = (struct resource) {
 -		.name  = "VMD CFGBAR",
 -		.start = vmd->busn_start,
--		.end   = vmd->busn_start + (resource_size(res) >> 20) - 1,
+-		.end   = busn_end,
 -		.flags = IORESOURCE_BUS | IORESOURCE_PCI_FIXED,
 -	};
 +	vmd_configure_cfgbar(vmd);
  
  	/*
  	 * If the window is below 4GB, clear IORESOURCE_MEM_64 so we can
-@@ -850,36 +1146,12 @@
+@@ -997,36 +1289,12 @@
  	 *
  	 * The only way we could use a 64-bit non-prefetchable MEMBAR is
  	 * if its address is <4GB so that we can convert it to a 32-bit
@@ -514,39 +567,46 @@ kernel FOS builds from.
 -	};
 +	vmd_configure_membar1_membar2(vmd, membar2_offset);
  
- 	sd->vmd_dev = vmd->dev;
- 	sd->domain = vmd_find_free_domain();
-@@ -909,70 +1181,49 @@
+ 	/* Non-zero offset means guest/direct assign view. */
+ 	vmd_in_guest = offset[0] || offset[1];
+@@ -1051,9 +1319,11 @@
  		vmd_set_msi_remapping(vmd, false);
  	}
  
 -	pci_add_resource(&resources, &vmd->resources[0]);
 -	pci_add_resource_offset(&resources, &vmd->resources[1], offset[0]);
 -	pci_add_resource_offset(&resources, &vmd->resources[2], offset[1]);
--
--	vmd->bus = pci_create_root_bus(&vmd->dev->dev, vmd->busn_start,
--				       &vmd_ops, sd, &resources);
--	if (!vmd->bus) {
 +	pci_add_resource(&resources, &vmd->resources[VMD_RES_CFGBAR]);
 +	pci_add_resource_offset(&resources, &vmd->resources[VMD_RES_MBAR_1],
 +				offset[0]);
 +	pci_add_resource_offset(&resources, &vmd->resources[VMD_RES_MBAR_2],
 +				offset[1]);
-+
+ 
+ 	sd->vmd_dev = vmd->dev;
+ 
+@@ -1069,9 +1339,10 @@
+ 
+ 	sd->node = pcibus_to_node(vmd->dev->bus);
+ 
+-	vmd->bus = pci_create_root_bus(&vmd->dev->dev, vmd->busn_start,
+-				       &vmd_ops, sd, &resources);
+-	if (!vmd->bus) {
 +	vmd->bus[VMD_BUS_0] = pci_create_root_bus(&vmd->dev->dev,
 +						  vmd->busn_start[VMD_BUS_0],
 +						  &vmd_ops, sd, &resources);
 +	if (!vmd->bus[VMD_BUS_0]) {
+ 		pci_bus_release_emul_domain_nr(sd->domain);
  		pci_free_resource_list(&resources);
  		vmd_remove_irq_domain(vmd);
- 		return -ENODEV;
- 	}
- 
--	vmd_copy_host_bridge_flags(pci_find_host_bridge(vmd->dev->bus),
--				   to_pci_host_bridge(vmd->bus->bridge));
-+	vmd_copy_host_bridge_flags(
-+		pci_find_host_bridge(vmd->dev->bus),
-+		to_pci_host_bridge(vmd->bus[VMD_BUS_0]->bridge));
+@@ -1083,58 +1354,35 @@
+ 	 * they don't reflect the physical root bridge capabilities.
+ 	 */
+ 	if (!vmd_in_guest)
+-		vmd_copy_host_bridge_flags(pci_find_host_bridge(vmd->dev->bus),
+-					 to_pci_host_bridge(vmd->bus->bridge));
++		vmd_copy_host_bridge_flags(
++			pci_find_host_bridge(vmd->dev->bus),
++			to_pci_host_bridge(vmd->bus[VMD_BUS_0]->bridge));
  
  	vmd_attach_resources(vmd);
  	if (vmd->irq_domain)
@@ -589,10 +649,11 @@ kernel FOS builds from.
 +	vmd_bus_enumeration(vmd->bus[VMD_BUS_0], features);
 +
 +	if (vmd_has_pch_rootbus(vmd)) {
-+		ret = vmd_create_pch_bus(vmd, sd, offset);
++		ret = vmd_create_pch_bus(vmd, sd, offset, vmd_in_guest);
 +		if (ret) {
++			/* Keep the first bus: its disks still work */
 +			pci_err(vmd->dev, "Can't create PCH bus: %d\n", ret);
-+			return ret;
++			return 0;
  		}
 -	}
 -
@@ -616,7 +677,7 @@ kernel FOS builds from.
  	return 0;
  }
  
-@@ -1066,9 +1317,13 @@
+@@ -1230,9 +1478,13 @@
  {
  	struct vmd_dev *vmd = pci_get_drvdata(dev);
  
@@ -625,14 +686,14 @@ kernel FOS builds from.
  	sysfs_remove_link(&vmd->dev->dev.kobj, "domain");
 -	pci_remove_root_bus(vmd->bus);
 +	pci_remove_root_bus(vmd->bus[VMD_BUS_0]);
-+	if (vmd_has_pch_rootbus(vmd)) {
++	if (vmd->bus[VMD_BUS_1]) {
 +		pci_stop_root_bus(vmd->bus[VMD_BUS_1]);
 +		pci_remove_root_bus(vmd->bus[VMD_BUS_1]);
 +	}
  	vmd_cleanup_srcu(vmd);
  	vmd_detach_resources(vmd);
  	vmd_remove_irq_domain(vmd);
-@@ -1164,4 +1419,4 @@
+@@ -1333,4 +1585,4 @@
  MODULE_AUTHOR("Intel Corporation");
  MODULE_DESCRIPTION("Volume Management Device driver");
  MODULE_LICENSE("GPL v2");
@@ -660,8 +721,13 @@ Sources:
   in release_resource() since upstream e54223275ba1
   (CachyOS/linux-cachyos#1153). The fixup also makes the virtual AHCI skip
   bus PM.
-- Regenerated against 6.18.65, on top of the VMD patch above. The ahci.c
-  hunks are CachyOS's, with new offsets.
+- Regenerated against 7.3.11, on top of the VMD patch above. The ahci.c
+  hunks are CachyOS's, with new offsets. CachyOS carries the same driver on
+  7.3 without the Endless fixup.
+- FOS change for 7.3: the PCI domain number comes from
+  pci_bus_find_emul_domain_nr(). The vmd driver of 7.3 uses that allocator
+  too. With the old search, both drivers could take domain 10000: on one
+  machine, and the second one would lose its disks.
 - FOS change: ahci declines the controller only on x86_64, where the
   driver builds. The 32-bit kernel keeps mainline's ahci behavior, so its
   SATA ports still work in RAID mode.
@@ -723,7 +789,7 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
 -#endif
 --- a/drivers/ata/ahci.c
 +++ b/drivers/ata/ahci.c
-@@ -1722,7 +1722,7 @@
+@@ -2632,7 +2632,7 @@
  	return IRQ_RETVAL(rc);
  }
  
@@ -732,7 +798,7 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
  		struct ahci_host_priv *hpriv)
  {
  	int i;
-@@ -1735,7 +1735,7 @@
+@@ -2645,7 +2645,7 @@
  	    pci_resource_len(pdev, bar) < SZ_512K ||
  	    bar != AHCI_PCI_BAR_STANDARD ||
  	    !(readl(hpriv->mmio + AHCI_VSCAP) & 1))
@@ -741,13 +807,13 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
  
  	cap = readq(hpriv->mmio + AHCI_REMAP_CAP);
  	for (i = 0; i < AHCI_MAX_REMAP; i++) {
-@@ -1750,18 +1750,25 @@
+@@ -2660,8 +2660,13 @@
  	}
-
+ 
  	if (!hpriv->remapped_nvme)
 -		return;
 +		return 0;
-
+ 
 +#if IS_ENABLED(CONFIG_X86_64)
 +	/* Abort probe, allowing intel-nvme-remap to step in when available */
 +	dev_info(&pdev->dev, "Device will be handled by intel-nvme-remap.\n");
@@ -756,19 +822,16 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
  	dev_warn(&pdev->dev, "Found %u remapped NVMe devices.\n",
  		 hpriv->remapped_nvme);
  	dev_warn(&pdev->dev,
- 		 "Switch your BIOS from RAID to AHCI mode to use them.\n");
-
- 	/*
- 	 * Don't rely on the msi-x capability in the remap case,
+@@ -2672,6 +2677,8 @@
  	 * share the legacy interrupt across ahci and remapped devices.
  	 */
  	hpriv->flags |= AHCI_HFLAG_NO_MSI;
 +	return 0;
 +#endif
  }
-
+ 
  static int ahci_get_irq_vector(struct ata_host *host, int port)
-@@ -2051,7 +2058,9 @@
+@@ -2961,7 +2968,9 @@
  		return rc;
  
  	/* detect remapped nvme devices */
@@ -794,7 +857,7 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
  obj-$(CONFIG_PCI_IXP4XX) += pci-ixp4xx.o
 --- a/drivers/pci/controller/intel-nvme-remap.c
 +++ b/drivers/pci/controller/intel-nvme-remap.c
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,481 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Intel remapped NVMe device support.
@@ -1073,21 +1136,6 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
 +
 +/******** Initialization & exit **********/
 +
-+/*
-+ * Find a PCI domain ID to use for our fake bus.
-+ * Start at 0x10000 to not clash with ACPI _SEG domains (16 bits).
-+ */
-+static int find_free_domain(void)
-+{
-+	int domain = 0xffff;
-+	struct pci_bus *bus = NULL;
-+
-+	while ((bus = pci_find_next_bus(bus)) != NULL)
-+		domain = max_t(int, domain, pci_domain_nr(bus));
-+
-+	return domain + 1;
-+}
-+
 +static int find_remapped_devices(struct nvme_remap_dev *nrdev,
 +				 struct list_head *resources)
 +{
@@ -1146,6 +1194,13 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
 +	pci_remove_root_bus(bus);
 +}
 +
++static void nvme_remap_release_domain(void *data)
++{
++	struct nvme_remap_dev *nrdev = data;
++
++	pci_bus_release_emul_domain_nr(nrdev->sysdata.domain);
++}
++
 +static int nvme_remap_probe(struct pci_dev *dev,
 +			    const struct pci_device_id *id)
 +{
@@ -1159,7 +1214,6 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
 +	if (!nrdev)
 +		return -ENOMEM;
 +
-+	nrdev->sysdata.domain = find_free_domain();
 +	nrdev->sysdata.nvme_remap_dev = dev;
 +	nrdev->dev = dev;
 +	pci_set_drvdata(dev, nrdev);
@@ -1195,6 +1249,20 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
 +					       0);
 +	if (nrdev->irq_base < 0)
 +		return nrdev->irq_base;
++
++	/*
++	 * Take a PCI domain ID for our fake bus from the allocator that the vmd
++	 * driver uses, so that the two never get the same one. Start at 0x10000
++	 * to not clash with ACPI _SEG domains (16 bits).
++	 */
++	nrdev->sysdata.domain = pci_bus_find_emul_domain_nr(0, 0x10000, INT_MAX);
++	if (nrdev->sysdata.domain < 0)
++		return nrdev->sysdata.domain;
++
++	ret = devm_add_action_or_reset(&dev->dev, nvme_remap_release_domain,
++				       nrdev);
++	if (ret)
++		return ret;
 +
 +	/* Create and populate PCI bus */
 +	nrdev->bus = pci_create_root_bus(&dev->dev, 0, &nvme_remap_pci_ops,
@@ -1273,7 +1341,7 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
 +MODULE_LICENSE("GPL v2");
 --- a/drivers/platform/x86/dell/dell-wmi-sysman/sysman.c
 +++ b/drivers/platform/x86/dell/dell-wmi-sysman/sysman.c
-@@ -522,7 +522,7 @@ static int __init sysman_init(void)
+@@ -492,7 +492,7 @@
  	if (!dmi_find_device(DMI_DEV_TYPE_OEM_STRING, "Dell System", NULL) &&
  	    !dmi_find_device(DMI_DEV_TYPE_OEM_STRING, "Alienware", NULL) &&
  	    !dmi_find_device(DMI_DEV_TYPE_OEM_STRING, "www.dell.com", NULL)) {
@@ -1284,7 +1352,7 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
  
 --- a/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
 +++ b/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
-@@ -947,7 +947,7 @@ static int __init hp_init(void)
+@@ -947,7 +947,7 @@
  	int set_bios_settings = wmi_has_guid(HP_WMI_SET_BIOS_SETTING_GUID);
  
  	if (!hp_bios_capable) {
@@ -1295,7 +1363,7 @@ any SATA disk behind that controller are hidden. Set the BIOS to AHCI.
  
 --- a/drivers/platform/x86/firmware_attributes_class.c
 +++ b/drivers/platform/x86/firmware_attributes_class.c
-@@ -14,7 +14,9 @@ static __init int fw_attributes_class_init(void)
+@@ -14,7 +14,9 @@
  {
  	return class_register(&firmware_attributes_class);
  }
@@ -1317,13 +1385,13 @@ finds no network with a TP-Link UE330 unless "irqpoll" is set
 
 Mainline commit 464349a58944 ("ACPI: EC: Honor DSDT GPE on Lenovo Ice Lake
 (*IIL*) laptops", Gabriel Monteiro de Souza), marked for stable and not in
-6.18.71. It widens the entry of the Yoga S740-14IIL, which 6.18 does not
+7.3.11. It widens the entry of the Yoga S740-14IIL, which 7.3.11 does not
 have, so here it is a new entry. Remove this part when the pinned kernel
 has it.
 
 --- a/drivers/acpi/ec.c
 +++ b/drivers/acpi/ec.c
-@@ -2014,6 +2014,17 @@
+@@ -2009,6 +2009,17 @@
  	},
  	{
  		/*

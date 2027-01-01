@@ -1159,8 +1159,10 @@ sbEnroll() {
 }
 
 # Keep the password on the console, including when the confirmation
-# redraws. The message is neither exported nor sent to the server.
+# redraws. The message is neither exported nor sent to the server: the hold file
+# stops fog.screenreporter until the reboot.
 sbMokInstructions() {
+    : > /tmp/fog.noscreen
     echo "=============================================================================="
     echo " A Secure Boot enrollment request is now pending on this machine."
     echo
