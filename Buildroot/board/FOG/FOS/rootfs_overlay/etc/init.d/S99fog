@@ -18,6 +18,17 @@
 # come from the server too (ADR-0023). Every script still re-reads the override
 # through funcs.sh. loadTaskInfo does nothing without taskinfo=1.
 . /usr/share/fog/lib/funcs.sh
+# mode=bootdiag is a report of this boot (fos#402), not a task. It asks the
+# server for nothing, and it runs before anything assembles or releases a RAID.
+# init opens a root shell when this script ends, so it restarts in place of that.
+if [[ $mode == bootdiag ]]; then
+    trap '' INT QUIT TSTP
+    fog.bootdiag
+    echo "This computer restarts in 60 seconds."
+    sleep 60
+    reboot -f
+    while :; do sleep 60; done
+fi
 loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
 # The reply can hold a mac= of an administrator (fos#377)
@@ -43,7 +54,20 @@ case $isdebug in
         fog.debug
         ;;
     *)
+        # What the decision below starts from, for powersOffAtEnd().
+        export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"
+        rm -f /tmp/hinfo.end
         fog
+        # A USB boot, and a deploy after a registration, read their task in fog. It
+        # left the shutdown and debug settings in /tmp/hinfo.end (fos#388).
+        if usbDebugTask; then
+            export isdebug=yes
+            fog.debug
+            # The file stays: a "fog" that a person types reads it
+            exit 0
+        fi
+        readEndSettings
+        export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"
         # A firmware update that the server queued behind the deploy runs now,
         # before the final action (fogproject#3147).
         continueIntoFirmware

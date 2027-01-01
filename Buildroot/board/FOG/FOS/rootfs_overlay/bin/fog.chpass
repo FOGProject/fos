@@ -45,7 +45,8 @@ for part in $parts; do
             fi
             dots "Removing password"
             chntpw -u "$winuser" "$sam" >/dev/null 2>&1 </usr/share/fog/lib/EOFCHNTPW
-            if [[ ! $? -eq 0 ]]; then
+            # 2: the file is written, 0: nothing is written, 1: an error
+            if [[ $? -ne 2 ]]; then
                 echo "Failed"
                 debugPause
                 umount /chntpw
@@ -53,6 +54,7 @@ for part in $parts; do
             fi
             echo "Done"
             debugPause
+            umount /chntpw
             ;;
         *)
             dots "Not working with partition"

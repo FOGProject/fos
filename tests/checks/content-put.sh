@@ -768,6 +768,7 @@ check "$(grep -c "fogcontentuptoken='[^']" "$SANDBOX/tmp/fogcontentup.vars" 2>/d
 # No other call sends it: contentRefetch() and continueIntoTask() with the same kernel line.
 case_run "$UPCMD" <<'EOF'
 fetchHostInfo() { echo "$*" >> "$SANDBOX/calls.log"; return 1; }
+usleep() { :; }
 contentRefetch
 continueIntoTask
 EOF
