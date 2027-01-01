@@ -9053,7 +9053,7 @@ startOrStop() {
     local kind=0
     # Somebody typed the command in the shell of another debug task. No task in
     # FOG asked for it, so there is nothing to confirm.
-    [[ ${isdebug-} == [Yy]?([Ee][Ss]) && ${mode-} != wipe && ${mode-} != winpassreset ]] && return 0
+    [[ ${isdebug-} == [Yy]?([Ee][Ss]) && ${mode-} != wipe && ${mode-} != winpassreset && ${mode-} != enrollsb && ${mode-} != enrollsbforce ]] && return 0
     echo " * Asking the FOG server if this task may start. Without an answer this takes some minutes."
     taskStarted 12 || status=$?
     [[ $status -ne 0 ]] || goIsForThisTask || kind=$?
@@ -10462,6 +10462,8 @@ runFixparts() {
     local disk="$1"
     local reason="${2:-sgdisk -v failed}"
     [[ -z $disk ]] && handleError "No disk passed (${FUNCNAME[0]})\n   Args Passed: $*"
+    # A deploy of one partition writes only that partition (fogproject#4683)
+    [[ $type == down && $nombr -eq 1 ]] && return 0
     local repairedcapture=0
     if [[ $type == up ]]; then
         # fos#283 follow-up: repairing the source disk during a capture is the
@@ -10586,9 +10588,13 @@ performRestore() {
             [[ $osClass == win7 && $imgType =~ [Nn] ]] && fixWin7boot "$restorepart"
         done
         restoreparts=""
-        echo " * Resetting UUIDs for $disk"
-        debugPause
-        restoreUUIDInformation "$disk" "$sfdiskoriginalpartitionfilename" "$disk_number" "$imagePath"
+        # With one partition chosen, the table on the disk stays, and the other
+        # partitions keep their types and identifiers (fogproject#4683).
+        if [[ $nombr -ne 1 ]]; then
+            echo " * Resetting UUIDs for $disk"
+            debugPause
+            restoreUUIDInformation "$disk" "$sfdiskoriginalpartitionfilename" "$disk_number" "$imagePath"
+        fi
         echo " * Resetting swap systems"
         debugPause
         makeAllSwapSystems "$disk" "$disk_number" "$imagePath" "$imgPartitionType"

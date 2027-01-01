@@ -28,7 +28,8 @@ Everything else under `rootfs_overlay/bin/fog.*` is a thin entry point
 `funcs.sh`/`partition-funcs.sh` and calls into it. `bin/fog` is the top-level
 dispatcher invoked by `etc/init.d/S99fog` at boot, branching on the `$mode`
 (wipe/checkdisk/inventory/…) or `$type` (down/up) kernel command-line
-variables.
+variables. `fog.bootdiag` (the boot report) is the exception: it does not source
+`funcs.sh`, because it must work with no server and no network.
 
 ## Documentation
 
@@ -242,6 +243,7 @@ tests/checks/inventory-answer.sh # fog.inventory shows what the server answered:
 tests/checks/overlap-and-tiny-partitions.sh # two-way overlap test, 1-sector partitions in filldisk, refused move kept in place (fos#286)
 tests/checks/mbr-extended.sh  # MBR extended/logical layouts: emission order, EBR gaps, container sizing
 tests/checks/hybrid-mbr.sh    # GPT hybrid MBR: capture records d<N>.hybrid, d<N>.mbr stays protective, a resizable capture puts the source table back; deploy rebuild (fos#283)
+tests/checks/one-partition-identifiers.sh # a deploy of one partition writes no disk GUID, partition type or partition GUID (fogproject#4683)
 tests/checks/capture-fixparts-guard.sh # a capture (type=up) never runs fixparts on the source; GPT-MBR refuses; deploy and mode tasks still repair (fos#283)
 tests/checks/wipe.sh          # wipeDisk() erase-primitive-per-device-class correctness
 tests/checks/lvm.sh           # per-LV LVM capture/deploy/resize paths; the pauses of a debug task (isdebug=yes) skip no volume
@@ -264,6 +266,7 @@ tests/checks/boot-entries.sh  # cleanbootentries=1: which UEFI boot entries go a
 tests/checks/fast-startup-off.sh  # faststartupoff=1: HiberbootEnabled goes to 0 in the Windows a Partclone deploy wrote; which partitions, the proven reged commands, read back decides, a failure never holds the deploy; a real reged on PATH adds real hives
 tests/checks/hostname.sh      # changeHostname(): only partitions this deploy wrote, the current control set and 001, read back decides, a missing key writes nothing, a failure never stops the deploy; clearMountedDevices() says Done only for a write
 tests/checks/password-reset.sh   # fog.chntpw (fos#396): NTFS through ntfs-3g with remove_hiberfile, no mount in the overlay without a type, chntpw exit 2 is written and 0 is nothing, no password changed ends in an error, BitLocker is never mounted
+tests/checks/boot-report.sh  # the boot report (mode=bootdiag): what it masks, that it saves only a new file on a USB drive, and that it needs no network or server
 tests/checks/nothing-written.sh  # a deploy that writes nothing ends in an error: a raw image with one partition chosen, a chosen partition without a file, an empty restore; MBR only, LVM, multicast and missing swap files still finish
 tests/checks/empty-mac-fallback.sh  # $mac resolved from the NICs when the server sent none (fogproject#1767)
 tests/checks/status-reporting.sh    # fog.statusreporter: what reaches service/progress.php, and what must not

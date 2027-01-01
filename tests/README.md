@@ -208,6 +208,10 @@ tests/checks/capture-fixparts-guard.sh
                               # naming the disk, and fixparts never runs. A
                               # deploy and a mode task still run fixparts
                               # (fos#283)
+tests/checks/one-partition-identifiers.sh
+                              # a deploy of one partition writes no disk GUID
+                              # and no partition type or GUID. A deploy of the
+                              # whole disk writes them (fogproject#4683)
 tests/checks/hybrid-mbr.sh
                               # a GPT disk with a hybrid MBR (fos#283): a
                               # capture records each hybrid entry in
@@ -569,6 +573,17 @@ tests/checks/lldpd-no-boot.sh
                               # dir> (for example fssourcex64/output/target) the
                               # built rootfs has usr/sbin/lldpd and lldpcli and
                               # no lldpd init script
+tests/checks/boot-report.sh
+                              # the boot report, mode=bootdiag (fos#402): only
+                              # allow-listed values of the kernel command line are
+                              # in it, from dmesg and the console too; serial
+                              # numbers, the system UUID, MAC and IP addresses and
+                              # the host name are masked; a missing tool does not
+                              # stop it; only USB drives are offered, and no file
+                              # is overwritten; the end of the input ends the menu;
+                              # S40network tries each card once for IPv4 and once
+                              # for IPv6, then goes on, and S99fog
+                              # runs the report before loadTaskInfo and mdadm
 tests/checks/result-pause.sh
                               # a task that shows results goes on by itself
                               # after 10 seconds, a debug task waits; the Disk
