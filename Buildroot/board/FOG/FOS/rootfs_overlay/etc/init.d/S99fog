@@ -20,7 +20,18 @@
 . /usr/share/fog/lib/funcs.sh
 loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
-if [[ $mdraid == true ]]; then
+# The reply can hold a mac= of an administrator (fos#377)
+setTaskMac
+if [[ -n ${clientcapture-} ]]; then
+    if [[ $type != up || ! $clientcapture =~ ^[1-9][0-9]*$ || ${fogtaskid-} != "$clientcapture" ]]; then
+        captureFailureHold "FOG did not identify an active capture task for this boot."
+    fi
+fi
+. /usr/share/fog/lib/capture-os.sh
+[[ -e /tmp/fog.nohost ]] || prepareCaptureOS
+if [[ $type == up && -n ${fogCaptureSource-} ]]; then
+    captureOsAssertSource "$hd"
+elif [[ $mdraid == true ]]; then
     mdadm --auto-detect
     mdadm --assemble --scan
     mdadm --incremental --run --scan
@@ -36,11 +47,6 @@ else
     [[ $mdraid != false ]] && assembleFirmwareRaid
 fi
 [[ -n $keymap ]] && loadkeys $keymap
-if [[ -n ${clientcapture-} ]]; then
-    if [[ $type != up || ! $clientcapture =~ ^[1-9][0-9]*$ || ${fogtaskid-} != "$clientcapture" ]]; then
-        captureFailureHold "FOG did not identify an active capture task for this boot."
-    fi
-fi
 case $isdebug in
     [Yy][Ee][Ss]|[Yy])
         fog.debug

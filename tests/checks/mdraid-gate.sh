@@ -58,7 +58,7 @@ else
 fi
 
 # 4. S99fog stops kernel-autodetected arrays when mdraid is off.
-if awk '/^if \[\[ \$mdraid == true \]\]/{f=1} f&&/^else/{e=1} e&&/mdadm --stop --scan/{s=1} /^fi/{if(f)exit} END{exit !s}' "$S99"; then
+if awk '/^(if|elif) \[\[ \$mdraid == true \]\]/{f=1} f&&/^else/{e=1} e&&/mdadm --stop --scan/{s=1} /^fi/{if(f)exit} END{exit !s}' "$S99"; then
     pass "S99fog stops arrays when mdraid is not true"
 else
     fail "S99fog has no 'mdadm --stop --scan' in the mdraid-off branch"
@@ -67,7 +67,7 @@ fi
 # 4b. Intel firmware RAID assembles in that branch, after the stop, unless
 #     mdraid=false (fogproject#2269). After, so the stop cannot release it.
 #     tests/checks/firmware-raid.sh covers what assembleFirmwareRaid does.
-if awk '/^if \[\[ \$mdraid == true \]\]/{f=1} f&&/^else/{e=1} e&&/mdadm --stop --scan/{s=1}
+if awk '/^(if|elif) \[\[ \$mdraid == true \]\]/{f=1} f&&/^else/{e=1} e&&/mdadm --stop --scan/{s=1}
         s&&/^[[:space:]]*\[\[ \$mdraid != false \]\] && assembleFirmwareRaid$/{a=1}
         /^fi/{if(f)exit} END{exit !a}' "$S99"; then
     pass "S99fog assembles Intel firmware RAID after the stop, unless mdraid=false"

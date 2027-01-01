@@ -385,6 +385,7 @@ registrationIdentity="sysuuid=${sysuuid}&sysserial=${sysserial}&mbserial=${mbser
 registrationSB=$(sbRegistrationRequest)
 while [[ -z $res ]]; do
     callServer "${web}service/auto.register.php" "$registrationIdentity$registrationSB&advanced=$(echo -n 1 | base64)&host=$host&imageid=$imageid&primaryuser=$primaryuser&other1=$other1&other2=$other2&doimage=$realdoimage&doad=$blDoAD&location=$location64&ou=$ou64&username=$user64&password=$pass64&groupid=$group64&snapinid=$snapin64&productKey=$productKey"
+    keepRegisteredMac
     res="$serverBody"
     sbRegistrationReply
     echo "${serverReason:-$sbRegistrationMessage}"

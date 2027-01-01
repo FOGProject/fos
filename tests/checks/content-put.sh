@@ -664,7 +664,7 @@ check "$RC" 99 'a readonly cuToken from the kernel line, with values present, st
 has "$OUT" "HANDLEERROR: The shell cannot hold the server's HTTPS upload values" 'the error says the shell cannot hold the values'
 
 # ---- 11. contentup=1: when, and only on the taskinfo call --------------------
-UPCMD='loglevel=3 mac=02:00:00:00:0e:11 img=win taskinfo=1 fogpin=abc type=up web=https://fog.example/fog/'
+UPCMD='loglevel=3 mac=02:00:00:00:0e:11 ftp= img=win taskinfo=1 fogpin=abc type=up web=https://fog.example/fog/'
 loadcase() { # loadcase <kernel line>   -> the fetchHostInfo arguments, one call per line
     case_run "$1" <<'EOF'
 fetchHostInfo() {
@@ -911,7 +911,7 @@ NFSRUN='checkin
 mount
 checkmount
 checkmountdrivesize'
-ASKFAIL='FOG could not get new upload settings from the server, so nothing was captured. Check the network, then start the capture again.'
+ASKFAIL='FOG could not get new upload settings from the server, so nothing was captured. Check the network and that the task is still active, then start the capture again.'
 TOKEN2="$(printf 'cd%.0s' {1..32})"
 mkreply "$SANDBOX/reply.first"
 mkreply "$SANDBOX/reply.second" "$URL" "$PIN" "$TOKEN2"

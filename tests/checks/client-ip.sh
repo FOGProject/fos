@@ -34,8 +34,8 @@ printf '#!/bin/bash\nexit 0\n' > "$STUBBIN/usleep"
 cat > "$STUBBIN/fog.curl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" >> "$SANDBOX/curl.argv"
-# callServer() reads two header lines and the status below the body.
-printf '1.9.0\n\n\n200'
+# callServer() reads four header lines and the status below the body.
+printf '1.9.0\n\n\n\n\n200'
 EOF
 
 # ip double. $SANDBOX/addr holds "addr show", $SANDBOX/route holds "route get".

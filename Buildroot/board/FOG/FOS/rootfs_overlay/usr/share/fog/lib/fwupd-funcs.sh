@@ -51,7 +51,7 @@ fwCheckIn() {
     while [[ $res != "##@GO" ]]; do
         local proof=""
         [[ ${fwmaintenance-} != update ]] || proof=$(firmwareMaintenanceProof)
-        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$proof"
+        callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$proof$(taskIdField)"
         res="$serverBody"
         if [[ $res == "##@WAIT "* ]]; then
             fwHold "$res" waittime
@@ -62,6 +62,7 @@ fwCheckIn() {
         if [[ $count -ge 10 ]]; then
             echo "Failed"
             debugPause
+            stopIfTaskGone "So FOS stops, and it does not write firmware."
             handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
         fi
         let count+=1
@@ -74,9 +75,11 @@ fwCheckIn() {
 # The check-in for the firmware step of a multicast deploy, before the host
 # joins its session (fogproject#3147). Returns 0 when the step runs. Returns 1
 # when the server leaves it out, or after 10 failed tries: firmware never stops
-# a deploy, and the check-in that joins the session follows either way.
+# a deploy, and the check-in that joins the session follows either way. Only a
+# task that is gone stops here: the server says so in each of the 10 answers.
 fwStageCheckIn() {
     local count=0
+    local gone=0
     # +x: see contentRefetch().
     local +x verification=""
     [[ $fwVerifyPhase == prepare ]] && verification="&firmware_verification=prepare$(reportTokenField)"
@@ -84,7 +87,7 @@ fwStageCheckIn() {
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $count -lt 10 ]]; do
-        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification"
+        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification$(taskIdField)"
         case $serverBody in
             "##@GO")
                 echo "Done"
@@ -107,10 +110,12 @@ fwStageCheckIn() {
                 handleError "${serverBody#\#\#@FAIL }"
                 ;;
         esac
+        [[ $serverTask == none ]] && gone=$((gone + 1))
         let count+=1
         usleep 5000000
     done
     echo "Failed"
+    [[ $gone -lt 10 ]] || stopIfTaskGone "So FOS stops, and it writes no firmware and no image."
     echo " * No firmware updates: ${serverReason:-last reply was \"$serverBody\"}"
     debugPause
     return 1

@@ -1,4 +1,5 @@
 #!/bin/bash
+. /usr/share/fog/lib/capture-os.sh
 echo " * Task Complete"
 # A leftover from an earlier run must not decide this one (fogproject#2286).
 rm -f /tmp/shutdown.fog /tmp/next.fog
@@ -17,8 +18,8 @@ case $type in
             if [[ ! $clientcapture =~ ^[1-9][0-9]*$ || ${fogtaskid-} != "$clientcapture" ]]; then
                 handleError "The capture task ID does not match this boot. FOG cannot confirm this capture."
             fi
-            poststring+="&taskid=$clientcapture"
         fi
+        poststring+="$(captureOsFields checkout)"
         # What the capture stored (fogproject#4025)
         [[ -n $(captureFactsField) ]] && sendfacts=1
         ;;
@@ -28,10 +29,13 @@ case $type in
 esac
 # The boot token finds the hostless task of an unregistered or pending host.
 [[ -n $fogtoken ]] && poststring="${poststring}&fogtoken=$fogtoken"
+# So FOS never completes another task of this host (fogproject#4576)
+poststring="${poststring}$(taskIdField)"
 count=0
 res=""
 dots "Updating Database"
 while [[ $res != "##" ]]; do
+    [[ $type != [Uu][Pp] ]] || captureOsAssertSource "${hd:-$fogCaptureSource}"
     # Called directly, NOT in $( ), because it sets serverBody/serverReason and
     # a subshell would discard both. This used to print $res as the error, so an
     # empty reply was reported as an empty error and there was nothing to
@@ -67,6 +71,7 @@ while [[ $res != "##" ]]; do
     echo
     debugPause
     if [[ $count -ge 10 ]]; then
+        stopIfTaskGone "FOS finished its work, but FOG did not confirm that the task is complete. Look at the task in FOG."
         handleError "Could not complete tasking ($0)\n   Args Passed: $*"
     fi
     let count+=1

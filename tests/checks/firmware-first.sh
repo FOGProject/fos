@@ -290,6 +290,7 @@ reset() {
     FAKE_AFTER=done FAKE_CHECKIN_N="" FAKE_CHECKIN_BODY="" FWFIRST="" FAKE_UMOUNT_FAIL=""
     FAKE_META_WHY="" FAKE_GO="" FWAFTER="" FAKE_STAGE="" CONFIRM_REBOOT=""
     FAKE_VERIFY="" FAKE_PREPARE="" FAKE_ADMIT="" FAKE_FINAL_REPLY="" FAKE_FINAL_STATUS=""
+    FOGTASKID="" FAKE_TASK=""
 }
 # The host restarts after a capsule run: /tmp is gone, the logs start again,
 # and the firmware applies each staged capsule. The ESP stays.
@@ -309,7 +310,8 @@ run() {
         export SANDBOX FIX REAL_DD FAKE_AFTER FAKE_CHECKIN_N FAKE_CHECKIN_BODY FAKE_UMOUNT_FAIL FAKE_META_WHY FAKE_GO FAKE_STAGE
         export FAKE_VERIFY FAKE_PREPARE FAKE_ADMIT FAKE_FINAL_REPLY FAKE_FINAL_STATUS
         export ORDER_LOG="$SANDBOX/order.log"
-        unset FWUPD_UEFI_ESP_PATH fwfirst fwafter confirmreboot mc
+        unset FWUPD_UEFI_ESP_PATH fwfirst fwafter confirmreboot mc fogtaskid
+        [[ -n $FOGTASKID ]] && export fogtaskid="$FOGTASKID" FAKE_TASK
         [[ -n $CONFIRM_REBOOT ]] && export confirmreboot="$CONFIRM_REBOOT"
         [[ -n $FWAFTER ]] && export fwafter="$FWAFTER"
         [[ -n $FWFIRST ]] && export fwfirst="$FWFIRST"
@@ -743,6 +745,40 @@ why=$(in_order stage scan umount checkin report)
 report_has "type=error" "The multicast session started" || why=$(join_why "$why" "the report is '$(cat "$SANDBOX/report.log" 2> /dev/null)'")
 grep -q '##@FAIL' "$SANDBOX/report.log" && why=$(join_why "$why" "the report has the marker")
 note "##@FAIL: the task fails with the reason, before the deploy" "$why"
+
+# 28. The task was canceled, or another one took its place (fogproject#4576).
+# The server names it with X-FOG-Task: none. No firmware is written, nothing is
+# deployed, and no report ends the newer task.
+GONE='The task this machine started is no longer active.'
+for workflow in standalone first-unicast first-multicast; do
+    reset orig
+    host_windows
+    FAKE_GO="$GONE" FAKE_STAGE="$GONE" FOGTASKID=41 FAKE_TASK=none
+    script=fog.download
+    case $workflow in
+        standalone) script=fog.fwupdate ;;
+        first-unicast) FWFIRST=1 ;;
+        first-multicast) FWFIRST=mc ;;
+    esac
+    run "$script"
+    why=""
+    [[ $RC != 0 && ! -e $SANDBOX/fwupdtool.calls && $(count deploy) -eq 0 && $(count complete) -eq 0 ]] || why="it went on: $(order)"
+    [[ $(count report) -eq 0 ]] || why=$(join_why "$why" "it sent a report")
+    [[ $OUT == *"This task is no longer active in FOG"*"$GONE"* ]] || why=$(join_why "$why" "no clear text")
+    note "$workflow: a task that is gone stops before any firmware write" "$why"
+done
+
+# 29. The task ends while the firmware step runs. The step has written the ESP,
+# so the text must not say that the disk did not change.
+reset orig
+host_windows
+FWFIRST=mc FAKE_GO="$GONE" FOGTASKID=41 FAKE_TASK=none
+run fog.download
+why=$(in_order stage install umount checkin)
+# The step itself can send a warning before the check-in.
+[[ $RC != 0 && $(count deploy) -eq 0 ]] && ! report_has type=error || why=$(join_why "$why" "it deployed or sent an error report")
+[[ $OUT == *"So FOS stops, and it does not write the image."* && $OUT != *"does not change the disk"* ]] || why=$(join_why "$why" "wrong text")
+note "a task that ends during the firmware step: no deploy, and a true text" "$why"
 
 # Cancellation during confirmation, reached through each real reboot caller.
 # No server call, install, completion or imaging may follow the first Enter.

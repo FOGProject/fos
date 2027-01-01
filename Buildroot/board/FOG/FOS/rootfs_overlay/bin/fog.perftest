@@ -36,11 +36,12 @@ count=0
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
 while [[ $res != "##@GO" ]]; do
-    callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)"
+    callServer "${web}service/Pre_Stage1.php" "sysuuid=${sysuuid}&mac=$mac$(sbStateField)$(taskIdField)"
     res="$serverBody"
     if [[ $count -ge 10 ]]; then
         echo "Failed"
         debugPause
+        stopIfTaskGone "So FOS stops, and it does not run the test."
         handleError "Could not checkin: ${serverReason:-last reply was \"$res\"} ($0)\n   Args Passed: $*"
     fi
     let count+=1

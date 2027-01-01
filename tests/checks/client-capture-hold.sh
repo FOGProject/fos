@@ -10,6 +10,7 @@ sed -n '/^captureFailureHold() {/,/^}/p' "$OVERLAY/usr/share/fog/lib/funcs.sh" |
     sed "s@/dev/console@$SANDBOX/console@" > "$SANDBOX/funcs"
 cat >> "$SANDBOX/funcs" <<'STUBS'
 loadTaskInfo() { :; }
+setTaskMac() { :; }
 mdadm() { :; }
 continueIntoFirmware() { echo firmware; }
 resolveShutdown() { :; }
@@ -24,8 +25,10 @@ reboot() { echo reboot; }
 # Stop a hold loop when the fake console closes or poweroff has returned.
 sleep() { exit 42; }
 STUBS
+printf 'prepareCaptureOS() { :; }\n' > "$SANDBOX/capture-os"
 sed -e '/^\[\[ ! -h /d' \
     -e "s@/usr/share/fog/lib/funcs.sh@$SANDBOX/funcs@" \
+    -e "s@/usr/share/fog/lib/capture-os.sh@$SANDBOX/capture-os@" \
     -e "s@/tmp/@$SANDBOX/@g" "$OVERLAY/etc/init.d/S99fog" > "$SANDBOX/init"
 
 run() {
@@ -97,11 +100,12 @@ sed -n '/^checkin() {/,/^}/p' "$OVERLAY/bin/fog.checkin" > "$SANDBOX/checkin"
 checkRequest() (
     . "$SANDBOX/checkin"
     local tokenField="$3" serverCode="${4-200}"
-    clientcapture="$1" fogtaskid="$2" web='http://fixture/'
+    clientcapture="$1" fogtaskid="$2" web='http://fixture/' type=up fogCaptureSource=''
     dots() { :; }
     debugPause() { :; }
     handleError() { exit 43; }
     reportTokenField() { printf '%s' "$tokenField"; }
+    captureOsAssertSource() { :; }
     callServer() {
         printf '%s' "$2" > "$SANDBOX/request"
         serverBody='##@GO'

@@ -8,6 +8,12 @@
 # host's hostless task. The server finds that task by the token, so every post
 # carries it when it is set. A registered host has none and sends no field.
 #
+# The caller exports taskidpost, the text of taskIdField() in funcs.sh. With it
+# the server does not write this progress onto a task that replaced this one
+# (fogproject#4576). POST /fos/v1/task/progress does not need it: the report
+# token in that body belongs to one task. A refusal is ignored, as any other
+# answer: the completion scripts say that the task is gone.
+#
 # Started as a background job by fog.download and fog.upload, stopped by
 # killStatusReporter(). It is the ONLY thing that posts to service/progress.php,
 # and progress.php is what fills the percentage, elapsed/remaining time and
@@ -284,6 +290,7 @@ postStatus() {
     local +x reporttoken
     reporttoken=$(reportToken)
     [[ -n $reporttoken ]] && tokenArg+=(--data-urlencode fogreporttoken@/dev/fd/3)
+    [[ -n ${taskidpost-} ]] && tokenArg+=(--data-urlencode "${taskidpost#&}")
     # Append the link speed as an eighth field. The server reads fields 1-6
     # and, when present, field 8; an older server ignores the extra field.
     # lastsent below keeps the unmodified line, so the change and keepalive
