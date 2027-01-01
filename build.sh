@@ -27,13 +27,14 @@ Usage() {
     echo -e "\t\t   --sign-cert (optional) Certificate matching --sign-key, PEM or DER."
     echo -e "\t\t                Both are required together."
     echo -e "\t\t                Can also be given as \$FOS_SIGN_KEY / \$FOS_SIGN_CERT."
+    echo -e "\t\t   --diag (optional) Build the diagnostic x64 kernel, bzImage-diag. Needs Rust, bindgen and libclang."
     echo -e "\t\t-h --help -? Display this message."
     exit 0
 }
 [[ -n "$arch" ]] && unset "$arch"
 
 shortopts="?hkfnia:p:v"
-longopts="help,kernel-only,filesystem-only,noconfirm,install-dep,arch:,path:,verbose,fs-download-only,sign-key:,sign-cert:"
+longopts="help,kernel-only,filesystem-only,noconfirm,install-dep,arch:,path:,verbose,fs-download-only,diag,sign-key:,sign-cert:"
 
 optargs=$(getopt -o "$shortopts" -l "$longopts" -n "$0" -- "$@")
 [[ $? -ne 0 ]] && Usage
@@ -65,6 +66,11 @@ while :; do
             fsDownloadOnly="y"
             buildFSOnly="y"
             confirm="n"
+            shift
+            ;;
+        --diag)
+            diag="y"
+            buildKernelOnly="y"
             shift
             ;;
         -v | --verbose)
@@ -103,6 +109,14 @@ while :; do
 done
 
 
+# Only x64: the kernel has Rust for x86-64 and not for 32-bit x86.
+if [[ $diag == y ]]; then
+    [[ -z $arch ]] && arch="x64"
+    if [[ $arch != x64 ]]; then
+        echo "Error: --diag builds only the x64 kernel."
+        exit 1
+    fi
+fi
 [[ -z $arch ]] && arch="${ARCHITECTURES[*]}"
 [[ -z $buildPath ]] && buildPath="$(dirname "$(readlink -f "$0")")"
 [[ -z $confirm ]] && confirm="y"
@@ -364,6 +378,28 @@ function signKernel() {
     echo "Done"
 }
 
+# Put the options of the diagnostic kernel (fos#402) on top of .config. Run in
+# the kernel source. The kernel drops an option that it cannot build and says
+# nothing, for example RUST with no compiler. That would give a kernel with no
+# QR code, so each line must be in the result.
+function applyDiagConfig() {
+    local fragment="$1" line missing=0
+    if ! make rustavailable; then
+        echo "Error: --diag needs rustc with rust-src, bindgen and libclang."
+        return 1
+    fi
+    cat "$fragment" >> .config
+    make olddefconfig || return 1
+    while IFS= read -r line; do
+        [[ $line =~ ^(#\ )?CONFIG_[A-Z0-9_]+(=|\ is\ not\ set$) ]] || continue
+        if ! grep -qxF -- "$line" .config; then
+            echo "Error: the kernel did not take this option: $line"
+            missing=1
+        fi
+    done < "$fragment"
+    return $missing
+}
+
 function buildKernel() {
     local arch="$1"
     local kflags ktarget
@@ -448,6 +484,9 @@ function buildKernel() {
     else
         echo " * WARNING: Did not find a patch file building vanilla kernel without patches!"
     fi
+    if [[ $diag == y ]]; then
+        applyDiagConfig ../configs/kernel-diag.fragment || exit 1
+    fi
     if [[ $confirm != n ]]; then
         read -rp "We are ready to build. Would you like to edit the config file [y|n]?" config
         if [[ $config == y ]]; then
@@ -485,6 +524,7 @@ function buildKernel() {
         x64)
             compiledfile="../kernelsource$arch/arch/x86/boot/bzImage"
             kernelfile='bzImage'
+            [[ $diag == y ]] && kernelfile='bzImage-diag'
             ;;
         x86)
             compiledfile="../kernelsource$arch/arch/x86/boot/bzImage"

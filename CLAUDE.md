@@ -66,6 +66,7 @@ if present, and writes output into `dist/`.
 ./build.sh -nfa x64           # filesystem/init only, x64
 ./build.sh -nk                # kernel only, all archs
 ./build.sh -nka arm64          # kernel only, arm64
+./build.sh -n --diag           # the diagnostic x64 kernel, bzImage-diag (needs Rust)
 ./build.sh -i                 # attempt to install build dependencies first
 ./build.sh --fs-download-only # just download Buildroot source packages
 ./build.sh -h                 # full flag reference

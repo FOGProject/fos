@@ -1,0 +1,29 @@
+# The options of the diagnostic kernel (fos#402). build.sh --diag puts them on
+# top of configs/kernelx64.config. The normal kernel does not read this file.
+# build.sh stops when the kernel does not take one of these lines.
+
+# The screen: the small DRM drivers for the EFI and the VESA framebuffer, in
+# place of the old ones. DRM Panic works only with a DRM driver.
+CONFIG_DRM_EFIDRM=y
+CONFIG_DRM_VESADRM=y
+# CONFIG_FB_EFI is not set
+# CONFIG_FB_VESA is not set
+
+# A kernel panic shows the end of the kernel log as a QR code. The generator
+# is written in Rust. With no URL, the code holds plain text: a phone reads it
+# without a web page, and nothing is sent anywhere.
+CONFIG_RUST=y
+CONFIG_DRM_PANIC=y
+CONFIG_DRM_PANIC_SCREEN="qr_code"
+CONFIG_DRM_PANIC_SCREEN_QR_CODE=y
+CONFIG_DRM_PANIC_SCREEN_QR_CODE_URL=""
+
+# A time on each kernel message, and a log buffer that holds a verbose boot.
+CONFIG_PRINTK_TIME=y
+CONFIG_LOG_BUF_SHIFT=21
+
+# Off until netconsole= is on the kernel line.
+CONFIG_NETCONSOLE=y
+
+# Alt+SysRq on a computer that hangs, and the way to test the panic screen.
+CONFIG_MAGIC_SYSRQ=y
