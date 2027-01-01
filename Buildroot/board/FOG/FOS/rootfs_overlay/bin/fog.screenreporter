@@ -3,7 +3,7 @@
 # Sends the text screen of this computer to the server while a task runs, so
 # that the task list can show it (fogproject#4012).
 #
-#   fog.screenreporter <mac> <web>
+#   fog.screenreporter <mac> <web> [last]
 #
 # S99fog starts it in the background for every task that is not a debug task. A
 # debug task has a shell, which can show anything. It only reads: nothing here
@@ -20,9 +20,13 @@
 # Nothing is sent while /tmp/fog.noscreen exists. A script that shows a secret
 # makes that file first, and removes it only after the screen is clear.
 #
+# With "last" it sends one screen and ends, and the one in the background ends
+# too. handleError() does that for the error screen, while the token is still
+# there.
+#
 # The report token of the task (fogproject#2549) is the credential. A computer
-# that is not registered has none, and a server older than the route answers
-# 404: in both cases nothing is sent.
+# that is not registered has none, and nothing is sent. A server older than the
+# route answers 401 or 404, or it redirects to its login page: then this ends.
 
 mac="$1"
 web="$2"
@@ -30,6 +34,8 @@ reportfile="/tmp/fogreport.vars"
 vcsa="/dev/vcsa1"
 tty="/dev/tty1"
 holdfile="/tmp/fog.noscreen"
+lastfile="/tmp/fog.lastscreen"
+macfile="/tmp/foghost.mac"
 keepalivesecs=30
 
 [[ $mac =~ ^[0-9A-Fa-f:|]+$ && -n $web ]] || exit 0
@@ -50,12 +56,15 @@ reportToken() {
     printf '%s' "${val%\'}"
 }
 
-# Prints the answer of the server, then its status code on a line of its own.
+# Prints the answer of the server, then its status code and the URL that answered
+# on a line of their own.
 # The body holds the token, so curl reads it from stdin.
 sendScreen() {
     local size rows cols screen
     local +x token
     token=$(reportToken)
+    # As keepRegisteredMac() in funcs.sh: the card can belong to another host
+    [[ -s $macfile && $(< "$macfile") =~ ^[0-9A-Fa-f:]{17}$ ]] && mac=${BASH_REMATCH[0]}
     size=$(stty size 2>/dev/null < "$tty")
     rows=${size% *}
     cols=${size#* }
@@ -67,22 +76,39 @@ sendScreen() {
     {
         printf '{"mac":"%s","fogreporttoken":"%s","rows":%d,"cols":%d,"screen":"' "$mac" "$token" "$rows" "$cols"
         printf '%s"}' "$screen"
-    } | fog.curl -Ls --max-time 5 -w '\n%{http_code}' -H 'Content-Type: application/json' \
+    } | fog.curl -Ls --max-time 5 -w '\n%{http_code} %{url_effective}' -H 'Content-Type: application/json' \
         --data-binary @- "${web}fos/v1/task/screen" 2>/dev/null
 }
+
+if [[ ${3-} == last ]]; then
+    : > "$lastfile"
+    [[ -n $(reportToken) ]] || exit 0
+    # The server drops a screen that comes less than 2 seconds after another
+    sleep 3
+    sendScreen >/dev/null
+    exit 0
+fi
 
 lastsum=""
 lastpost=0
 nextsecs=3
-while :; do
+accepted=0
+refused=0
+while [[ ! -e $lastfile ]]; do
     # Not the first four bytes: the cursor moves when nothing else changes
     sum=$(tail -c +5 "$vcsa" 2>/dev/null | md5sum)
     if [[ ! -e $holdfile ]] && [[ $sum != "$lastsum" || $((SECONDS - lastpost)) -ge $keepalivesecs ]] && answer=$(sendScreen); then
-        code=${answer##*$'\n'}
-        # No route, or a debug task
+        IFS=' ' read -r code url <<< "${answer##*$'\n'}"
+        # No route, or a debug task. A redirect ends on another page, which can
+        # answer 200 (as postApi() in fog.statusreporter).
         [[ $code == 404 || $code == 405 || $code == 409 ]] && exit 0
+        [[ -z $url || $url == *fos/v1/task/screen ]] || exit 0
+        # A server older than the route asks for a sign-in first
+        [[ $code == 401 && $accepted -eq 0 ]] && refused=$((refused + 1))
+        [[ $refused -lt 3 ]] || exit 0
         nextsecs=15
         if [[ $code == 200 ]]; then
+            accepted=1
             lastsum="$sum"
             lastpost=$SECONDS
             nextsecs=3
