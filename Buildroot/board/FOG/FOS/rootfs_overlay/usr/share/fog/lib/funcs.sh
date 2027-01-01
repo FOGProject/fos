@@ -9053,7 +9053,7 @@ startOrStop() {
     local kind=0
     # Somebody typed the command in the shell of another debug task. No task in
     # FOG asked for it, so there is nothing to confirm.
-    [[ ${isdebug-} == [Yy]?([Ee][Ss]) && ${mode-} != wipe && ${mode-} != winpassreset ]] && return 0
+    [[ ${isdebug-} == [Yy]?([Ee][Ss]) && ${mode-} != wipe && ${mode-} != winpassreset && ${mode-} != enrollsb ]] && return 0
     echo " * Asking the FOG server if this task may start. Without an answer this takes some minutes."
     taskStarted 12 || status=$?
     [[ $status -ne 0 ]] || goIsForThisTask || kind=$?

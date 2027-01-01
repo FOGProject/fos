@@ -15,6 +15,8 @@
 #     mode, the kind of wipe and the account with the task the server has now.
 #  7. A task that stops leaves /tmp/fog.unfinished, and ends with status 1.
 #  8. fog.testdisk and fog.photorec check in, and run with every answer.
+#  9. fog.enrollsb changes a Secure Boot key only after a go. The boot menu
+#     entry has no task and asks nothing (fogproject#4699).
 #
 # Usage: bash tests/checks/task-started.sh
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -84,16 +86,18 @@ getSAMLoc() { sam="$WORK/sam"; }; mount() { :; }; umount() { :; }
 wipeDisk() { echo "CHANGE wipe"; }; chntpw() { echo "CHANGE password" >&3; return 2; }
 hasBitlockerSignature() { return 1; }; fsTypeSetting() { fstype=ntfs; }; ntfs-3g() { :; }
 testdisk() { echo "TOOL testdisk"; }; photorec() { echo "TOOL photorec"; }
+sbEnroll() { echo "CHANGE keys"; }; sbReport() { sbNoTask=\${NOTASK-0}; }; sbMaybeConfirmEnrollmentReboot() { :; }
 handleError() { echo "REPORT \$1"; exit 1; }
 . "$WORK/lib.sh"
 EOF
 : > "$WORK/sam"
 echo 'echo COMPLETE' > "$WORK/complete"
 run() {
-    sed -e "s#/usr/share/fog/lib/funcs.sh#$WORK/funcs.sh#; s#/bin/fog.nonimgcomplete#$WORK/complete#; s#/usr/share/fog/lib/EOFCHNTPW#/dev/null#" \
+    sed -e "s#/usr/share/fog/lib/secureboot-funcs.sh#/dev/null#" \
+        -e "s#/usr/share/fog/lib/funcs.sh#$WORK/funcs.sh#; s#/bin/fog.nonimgcomplete#$WORK/complete#; s#/usr/share/fog/lib/EOFCHNTPW#/dev/null#" \
         -e "s#/ntfs#$WORK/ntfs#g; s#/images#$WORK/images#g; s#/tmp/mount-output#$WORK/mount-output#g" "$OVERLAY/bin/$1" > "$WORK/run"
     command rm -f "$WORK/fog.unfinished"
-    ANSWER=$2 taskinfo=${TI-1} fogtaskid=${ID-7} NOW=${NOW-lost} BOOT=${BOOT-${MODE:-wipe}/${KIND:-fast}/${WHO:-x}} mode=${MODE:-wipe} TOKEN='' winuser=${WHO:-x} wipemode=${KIND:-fast} seconds=60 bash "$WORK/run" 3>&1 2>&1 |
+    ANSWER=$2 taskinfo=${TI-1} fogtaskid=${ID-7} NOW=${NOW-lost} BOOT=${BOOT-${MODE:-wipe}/${KIND:-fast}/${WHO:-x}} mode=${MODE:-wipe} TOKEN=${TK-} winuser=${WHO:-x} wipemode=${KIND:-fast} seconds=60 bash "$WORK/run" 3>&1 2>&1 |
         grep -oE '^(CHANGE [a-z]*| \* This task was canceled| \* The FOG server did not (confirm|give)| \* FOG has another task|REPORT|TOOL [a-z]*|COMPLETE|POST|INFO|SLEEP 60000000)' | uniq | tr '\n' ' '
 }
 note "a wipe asks after the countdown" "$(run fog.wipe go)" "SLEEP 60000000 POST CHANGE wipe COMPLETE "
@@ -142,4 +146,14 @@ note "File Recovery runs with every answer" "$(run fog.photorec gone)" "POST TOO
 note "Test Disk runs with every answer" "$(run fog.testdisk gone)" "POST TOOL testdisk COMPLETE "
 note "Test Disk runs without an answer" "$(run fog.testdisk down)" "POST TOOL testdisk COMPLETE "
 note "File Recovery runs without an answer" "$(run fog.photorec down)" "POST TOOL photorec COMPLETE "
+enroll() { MODE=enrollsb run fog.enrollsb "$1"; }
+note "an enrollment asks first" "$(enroll go)" "POST CHANGE keys COMPLETE "
+note "a canceled enrollment changes no key" "$(enroll gone)" "POST  * This task was canceled "
+note "an enrollment without an answer changes no key" "$(enroll down)" "POST  * The FOG server did not confirm "
+note "an enrollment with another answer changes no key" "$(enroll old)" "POST  * The FOG server did not confirm "
+note "a canceled enrollment of a USB boot changes no key" "$(TI='' TK='&fogreporttoken=x' boottype=usb enroll gone)" "POST  * This task was canceled "
+note "a canceled debug enrollment changes no key" "$(isdebug=yes enroll gone)" "POST  * This task was canceled "
+note "an enrollment from the boot menu asks nothing" "$(TI='' ID='' NOTASK=1 enroll down)" "CHANGE keys "
+enroll gone >/dev/null
+note "a canceled enrollment says that no key changed" "$(ANSWER=gone taskinfo=1 mode=enrollsb bash "$WORK/run" 2>&1 | grep -c 'so no Secure Boot key was changed')" 1
 exit $fails
