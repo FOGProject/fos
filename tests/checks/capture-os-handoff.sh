@@ -13,7 +13,9 @@ getHardDisk() {
 }
 captureOsDiskSequence() { printf '%s\n' "$sequence"; }
 readlink() { printf '%s\n' "${*: -1}"; }
-fog.osdetect() { printf '{"schema_version":1,"disk":"/dev/vda","status":"%s"}\n' "${status:-unknown}"; }
+fog.osdetect() {
+    printf '{"schema_version":1,"disk":"/dev/vda","status":"%s","candidates":[{"name":"Debian GNU/Linux 12"}]}\n' "${status:-unknown}"
+}
 dmidecode() { echo 'fixture-uuid'; }
 reportTokenField() { echo -n '&fogreporttoken=fixture'; }
 taskIdField() { printf '&taskid=%s' "$fogtaskid"; }
@@ -61,6 +63,7 @@ fogcaptureauto=0
 prepareCaptureOS
 [[ -z $fogCaptureSource ]]
 status=detected
+( prepareCaptureOS ) | grep -Fxq 'Detected on the selected disk: Debian GNU/Linux 12'
 prepareCaptureOS
 [[ $fogCaptureSource == /dev/vda ]]
 resolve=no

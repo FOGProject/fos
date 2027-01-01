@@ -64,6 +64,12 @@ prepareCaptureOS() {
     if [[ $serverBody =~ ^'##@OS '([1-9][0-9]*)$ ]]; then
         fogCaptureOsID=${BASH_REMATCH[1]}
         export fogCaptureSource fogCaptureDiskSequence fogCaptureOsID
+        local detectedName
+        detectedName=$(jq -er 'select(.status == "detected") | .candidates[0].name | strings' <<< "$result") ||
+            detectedName=''
+        if [[ -n $detectedName && $detectedName != *[[:cntrl:]]* ]]; then
+            printf 'Detected on the selected disk: %s\n' "$detectedName"
+        fi
     else
         [[ $serverBody == '##@FAIL '* ]] ||
             handleError "The server did not authorize the operating system detection result."
