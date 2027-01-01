@@ -57,6 +57,8 @@ case $isdebug in
         # What the decision below starts from, for powersOffAtEnd().
         export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"
         rm -f /tmp/hinfo.end
+        # The task list shows this screen (fogproject#4012)
+        [[ $mode == *debug* ]] || fog.screenreporter "$mac" "$web" >/dev/null 2>&1 </dev/null & disown
         fog
         # A USB boot, and a deploy after a registration, read their task in fog. It
         # left the shutdown and debug settings in /tmp/hinfo.end (fos#388).
