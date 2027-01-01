@@ -10586,9 +10586,13 @@ performRestore() {
             [[ $osClass == win7 && $imgType =~ [Nn] ]] && fixWin7boot "$restorepart"
         done
         restoreparts=""
-        echo " * Resetting UUIDs for $disk"
-        debugPause
-        restoreUUIDInformation "$disk" "$sfdiskoriginalpartitionfilename" "$disk_number" "$imagePath"
+        # With one partition chosen, the table on the disk stays, and the other
+        # partitions keep their types and identifiers (fogproject#4683).
+        if [[ $nombr -ne 1 ]]; then
+            echo " * Resetting UUIDs for $disk"
+            debugPause
+            restoreUUIDInformation "$disk" "$sfdiskoriginalpartitionfilename" "$disk_number" "$imagePath"
+        fi
         echo " * Resetting swap systems"
         debugPause
         makeAllSwapSystems "$disk" "$disk_number" "$imagePath" "$imgPartitionType"
