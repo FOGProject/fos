@@ -13,9 +13,8 @@ name: Tests
 # Not a push trigger, and not out of caution: fogproject's equivalent was
 # push-triggered once and the workflow it called pushed a commit back, which
 # re-triggered the stub and put ~30 commits on dev-branch in 20 minutes. This
-# one calls a workflow that writes nothing at all. The triggers are PR and
-# merge-queue events, never a push, so this is true by construction rather
-# than by review.
+# one pushes nothing. The triggers are PR and merge-queue events, never a push,
+# so this is true by construction rather than by review.
 #
 # Added because fos's other four workflows are all release or
 # workflow_dispatch, so until now not one of the fifteen assertion harnesses in
@@ -28,7 +27,30 @@ on:
   merge_group:
 
 jobs:
+  # The merge queue does not test the same files twice. When nothing else merged
+  # since the run of the pull request, `skip` is true in the queue and the jobs
+  # below do not run. GitHub counts a skipped required check as passed, so the
+  # condition has !cancelled(): when this job fails, everything runs.
+  tested:
+    name: tested
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.tested.outputs.skip }}
+    steps:
+      - id: tested
+        uses: FOGProject/fog-workflows/.github/actions/tested-tree@main
+        with:
+          jobs: |
+            fos / tests
+
   suite:
+    needs: tested
+    if: ${{ !cancelled() }}
     # Named because the job KEY is what GitHub puts in the middle of a called
     # workflow's check name, so an unnamed `suite:` renders every check as
     # "Tests / suite / tests". `fos` rather than something generic because
@@ -37,3 +59,5 @@ jobs:
     # thing for this segment to say.
     name: fos
     uses: FOGProject/fog-workflows/.github/workflows/fos-tests.yml@main
+    with:
+      tested: ${{ needs.tested.outputs.skip }}

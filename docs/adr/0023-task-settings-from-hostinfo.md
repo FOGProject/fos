@@ -445,6 +445,47 @@ A server that does not send it gets the MACs of the network cards, as before.
 
 Guarded by `tests/checks/register-continue.sh`.
 
+## Amendment: a task that FOS reads late (fos#388)
+
+`S99fog` decides at the end of the boot if the computer powers off or restarts,
+and at the start if it opens the debug shell. It used `shutdown`,
+`shutdownforced` and `isdebug` as they were before it started `fog`. Two kinds of
+boot get their task later, in a child process: a USB boot, and a deploy that
+starts directly after a registration.
+
+The child now leaves the three settings in `/tmp/hinfo.end` (mode 0600), and
+`S99fog` reads the file directly after `fog` returns.
+
+- The file holds only the lines `shutdown=0` or `1`, `shutdownforced=0` or `1`
+  and `isdebug=1`. Nothing sources it, and each reader accepts only these lines.
+  `S99fog` does not source the reply itself after `fog`, because a reply can hold
+  a password.
+- `endSettingsIn()` takes the settings from the reply as data, with the statement
+  split of `hostInfoStatements()`. It accepts only `shutdown='1'`,
+  `shutdownforced='1'`, and `isdebug=` with `yes` or `y`. Any other value counts
+  as not there.
+- **USB boot** (`usbEndSettings()`): a name on the kernel line wins, as it does
+  when the reply is sourced, so it gets no line. With a `mode=` on the kernel
+  line, the boot runs an entry of the USB menu and not the task, so FOS writes
+  nothing.
+- **Debug task on a USB boot**: `bin/fog` ends before the post-init scripts, and
+  `S99fog` opens the debug screen. The debug shell is a process of init and gets
+  no variable from `S99fog`. So the `isdebug=1` line stays until the computer
+  restarts. It tells `bin/fog` that a person typed `fog`, and the task then runs.
+  A refused reply runs no task there, although the reply before it had a `type`.
+- **Deploy after a registration** (`deployEndSettings()`): the file always has
+  both shutdown lines. So only the settings of that deploy count, not a
+  `shutdown=1` on the kernel line of the registration. It has no `isdebug` line:
+  this deploy does not open the debug shell.
+- Both also export `endShutdown` and `endForced`, so that the screen says what
+  `S99fog` then does.
+
+A network boot of a task does not change: `loadTaskInfo()` reads the settings
+before `S99fog` uses them, and there is no `/tmp/hinfo.end`.
+
+Guarded by `tests/checks/usb-boot-refusal.sh` and
+`tests/checks/register-continue.sh`.
+
 ## References
 
 - ADR-0011 (boot-time config channel), ADR-0020 (`fogpin=`), ADR-0003 (fail loud).

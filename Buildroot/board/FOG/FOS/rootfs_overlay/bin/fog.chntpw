@@ -8,46 +8,79 @@ hd=""
 getHardDisk
 [[ -z $winuser ]] && handleError "Invalid User Account ($0)\n   Args Passed: $*"
 startOrStop "no password was changed"
-blCont=0
-blStop=0
 [[ ! -d /ntfs ]] && mkdir -p /ntfs >/dev/null 2>&1
 sam=""
 parts=""
 part=""
+fstype=""
+mounter=""
+changed=""
+locked=""
 getPartitions "$hd"
 for part in $parts; do
-    blCont=0
-    blStop=0
-    sam=""
-    while [[ $blCont -eq 0 && $blStop -eq 0 ]]; do
-        umount /ntfs 2>/dev/null >/dev/null
-        mount -o rw "$part" /ntfs >/tmp/mount-output 2>&1
-        [[ ! $? -eq 0 ]] && handleError " * Could not mount $part ($0)\n    Args Passed: $*\n     Reason: $(cat /tmp/mount-output | tr -d \\0)"
-        getSAMLoc
-        [[ -f $sam ]] && blCont=1 || blStop=1
-    done
-    umount /ntfs >/dev/null 2>&1
-    if [[ ! $blCont -eq 1 ]]; then
-        echo " * Unable to locate SAM File"
+    if hasBitlockerSignature "$part"; then
+        echo " * BitLocker is on $part, so FOS cannot change a password there"
+        locked="$locked $part"
         continue
     fi
-    dots "Mounting Windows File System"
-    mount -o rw "$part" /ntfs >/tmp/mount-output 2>&1
-    if [[ ! $? -eq 0 ]]; then
+    # The type is always named (fos#396). Without one the kernel picks its own
+    # driver for NTFS: one that only reads, or one that writes to a hibernated
+    # Windows. remove_hiberfile drops the saved session, as in the other tasks.
+    # Windows XP can be on FAT.
+    fsTypeSetting "$part"
+    case $fstype in
+        ntfs)
+            mounter="ntfs-3g -o remove_hiberfile,rw"
+            ;;
+        fat)
+            mounter="mount -t vfat -o rw"
+            ;;
+        *)
+            continue
+            ;;
+    esac
+    umount /ntfs >/dev/null 2>&1
+    dots "Mounting Windows File System ($part)"
+    if ! $mounter "$part" /ntfs >/tmp/mount-output 2>&1; then
         echo "Failed"
         debugPause
-        handleError " * Could not mount $part ($0)\n    Args Passed: $*\n     Reason: $(cat /tmp/mount-output | tr -d \\0)"
+        handleError "Could not mount $part ($0)\n   Args Passed: $*\n   Reason: $(tr -d \\0 < /tmp/mount-output)"
     fi
     echo "Done"
     debugPause
-    dots "Attempting to change password"
-    chntpw -u "$winuser" "$sam"  >/dev/null 2>&1 </usr/share/fog/lib/EOFCHNTPW
-    if [[ ! $? -eq 0 ]]; then
-        echo "Failed"
-        debugPause
-        handleError "Failed to perform password change task ($0)\n   Args Passed: $*"
+    getSAMLoc
+    if [[ ! -f $sam ]]; then
+        echo " * Unable to locate SAM File"
+        umount /ntfs >/dev/null 2>&1
+        continue
     fi
-    echo "Done"
+    dots "Attempting to change password"
+    # chntpw exits 2 when it wrote the file, 0 when it wrote nothing (it does not
+    # know the account), and 1 when it could not open the file.
+    chntpw -u "$winuser" "$sam" >/dev/null 2>&1 </usr/share/fog/lib/EOFCHNTPW
+    case $? in
+        2)
+            # The write is complete only after the unmount
+            if ! umount /ntfs >/tmp/mount-output 2>&1; then
+                echo "Failed"
+                debugPause
+                handleError "Could not unmount $part after the password change ($0)\n   Args Passed: $*\n   Reason: $(tr -d \\0 < /tmp/mount-output)"
+            fi
+            echo "Done"
+            changed=1
+            ;;
+        0)
+            echo "Not found"
+            echo " * The Windows on $part has no account $winuser"
+            umount /ntfs >/dev/null 2>&1
+            ;;
+        *)
+            echo "Failed"
+            debugPause
+            handleError "Failed to perform password change task ($0)\n   Args Passed: $*"
+            ;;
+    esac
     debugPause
 done
+[[ -n $changed ]] || handleError "No password was changed: FOS found no Windows with the account $winuser on $hd ($0)${locked:+\n   BitLocker is on:$locked. Turn it off in Windows first.}\n   Args Passed: $*"
 . /bin/fog.nonimgcomplete
