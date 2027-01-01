@@ -67,6 +67,7 @@ if present, and writes output into `dist/`.
 ./build.sh -nfa x64           # filesystem/init only, x64
 ./build.sh -nk                # kernel only, all archs
 ./build.sh -nka arm64          # kernel only, arm64
+./build.sh -n --diag           # the diagnostic x64 kernel, bzImage-diag (needs Rust)
 ./build.sh -i                 # attempt to install build dependencies first
 ./build.sh --fs-download-only # just download Buildroot source packages
 ./build.sh -h                 # full flag reference
@@ -173,6 +174,49 @@ Rules that matter when touching any of this:
 - **Keep `_SITE` on https.** Plain HTTP is what egress filtering drops, and it
   is what timed out on GitHub's runners.
 
+## Updating the kernel (read before changing `KERNEL_VERSION`)
+
+**Policy (Tom, 2026-12-31).** FOS uses the newest longterm (LTS) line of Linux,
+because schools get new computers all the time, and a fix or a driver is then
+not ported by hand. The FOS releases with older kernels stay available. Our
+release notes and docs point to the release notes and the removals of that
+kernel. They do not copy them.
+
+- Look at `https://www.kernel.org/category/releases.html` for the longterm
+  lines. `releases.json` can still call a new one "stable". Compare the tarball
+  with `sha256sums.asc` of the same folder.
+- Set `KERNEL_VERSION` in `build.sh`. Rebase each part of
+  `patch/kernel/linux.patch`, or remove it when the kernel has it. It must apply
+  with `--fuzz=0`. Compile the changed files.
+- Bring the three configs to the new version. Read each question of
+  `make listnewconfig` first: `olddefconfig` answers without telling, and it
+  drops an option whose dependencies changed (7.3 took `NTFS3_FS` that way).
+  Compare the `=y` lines before and after.
+- Make the lists with both kernel sources unpacked:
+
+  ```sh
+  ./kernel-lists.py make <last kernel of the old line> <new kernel>
+  ```
+
+  For a point release, compare with the last kernel of the line **before** the
+  current one (6.18.65 for each 7.3.x), so that the answers stay valid.
+- Answer each `FAIL` line. Switch a new driver on when a computer that FOS
+  images can have it, or give the reason in `configs/kernel-lists/off.txt`. Add a
+  firmware file to `CONFIG_EXTRA_FIRMWARE` in the three configs when a card does
+  not start without it, or give the reason in
+  `configs/kernel-lists/no-firmware.txt`. "Hidden" is an option whose
+  dependencies are off: look if one of those should be on.
+- A firmware file must be a real file in linux-firmware. A `Link:` in its
+  `WHENCE` does not exist in the clone that `build.sh` makes.
+- Run `make` again after each change of a config. The check is red until then.
+- Read the lines that Linux removed, and name the hardware that FOS loses in the
+  pull request.
+
+`tests/checks/kernel-lists.sh` runs in CI without a kernel source. It is red when
+`KERNEL_VERSION`, a config and the lists do not belong together. It does not see an
+older option that a kernel changed, or a driver outside the groups in
+`kernel-lists.py`.
+
 ## Tests
 
 There is no test suite for the kernel/Buildroot build itself — the only
@@ -236,6 +280,7 @@ tests/checks/hostinfo-booted-host.sh  # hostgetkey.php and hostinfo.php are aske
 tests/checks/tls-trust.sh           # fog.curl: fogpin= pinning, CA-bundle verification, warn-once -k fallback (fos#102)
 tests/checks/partclone-json-progress.sh  # progress from partclone --json-status: no patch file, the partclone.mk hook fails on a changed Makefile.am, every live call has the option, the reporter ends nothing, its old-server line matches the deleted C patch (fos#323)
 
+tests/checks/kernel-lists.sh        # each new driver of the kernel is on or has a reason, each firmware file that a driver asks for is built in or has a reason; both lists belong to KERNEL_VERSION and the configs; no kernel source needed (fos#398)
 tests/checks/builtin-firmware-config.sh # the three kernels have the same firmware files, with each file that a network or SCSI card needs to start (fos#397)
 tests/checks/secureboot-config.sh   # kernel configs carry the Secure Boot hardening symbols (ADR-0010)
 tests/checks/pcie-aspm-config.sh    # kernel configs can control PCIe ASPM (ADR-0013)
@@ -632,7 +677,7 @@ and add a new ADR for any similarly hard-to-reverse decision:
 - **0024 — Intel RST remapped NVMe.** On chipsets before 11th gen, BIOS "RAID
   On" hides each NVMe inside the SATA controller, and mainline cannot see it
   (fogproject#2269, Precision 3640). `linux.patch` carries the downstream
-  `intel-nvme-remap` driver (CachyOS 6.18 copy) plus the Endless fixup
+  `intel-nvme-remap` driver (CachyOS copy, rebased on 7.3) plus the Endless fixup
   `nr_res->parent = res->parent`. Without that line, some machines oops in
   `release_resource()` and do not boot. The driver acts only when the
   controller hides an NVMe; `ahci` binds as before otherwise. The NVMe shares
