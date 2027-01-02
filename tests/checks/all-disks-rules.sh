@@ -20,6 +20,8 @@
 # The seed is fixed, so each run has the same layouts. Seed 3 has layouts
 # in which an earlier version of the code broke rules 2 and 3. Sizes are small numbers,
 # and the need of a disk is a double: all-disks-image.sh checks the real one.
+# A pull request tries 100 layouts. The nightly run sets a new SEED each night and
+# LAYOUTS=3000. A failed run prints the two numbers that repeat it.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OVERLAY="${OVERLAY:-$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay}"
@@ -154,7 +156,9 @@ if sys.argv[1] == 'make':
 else:
     sys.exit(judge(*(open(f).read().splitlines() for f in sys.argv[2:4])) > 0)
 PY
-python3 "$SANDBOX/model.py" make "${SEED:-3}" "${LAYOUTS:-300}" > "$SANDBOX/layouts" || exit 2
+SEED=${SEED:-3}
+LAYOUTS=${LAYOUTS:-100}
+python3 "$SANDBOX/model.py" make "$SEED" "$LAYOUTS" > "$SANDBOX/layouts" || exit 2
 
 (
     . "$SANDBOX/funcs.sh"
@@ -195,4 +199,7 @@ python3 "$SANDBOX/model.py" make "${SEED:-3}" "${LAYOUTS:-300}" > "$SANDBOX/layo
         (getHardDisk; checkImageDisks; echo "GO $disks" >&3) >/dev/null 2>&1
     done < "$SANDBOX/layouts"
 ) 3> "$SANDBOX/results"
-python3 "$SANDBOX/model.py" judge "$SANDBOX/layouts" "$SANDBOX/results"
+python3 "$SANDBOX/model.py" judge "$SANDBOX/layouts" "$SANDBOX/results" || {
+    echo "FAIL: to repeat: SEED=$SEED LAYOUTS=$LAYOUTS tests/checks/all-disks-rules.sh"
+    exit 1
+}

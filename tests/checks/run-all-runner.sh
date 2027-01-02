@@ -84,7 +84,8 @@ EOF
 FIRST=$OUT
 OUT=$(FOG_TEST_JOBS=4 sh "$SANDBOX/tests/run-all.sh" 2>&1)
 check "$?" 1 "the runner exits 1 when a check reaches a command of this computer"
-check "$OUT" 'ok    a-reaches.sh
+# The times differ from run to run, so the list of the slowest checks is out
+check "$(printf '%s\n' "$OUT" | sed '/^slowest checks, in seconds/,/^$/d')" 'ok    a-reaches.sh
       SKIP: both are guarded
 ok    b-double.sh
 FAIL  host-commands (exit 1)

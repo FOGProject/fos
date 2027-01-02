@@ -17,7 +17,8 @@ prints one line for each check in name order: `ok    <name>`, or
 `FAIL  <name> (exit N)` followed by the check's output, indented. Then it runs
 `golden/run.sh check` on its own and prints that line. A `host-commands` line
 follows only when a check reached a command of this computer. The last lines are
-`N passed, M failed` and, on a failure, `failed: <names>` on stderr. The exit
+`N passed, M failed` and, on a failure, `failed: <names>` on stderr. Before the
+totals, the runner lists the 15 slowest checks with their seconds. The exit
 status is 0 when every check passed, 1 when one failed or reached a command of
 this computer (see below), and 2 when `awk` is not gawk or `FOG_TEST_JOBS` is not
 a positive integer.
@@ -40,6 +41,50 @@ The checks run in parallel, so a new check must follow these rules:
 
 When a check fails only in the full run, run the suite with
 `FOG_TEST_JOBS=1`. A check that passes then is interfering with another check.
+
+### Parts and timings
+
+CI runs the suite in four parts, on four machines:
+
+```sh
+FOG_TEST_PART=2/4 sh tests/run-all.sh                   # the second of four parts
+FOG_TEST_LIST=1 FOG_TEST_PART=2/4 sh tests/run-all.sh   # only list its checks
+```
+
+Every check is in exactly one part, whatever the number of parts is.
+`golden/run.sh check` runs in part 1. `checks/run-all-parts.sh` pins this. The
+required check `fos / tests` passes only when all four parts passed. The parts
+are in FOGProject/fog-workflows, `fos-tests.yml`.
+
+`timings.txt` holds the CPU seconds of each long check. It decides only which
+part a check is in, and in which order the checks start: the longest first. A
+check that the file does not name counts as short, so a new check needs no line
+there. When one part takes much longer than the others, copy the numbers from
+the "slowest checks" lists at the end of the CI logs. A wrong number costs
+balance, never coverage.
+
+### The nightly run
+
+FOGProject/fog-workflows runs the suite on `master` each night
+(`fos-nightly.yml`). It runs the same checks as a pull request, but two of them
+try more random cases:
+
+| Check | Pull request | Nightly |
+|---|---|---|
+| `all-disks-rules.sh` | `SEED=3`, `LAYOUTS=100` | a new `SEED`, `LAYOUTS=3000` |
+| `deploy-size-before-erase.sh` | a random `SEED`, `SEEDS=2` | a new `SEED`, `SEEDS=20` |
+
+A failed check prints the seed. To repeat it, run the check with the same
+numbers:
+
+```sh
+SEED=<n> LAYOUTS=3000 tests/checks/all-disks-rules.sh
+SEED=<n> SEEDS=20 tests/checks/deploy-size-before-erase.sh
+```
+
+The result of the last nightly run is the badge "FOS nightly tests" in the
+README of the repository. A red night opens an issue with the label
+`ci-nightly`, or adds a comment to the open one.
 
 ## ovmf-fwupd-helper.sh — the fwupd EFI helper under Secure Boot
 
@@ -330,7 +375,7 @@ tests/checks/all-disks-image.sh
                               # the screen and in the task log
 tests/checks/all-disks-rules.sh
                               # the choice of the disks for the All Disks type on
-                              # 300 random layouts with a fixed seed: each result
+                              # 100 random layouts with a fixed seed: each result
                               # is compared with an independent model of the
                               # rules, and FOS writes to no disk that no name, no
                               # size and no number of disks chose. Also compared
@@ -599,6 +644,10 @@ tests/checks/run-all-runner.sh
                               # indented, and makes the runner exit 1 (fos#267).
                               # A check that reaches the umount or the mount of
                               # this computer fails the run and is named
+tests/checks/run-all-parts.sh # the parts of the runner (FOG_TEST_PART): every
+                              # check is in exactly one, golden/run.sh check is
+                              # in part 1, a failed part fails, and a part with
+                              # no check is an error
 tests/checks/network-ipv6-fallback.sh
                               # getAddress() in S40network. With ipv6boot=1 on
                               # the kernel line, three IPv6 attempts run first
