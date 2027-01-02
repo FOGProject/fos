@@ -28,6 +28,8 @@ if [[ $boottype == usb && ! -z $web ]]; then
             usbDebugTask && exit 0
         fi
         . /tmp/hinfo.txt
+        # S99fog cannot see this variable, and it holds the computer after an error
+        [[ -z ${clientcapture-} ]] || : > /tmp/fog.clientcapture
     else
         # In the debug shell, type and mode can come from the reply before this one
         if usbDebugTask || [[ -z $mode && -z $type ]]; then

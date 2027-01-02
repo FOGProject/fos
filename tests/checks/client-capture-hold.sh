@@ -20,6 +20,7 @@ fog() {
     if [[ $outcome == completed ]]; then
         touch "$SANDBOX/fog.capture-complete"
     fi
+    [[ -z ${usbTask-} ]] || touch "$SANDBOX/fog.clientcapture"
     [[ $outcome != failed ]]
 }
 poweroff() { echo "poweroff $*"; [[ ${powerWorks:-1} == 1 ]]; }
@@ -99,6 +100,21 @@ run 41 failed 1 $'cancel\n' || result=$?
 [[ $result == 42 ]]
 contains 'poweroff -f'
 noReboot
+
+# A USB boot: S99fog has no clientcapture, and fog says that the menu started it.
+for outcome in failed unconfirmed; do
+    result=0
+    usbTask=1 run '' "$outcome" 1 '' '' || result=$?
+    [[ $result == 42 ]]
+    contains "FOG could not confirm that the capture completed."
+    noReboot
+done
+usbTask=1 run '' completed 1 '' ''
+contains reboot
+# The file of that run does not hold the next task.
+run '' failed 1 '' ''
+contains reboot
+grep -Fq ': > /tmp/fog.clientcapture' "$OVERLAY/bin/fog"
 
 sed -n '/^checkin() {/,/^}/p' "$OVERLAY/bin/fog.checkin" > "$SANDBOX/checkin"
 checkRequest() (

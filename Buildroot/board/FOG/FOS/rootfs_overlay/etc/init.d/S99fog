@@ -69,14 +69,14 @@ case $isdebug in
         rm -f /tmp/hinfo.end
         # The task list shows this screen (fogproject#4012)
         [[ $mode == *debug* ]] || fog.screenreporter "$mac" "$web" >/dev/null 2>&1 </dev/null & disown
-        if [[ -n ${clientcapture-} ]]; then
-            # Only a server-confirmed capture may reach the final boot action.
-            rm -f /tmp/fog.capture-complete
-            if ! fog || [[ ! -e /tmp/fog.capture-complete ]]; then
-                captureFailureHold "FOG could not confirm that the capture completed."
-            fi
-        else
-            fog
+        # Only a server-confirmed capture of the boot menu may reach the final boot
+        # action. A USB boot reads its task in fog, which then leaves the second file.
+        rm -f /tmp/fog.capture-complete /tmp/fog.clientcapture
+        fog
+        fogStatus=$?
+        if [[ -n ${clientcapture-} || -e /tmp/fog.clientcapture ]] &&
+            [[ $fogStatus -ne 0 || ! -e /tmp/fog.capture-complete ]]; then
+            captureFailureHold "FOG could not confirm that the capture completed."
         fi
         # A USB boot, and a deploy after a registration, read their task in fog. It
         # left the shutdown and debug settings in /tmp/hinfo.end (fos#388).
