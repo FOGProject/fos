@@ -119,7 +119,7 @@ cp "$OVERLAY/bin/fog.checkimgvar" "$SANDBOX/bin/fog.checkimgvar"
 # $FS_CURL_RC makes the call fail before any request, as --strict does when it
 # cannot check the TLS key. $FS_LIST_CODE and $FS_FILE_CODE force an HTTP code
 # for the listing and for a file, $FS_LISTING serves a listing from a file,
-# and $FS_TAMPER serves a file with one byte changed.
+# and $FS_TAMPER serves a file with one byte changed (1 for every file or a path).
 cat > "$SANDBOX/bin/fog.curl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$SANDBOX/argv.log"
@@ -137,6 +137,12 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+if [[ $url == *service/imagepostdownload.php ]]; then
+    echo "IMAGE PLAN $mode" >> "$SANDBOX/events.log"
+    printf '%s\n' "$FS_IMAGE_PLAN" > "$out"
+    printf '200'
+    exit 0
+fi
 if [[ $url != *service/fosscripts.php* ]]; then
     [[ -n $out ]] && : > "$out"
     [[ -n $wfmt ]] && printf '200'
@@ -188,7 +194,7 @@ elif [[ $op == scripts ]]; then
     fi
 else
     src="$STORE/$group/$tree/$path"
-    if [[ -n $src && -n $FS_TAMPER && -f $src ]]; then
+    if [[ -n $src && -f $src && ( $FS_TAMPER == 1 || $FS_TAMPER == "$path" ) ]]; then
         { printf 'X'; tail -c +2 "$src"; } > "$SANDBOX/tampered.out"
         src="$SANDBOX/tampered.out"
     fi
@@ -374,6 +380,39 @@ check "$EV" "$(printf 'UMOUNT imagesinit\nSCRIPTS postinit 3\nSCRIPT postinit su
 dl_run "fosscripts=4"
 check "$RC" 0 'post-download, empty list: the deploy completes'
 check "$EV" "$(printf 'SCRIPTS postdownload 4\nMOUNT\nCHECKMOUNT\nRESTORE')" 'post-download, empty list: no script runs, the share one never runs either'
+
+# The group dispatcher still runs first in the completion path. A plan uses
+# the native tree and checks every required name before restoring anything.
+printf '#!/bin/bash\necho "first image script"\n' > "$STORE/3/postdownload/first.sh"
+printf '#!/bin/bash\necho "second image script"\n' > "$STORE/3/postdownload/second.sh"
+BOOT_TOKEN=$(printf 'a%.0s' {1..64})
+dl_run "fosscripts=3 imagepostdownload=1 fogtoken=$BOOT_TOKEN" \
+    "FS_IMAGE_PLAN='{\"version\":1,\"group\":3,\"owner\":3,\"names\":[\"first.sh\",\"second.sh\"]}'"
+check "$RC" 0 'image scripts: successful restore and script list'
+has "$EV" "IMAGE PLAN STRICT" 'image scripts: the plan comes from the FOG server in strict mode'
+has "$EV" $'RESTORE\nPOSTDOWNLOAD' 'image scripts: the group dispatcher runs after restore'
+has "$OUT" $'first image script\n * Running image post-download script second.sh\nsecond image script' 'image scripts: execution is in assignment order'
+
+printf '#!/bin/bash\nexit 17\n' > "$STORE/3/postdownload/first.sh"
+dl_run "fosscripts=3 imagepostdownload=1 fogtoken=$BOOT_TOKEN" \
+    "FS_IMAGE_PLAN='{\"version\":1,\"group\":3,\"owner\":3,\"names\":[\"first.sh\",\"second.sh\"]}'"
+check "$RC" 1 'image scripts: a nonzero exit fails the task'
+has "$EV" "RESTORE" 'image scripts: the restore already ran before the script error'
+has "$OUT" "Image post-download script first.sh failed (exit 17)" 'image scripts: the reason identifies the script and exit'
+hasnt "$OUT" "second image script" 'image scripts: no subsequent script runs'
+
+dl_run "fosscripts=3 imagepostdownload=1 fogtoken=$BOOT_TOKEN" \
+    "FS_IMAGE_PLAN='{\"version\":1,\"group\":3,\"owner\":3,\"names\":[\"missing.sh\"]}'"
+check "$RC" 1 'image scripts: a missing required file fails preflight'
+has "$OUT" "Required image script missing.sh is unavailable in storage group 3" 'image scripts: missing file and group are named'
+hasnt "$EV" "RESTORE" 'image scripts: no restore on a preflight failure'
+
+dl_run "fosscripts=3 imagepostdownload=1 fogtoken=$BOOT_TOKEN" \
+    "FS_IMAGE_PLAN='{\"version\":1,\"group\":3,\"owner\":3,\"names\":[\"first.sh\"]}'" FS_TAMPER=first.sh
+check "$RC" 1 'image scripts: a changed download fails preflight'
+has "$OUT" "the script first.sh differs from the listing" 'image scripts: the native hash check names the changed file'
+hasnt "$EV" "RESTORE" 'image scripts: no restore after a hash mismatch'
+rm -f "$STORE/3/postdownload/first.sh" "$STORE/3/postdownload/second.sh"
 
 # ---- 3. every failure fails the task through handleError ----------------------------
 # The line names the tree and the reason. Nothing runs, nothing is mounted, and

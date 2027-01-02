@@ -87,7 +87,7 @@ fwStageCheckIn() {
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     while [[ $count -lt 10 ]]; do
-        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification$(taskIdField)"
+        callServer "${web}service/mc_checkin.php" "sysuuid=${sysuuid}&mac=$mac&type=$type$(sbStateField)&fwstage=1$verification$(taskIdField)$(imagePostDownloadField)"
         case $serverBody in
             "##@GO")
                 echo "Done"

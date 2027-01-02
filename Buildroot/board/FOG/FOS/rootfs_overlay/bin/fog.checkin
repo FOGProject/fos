@@ -137,6 +137,7 @@ esac
 [[ -n $fogtoken ]] && poststring="${poststring}&fogtoken=$fogtoken"
 # So FOS never starts another task of this host (fogproject#4576)
 poststring="${poststring}$(taskIdField)"
+poststring="${poststring}$(imagePostDownloadField)"
 # A hostless run with a token is a real task on the server and must check in so
 # it starts. One without a token has nothing to check in against.
 [[ ! $hostless -eq 1 || -n $fogtoken ]] && checkin "$poststring" "$php_post"
