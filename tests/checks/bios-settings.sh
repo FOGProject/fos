@@ -105,6 +105,57 @@ check "password line" 1 "$(grep -cxF '  Admin (bios-admin): set' <<< "$out")"
 
 bash "$BOX/tool" --set >/dev/null 2>&1; check "an unknown option exits 2" 2 $?
 
+echo "profile observation:"
+rm "$BOX/out.json"
+setting thinklmi ReplayDelay type=integer current_value=4 min_value=0 max_value=8 scalar_increment=2
+chmod 0444 "$BOX/fwattr/thinklmi/attributes/ReplayDelay/current_value"
+setting thinklmi "Supervisor Password" type=string current_value=FIELD_SECRET
+out=$(bash "$BOX/tool" --profile-json); check "exit 0" 0 $?
+check "exact hardware tuple" '[1,"LENOVO","21XX","ThinkPad Test","N1"]' \
+    "$(q '[.schema,.vendor,.model,.variant,.firmware]')"
+check "typed integer, bounds, step and access" '["thinklmi",4,0,8,2,"read-only"]' \
+    "$(q '.settings[] | select(.id == "ReplayDelay") | [.provider,.current,.min,.max,.step,.access]')"
+check "existing enums keep their exact choices" '["Enable",["Disable","Enable"]]' \
+    "$(q '.settings[] | select(.id == "WakeOnLAN") | [.current,.choices]')"
+check "unreadable value is unknown" null "$(q '.settings[] | select(.id == "Broken") | .current')"
+check "unreviewed free text is unknown" null "$(q '.settings[] | select(.id == "Custom Text") | .current')"
+check "authentication and sensitive fields are excluded" 0 \
+    "$(grep -cE 'HUNTER2|FIELD_SECRET|SERIAL123|UUID123|ASSET123|CT123|passwords' <<< "$out")"
+check "profile observation writes no output file" no "$([[ -e $BOX/out.json ]] && echo yes || echo no)"
+
+echo "live profile comparison:"
+cat > "$BOX/profile.json" <<'JSON'
+{
+  "target": {"vendor":"LENOVO","model":"21XX","variant":"ThinkPad Test","firmware":"N1","provider":"thinklmi"},
+  "desired": {
+    "WakeOnLAN":{"mode":"required","value":"Enable"},
+    "ReplayDelay":{"mode":"optional","value":6},
+    "Broken":{"mode":"required","value":"Enable"},
+    "Other":{}
+  }
+}
+JSON
+out=$(bash "$BOX/tool" --compare-profile "$BOX/profile.json"); check "exit 0" 0 $?
+check "matches, differences, unsupported and unmanaged" \
+    '["match","different","unsupported","unmanaged"]' \
+    "$(q '[.WakeOnLAN.status,.ReplayDelay.status,.Broken.status,.Other.status]')"
+check "comparison leaves the live enum unchanged" Enable "$(cat "$BOX/fwattr/thinklmi/attributes/WakeOnLAN/current_value")"
+check "comparison leaves the live integer unchanged" 4 "$(cat "$BOX/fwattr/thinklmi/attributes/ReplayDelay/current_value")"
+echo Disable > "$BOX/fwattr/thinklmi/attributes/WakeOnLAN/current_value"
+out=$(bash "$BOX/tool" --compare-profile "$BOX/profile.json")
+check "a new read sees the changed live value" '"different"' "$(q '.WakeOnLAN.status')"
+echo N2 > "$BOX/dmi/bios_version"
+out=$(bash "$BOX/tool" --compare-profile "$BOX/profile.json")
+check "a new firmware version retains compatible settings" '"different"' "$(q '.WakeOnLAN.status')"
+echo OtherModel > "$BOX/dmi/product_name"
+out=$(bash "$BOX/tool" --compare-profile "$BOX/profile.json")
+check "a different model is not comparable" '"unknown"' "$(q '.WakeOnLAN.status')"
+echo N1 > "$BOX/dmi/bios_version"
+printf '["invalid mode"]\n' > "$BOX/invalid-profile.json"
+bash "$BOX/tool" --compare-profile "$BOX/invalid-profile.json" >/dev/null 2>&1
+check "invalid profile is refused" 5 $?
+check "comparison writes no output file" no "$([[ -e $BOX/out.json ]] && echo yes || echo no)"
+
 echo
 if [[ $fails -eq 0 ]]; then echo "PASS"; exit 0; fi
 echo "FAILED: $fails"

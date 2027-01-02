@@ -7,6 +7,8 @@
 #   fog.biossettings --json    # the same as JSON on stdout
 #
 # Both forms also write the JSON to /tmp/fog.biossettings.json.
+# --profile-json emits the bounded profile observation on stdout only.
+# --compare-profile <file> compares a profile revision against a new read.
 #
 # The kernel drivers think-lmi (Lenovo), hp-bioscfg (HP) and dell-wmi-sysman
 # (Dell) publish the settings under /sys/class/firmware-attributes in one
@@ -22,13 +24,21 @@ DMIDIR="/sys/class/dmi/id"
 OUT="/tmp/fog.biossettings.json"
 
 usage() {
-    echo "Usage: fog.biossettings [--json]" >&2
+    echo "Usage: fog.biossettings [--json|--profile-json|--compare-profile <file>]" >&2
     exit 2
 }
 json=""
+profile=false
+compare=""
 case "$#:$1" in
     0:) ;;
     1:--json) json=1 ;;
+    1:--profile-json) profile=true ;;
+    2:--compare-profile)
+        [[ -f $2 && -r $2 ]] || usage
+        profile=true
+        compare=$2
+        ;;
     *) usage ;;
 esac
 
@@ -46,13 +56,20 @@ readAttr() {
         break
     done
     # The two separators below can not be part of a value.
-    value="${value//[$'\x1e\x1f']/}"
+    if [[ $profile == true ]]; then
+        # Reject malformed fields instead of turning them into a different token.
+        if [[ $value == *[$'\x1e\x1f']* || ${#value} -gt 256 ]]; then
+            value=""
+        fi
+    else
+        value="${value//[$'\x1e\x1f']/}"
+    fi
 }
 
 # One record per setting and per password, for the single jq call below.
 # 0x1f ends a field and 0x1e ends a record.
 records() {
-    local drv driver dir name field
+    local drv driver dir name field access count=0
     for drv in "$ATTRDIR"/*/; do
         driver="${drv%/}"
         driver="${driver##*/}"
@@ -61,6 +78,12 @@ records() {
             # holds an audit log, not a setting.
             [[ -e ${dir}type ]] || continue
             name="${dir%/}"
+            if [[ $profile == true ]]; then
+                if [[ ${name##*/} == *[$'\x1e\x1f']* || $driver == *[$'\x1e\x1f']* ]]; then
+                    return 1
+                fi
+                (( ++count <= 512 )) || return 1
+            fi
             printf 'setting\x1f%s\x1f%s' "$driver" "${name##*/}"
             for field in type display_name current_value default_value \
                 possible_values elements; do
@@ -71,8 +94,23 @@ records() {
             readAttr "${dir}min_value" "${dir}lower_bound"
             printf '\x1f%s' "$value"
             readAttr "${dir}max_value" "${dir}upper_bound"
-            printf '\x1f%s\x1e' "$value"
+            printf '\x1f%s' "$value"
+            if [[ $profile == true ]]; then
+                for field in scalar_increment min_length max_length; do
+                    readAttr "$dir$field"
+                    printf '\x1f%s' "$value"
+                done
+                access=$(stat -Lc '%a' "${dir}current_value" 2>/dev/null) || access=""
+                case "$access" in
+                    [2367][0-7][0-7]) access=reported-writable ;;
+                    [0145][0-7][0-7]) access=read-only ;;
+                    *) access=unknown ;;
+                esac
+                printf '\x1f%s' "$access"
+            fi
+            printf '\x1e'
         done
+        [[ $profile == true ]] && continue
         for dir in "$drv"authentication/*/; do
             [[ -d $dir ]] || continue
             name="${dir%/}"
@@ -84,6 +122,7 @@ records() {
             printf '\x1e'
         done
     done
+    return 0
 }
 
 if ! compgen -G "$ATTRDIR/*/attributes" >/dev/null; then
@@ -96,6 +135,83 @@ readAttr "$DMIDIR/sys_vendor"; vendor="$value"
 readAttr "$DMIDIR/product_name"; model="$value"
 readAttr "$DMIDIR/product_version"; version="$value"
 readAttr "$DMIDIR/bios_version"; bios="$value"
+
+profileObservation() {
+    # Avoid accepting a partial report if a provider or the input bound fails.
+    set -o pipefail
+    records | jq -Rs --arg vendor "$vendor" --arg model "$model" \
+        --arg variant "$version" --arg firmware "$bios" '
+        def private: test("password|credential|secret|serial[ _-]*(number|no\\b|num\\b)|uuid|universally unique|asset|owner|(service|svc)[ _-]*tag|\\bct[ _-]*(number|no\\b)"; "i");
+        def number: if test("^-?(0|[1-9][0-9]{0,8})$") then tonumber else null end;
+        def choices: if . == "" then [] else split(";") end;
+        {schema: 1, vendor: $vendor, model: $model, variant: $variant, firmware: $firmware,
+         settings: [split("\u001e")[] | select(. != "") | split("\u001f")
+            | select((.[2] | test("^[A-Za-z][A-Za-z0-9_. ()-]{0,127}$"))
+                and (.[2] | private | not) and (.[4] | private | not))
+            | {provider: .[1], id: .[2], type: .[3], label: .[4],
+               current: (if .[5] == "" then null
+                         elif .[3] == "integer" then (.[5] | number)
+                         elif .[3] == "enumeration" then .[5] else null end),
+               choices: (if .[3] == "enumeration" then (.[7] | choices) else [] end),
+               min: (.[9] | number), max: (.[10] | number), step: (.[11] | number),
+               minLength: (.[12] | number), maxLength: (.[13] | number),
+               access: (if .[3] == "string" then "unknown" else .[14] end)}]}
+        '
+}
+
+if [[ -n $compare ]]; then
+    set -o pipefail
+    profileObservation | jq -e --rawfile profile <(head -c 262145 -- "$compare") '
+        def validText: type == "string" and length > 0 and utf8bytelength <= 256
+            and (test("[\u0000-\u001f\u007f-\u009f]") | not);
+        def integer: type == "number" and floor == . and . >= -999999999 and . <= 999999999;
+        def accepts($field; $value):
+            if $field.type == "enumeration" then
+                ($value | validText) and ($field.choices | length > 0 and length <= 64)
+                and ($field.choices | all(validText and (contains(";") | not)))
+                and ($field.choices | length == (unique | length))
+                and ($field.choices | index($value) != null)
+            elif $field.type == "integer" then
+                ([$value, $field.min, $field.max, $field.step] | all(integer))
+                and $field.step > 0 and $value >= $field.min and $value <= $field.max
+                and (($value - $field.min) % $field.step == 0)
+            else false end;
+        . as $report
+        | if ($profile | utf8bytelength) > 262144 then error("Profile exceeds size limit") else . end
+        | ($profile | fromjson) as $revision
+        | $revision.target as $target
+        | if ($target | type) != "object" or ($revision.desired | type) != "object"
+             or ($revision.desired | length) > 512 then error("Invalid BIOS profile") else . end
+        | ($report.settings | map(select(.provider == $target.provider))) as $settings
+        | ((["thinklmi", "hp-bioscfg", "dell-wmi-sysman"] | index($target.provider) != null)
+            and ($report.firmware | validText)
+            and (["vendor", "model", "variant"]
+                | all(. as $key | ($target[$key] | validText) and $target[$key] == $report[$key]))
+            and ($settings | group_by(.id) | all(length == 1))) as $targetMatches
+        | $revision.desired | with_entries(
+            .key as $id | .value as $entry
+            | if ($id | test("^[A-Za-z][A-Za-z0-9_. ()-]{0,127}$") | not)
+                 or ($entry | type) != "object" then error("Invalid BIOS profile setting") else . end
+            | (if $entry | has("mode") then $entry.mode else "unmanaged" end) as $requestedMode
+            | (if ["unmanaged", "required", "optional"] | index($requestedMode) != null
+               then $requestedMode else "invalid" end) as $mode
+            | ($settings | map(select(.id == $id)) | .[0]) as $field
+            | .value = {mode: $mode, status: (
+                if $mode == "unmanaged" then "unmanaged"
+                elif ($mode != "required" and $mode != "optional") or ($targetMatches | not) then "unknown"
+                elif $field == null or ($entry.type != null and $field.type != $entry.type)
+                     or (accepts($field; $entry.value) | not) then "unsupported"
+                elif (accepts($field; $field.current) | not) then "unknown"
+                elif $field.current == $entry.value then "match"
+                else "different" end
+            )}
+        )
+    '
+    exit $?
+elif [[ $profile == true ]]; then
+    profileObservation
+    exit $?
+fi
 
 # A tester posts this file in public, and some BIOSes publish the serial number
 # and the UUID as settings. Their values are hidden, by setting name.

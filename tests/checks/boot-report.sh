@@ -553,6 +553,7 @@ chmod +x "$S99BOX/bin/"*
 for name in loadTaskInfo setTaskMac assembleFirmwareRaid usbDebugTask readEndSettings continueIntoFirmware resolveShutdown; do
     echo "$name() { echo $name >> '$S99BOX/log'; return 1; }"
 done > "$S99BOX/funcs.sh"
+sed -n '/^prepareFogRaid() {$/,/^}$/p' "$OVERLAY/usr/share/fog/lib/funcs.sh" >> "$S99BOX/funcs.sh"
 # /tmp/ first: the sandbox itself is under /tmp
 sed -e '/^\[\[ ! -h \/dev\//d' -e "s#/tmp/#$S99BOX/#g" \
     -e "s#^\. /usr/share/fog/lib/funcs\.sh#. $S99BOX/funcs.sh#" "$S99" > "$S99BOX/S99fog"
