@@ -27,7 +27,7 @@ reboot() { echo reboot; }
 # Stop a hold loop when the fake console closes or poweroff has returned.
 sleep() { exit 42; }
 STUBS
-printf 'prepareCaptureOS() { :; }\n' > "$SANDBOX/capture-os"
+printf 'captureOsAtBoot() { echo detection; }\ncaptureOsFirst() { :; }\n' > "$SANDBOX/capture-os"
 sed -e '/^\[\[ ! -h /d' \
     -e "s@/tmp/@$SANDBOX/@g" \
     -e "s@/usr/share/fog/lib/funcs.sh@$SANDBOX/funcs@" \
@@ -62,6 +62,7 @@ run '' failed 1 ''
 contains reboot
 run 41 completed 1 ''
 contains reboot
+contains detection
 
 for id in '' 42; do
     result=0
