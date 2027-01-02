@@ -1,5 +1,6 @@
 #!/bin/bash
 . /usr/share/fog/lib/funcs.sh
+. /usr/share/fog/lib/capture-os.sh
 RUN_CHKDSK=""
 OS_ID_WIN7=5
 OS_ID_WIN8=6
@@ -30,7 +31,13 @@ arch=$(uname -m)
 [[ $chkdsk -eq 1 ]] && RUN_CHKDSK="-x"
 debugPause
 verifyNetworkConnection
+captureOsBeforeCheckin
 dots "Checking Operating System"
+if [[ $type == up && $fogcaptureauto == 1 && -n $fogCaptureOsID ]]; then
+    osid="$fogCaptureOsID"
+    osfamily=""
+    export osid osfamily
+fi
 [[ -z $deployed ]] && determineOS "$osid" "$osfamily"
 echo "$osname"
 dots "Checking CPU Cores"
@@ -52,6 +59,7 @@ checkin() {
     # queue position. Only a task that is gone stops the loop: the server says
     # so 12 times in a row (about one minute), and then no try can work.
     while [[ $res != "##@GO" ]]; do
+        [[ $type != up ]] || captureOsAssertSource "${hd:-$fogCaptureSource}"
         callServer "${web}service/$php_post" "$poststring"
         res="$serverBody"
         # Every other reply starts the count again, an empty one too.
@@ -124,6 +132,7 @@ export -n poststring
 poststring="sysuuid=${sysuuid}&mac=$mac&type=$type"
 # The Secure Boot state (fogproject#3176). See sbStateField().
 poststring="${poststring}$(sbStateField)"
+[[ $type != up ]] || poststring="${poststring}$(captureOsFields admit)"
 # This boot has the firmware step. A server that took it away since then answers
 # "##@GO nofirmware" (fogproject#3147); an older server ignores the field.
 [[ $fwfirst == 1 ]] && poststring="${poststring}&fwfirst=1"

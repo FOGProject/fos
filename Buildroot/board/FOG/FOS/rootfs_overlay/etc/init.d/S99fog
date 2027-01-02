@@ -33,7 +33,11 @@ loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
 # The reply can hold a mac= of an administrator (fos#377)
 setTaskMac
-if [[ $mdraid == true ]]; then
+. /usr/share/fog/lib/capture-os.sh
+[[ -e /tmp/fog.nohost ]] || captureOsAtBoot
+if captureOsFirst; then
+    : # One disk, and the detection refused a member of an array
+elif [[ $mdraid == true ]]; then
     mdadm --auto-detect
     mdadm --assemble --scan
     mdadm --incremental --run --scan

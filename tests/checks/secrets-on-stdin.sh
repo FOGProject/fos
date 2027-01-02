@@ -196,7 +196,7 @@ for WEB in "$ROOT" "${ROOT}redir/"; do
 
     for extra in "&content=1" "&content=1&firmwarecontent=1&fogreporttoken=$REPORT"; do
         why=""
-        want --data "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY$extra&report=1"
+        want --data "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY$extra&report=1&captureos=1"
         DATA="$extra"
         run 'fetchHostInfo strict "$DATA"; echo "rc=$?"'
         right

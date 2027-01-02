@@ -1,7 +1,8 @@
 #!/bin/bash
+. /usr/share/fog/lib/capture-os.sh
 echo " * Task Complete"
 # A leftover from an earlier run must not decide this one (fogproject#2286).
-rm -f /tmp/shutdown.fog /tmp/next.fog
+rm -f /tmp/shutdown.fog /tmp/next.fog "$captureOsDone"
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
 sendfacts=""
@@ -13,6 +14,7 @@ case $type in
     [Uu][Pp])
         php_post="Post_Stage2.php"
         poststring="sysuuid=${sysuuid}&mac=$mac&type=$type&osid=$osid"
+        poststring+="$(captureOsFields checkout)"
         # What the capture stored (fogproject#4025)
         [[ -n $(captureFactsField) ]] && sendfacts=1
         ;;
@@ -28,6 +30,7 @@ count=0
 res=""
 dots "Updating Database"
 while [[ $res != "##" ]]; do
+    [[ $type != [Uu][Pp] ]] || captureOsAssertSource "${hd:-$fogCaptureSource}"
     # Called directly, NOT in $( ), because it sets serverBody/serverReason and
     # a subshell would discard both. This used to print $res as the error, so an
     # empty reply was reported as an empty error and there was nothing to
