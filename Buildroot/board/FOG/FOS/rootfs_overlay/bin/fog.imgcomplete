@@ -2,7 +2,7 @@
 . /usr/share/fog/lib/capture-os.sh
 echo " * Task Complete"
 # A leftover from an earlier run must not decide this one (fogproject#2286).
-rm -f /tmp/shutdown.fog /tmp/next.fog
+rm -f /tmp/shutdown.fog /tmp/next.fog "$captureOsDone"
 sysuuid=$(dmidecode -s system-uuid)
 sysuuid=${sysuuid,,}
 sendfacts=""

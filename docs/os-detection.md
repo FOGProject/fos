@@ -2,8 +2,10 @@
 
 FOS can inspect one selected physical disk by running `fog.osdetect /dev/sda`.
 Pass an explicit whole-disk device, or a device link that resolves to one.
-The command examines that disk and its partitions. An ordinary capture does
-not invoke this command yet.
+The command examines that disk and its partitions. A capture runs it at the
+start, before FOS assembles a RAID array, or else just before the check-in (a
+USB boot, or a second capture from a debug shell). `lib/capture-os.sh` holds
+those steps.
 
 Run the probe before opening an imaging writer, replaying any journal, removing
 Windows hibernation files or invoking partition tools that can repair the disk.
@@ -69,12 +71,17 @@ Consumers must check both the exit status and the result status.
 
 Windows classification covers recognized Windows 7, 8, 8.1, 10 and 11 client
 builds and the listed Windows Server LTSC generations from 2008 R2 through
-2025. Linux recognition covers common distribution IDs on ext, XFS and F2FS.
-BitLocker, LUKS, Btrfs, multi-PV and complex LVM layouts, active mappings,
+2025. Linux recognition covers common distribution IDs on ext, XFS, F2FS and
+Btrfs on one device. On Btrfs, the system is the default subvolume, or the one
+that its own `/etc/fstab` names for `/`. So a snapshot is not a second system.
+A system whose `fstab` names a subvolume with another system is unclear.
+BitLocker, LUKS, multi-device Btrfs, multi-PV and complex LVM layouts, active mappings,
 RAID and other multi-device layouts need an explicit fallback. The probe
 does not search other disks for an OS when the selected disk is unresolved.
-The probe skips known boot support partitions and swap. Other FAT and exFAT
-volumes are reported as unsupported.
+A distribution that is not in the list counts when its `ID_LIKE` names one that
+is. The probe skips known boot support partitions and swap. It looks at other
+FAT and exFAT volumes for a `Windows` folder. Without one, the volume holds only
+data and does not stop the detection.
 
 Core owns the allow-listed imaging OS ID, image persistence, and task
 authorization. A display name, volume path or a CaptureFacts value does not
