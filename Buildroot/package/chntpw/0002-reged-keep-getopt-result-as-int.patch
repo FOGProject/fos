@@ -1,0 +1,13 @@
+Keep getopt end-of-options signed in reged.
+
+On ARM64 plain char is unsigned. Preserve the int return value so reged opens the requested hive after the last option.
+
+--- a/reged.c
++++ b/reged.c
+@@ -85,5 +85,5 @@
+   extern char* optarg;
+   char *hivename, *prefix, *key, *outputname, *inputname;
+-  char c;
++  int c;
+   char yn[10];
+   FILE *ch;
