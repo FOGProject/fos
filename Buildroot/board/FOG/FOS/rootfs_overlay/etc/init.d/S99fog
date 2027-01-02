@@ -35,7 +35,7 @@ loadTaskInfo
 setTaskMac
 . /usr/share/fog/lib/capture-os.sh
 [[ -e /tmp/fog.nohost ]] || captureOsAtBoot
-if [[ $type == up && $fogcaptureauto == 1 ]]; then
+if [[ $type == up && $fogcaptureauto == 1 && $isdebug != [Yy]?([Ee][Ss]) ]]; then
     : # One disk, and the detection refused a member of an array
 elif [[ $mdraid == true ]]; then
     mdadm --auto-detect

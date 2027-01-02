@@ -32,10 +32,20 @@ captureOsUnavailable() {
     [[ $fogcaptureauto != 1 ]] || handleError "$1"
 }
 
+# The result belongs to the report token that sent it, so the marker names it.
+captureOsToken() {
+    reportTokenField | sha256sum
+}
+
 # S99fog runs this. handleError() ends the script that calls it, and when S99fog
 # ends, init opens a root shell. So an error here still ends as it does in fog: a
-# restart or a power-off, or the debug shell of a debug task.
+# restart or a power-off. A debug task has no detection here: its check-in runs
+# it, and an error there returns to the debug shell with the arrays started.
 captureOsAtBoot() {
+    if [[ $isdebug == [Yy]?([Ee][Ss]) ]]; then
+        [[ $type != up ]] || echo "debug" > "$captureOsDone"
+        return 0
+    fi
     export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"
     trap captureOsBootFailed EXIT
     prepareCaptureOS
@@ -44,10 +54,6 @@ captureOsAtBoot() {
 }
 
 captureOsBootFailed() {
-    if [[ $isdebug == [Yy]?([Ee][Ss]) ]]; then
-        fog.debug
-        return 0
-    fi
     resolveShutdown
     if [[ $shutdown -eq 1 ]]; then
         poweroff || reboot -f
@@ -57,20 +63,21 @@ captureOsBootFailed() {
 }
 
 # S99fog runs the detection before it starts a RAID array. This runs it for a
-# capture that has none yet: a USB boot, which reads its task later, and a second
-# capture from the same debug shell. New settings bring a new report token, and
-# the server keeps the result with that token, so they come first.
+# capture that has none with its report token: a USB boot reads its task later, a
+# post-init script can ask for the host settings, and a debug shell can start a
+# capture again. New settings bring a new report token, so they come first.
 captureOsBeforeCheckin() {
     [[ $type == up ]] || return 0
     if [[ -e /tmp/fogcontentup.ended ]]; then
         contentUpAskAgain
-    elif [[ -e $captureOsDone && ! ( $fogcaptureauto == 1 && -z $fogCaptureOsID ) ]]; then
-        return 0
-    elif [[ $taskinfo == 1 && $boottype != usb ]]; then
+    elif [[ ! -e $captureOsDone && $taskinfo == 1 && $boottype != usb ]]; then
         # Without this, the upload token of the capture before this one is gone
         local up=""
         ! contentUpWanted || up=up
-        readTaskInfo "$up" "$(taskIdField up)"
+        readTaskInfo "$up" "$(taskIdField up)" ||
+            handleError "FOG could not get the settings of this capture from the server, so nothing was captured. Check the network and that the task is still active, then start the capture again."
+    elif [[ $isdebug != [Yy]?([Ee][Ss]) && $(cat "$captureOsDone" 2>/dev/null) == "$(captureOsToken)" ]]; then
+        return 0
     fi
     [[ ! -f /tmp/hinfo.continue ]] || . /tmp/hinfo.continue
     prepareCaptureOS
@@ -79,7 +86,7 @@ captureOsBeforeCheckin() {
 prepareCaptureOS() {
     unset fogCaptureSource fogCaptureDiskSequence fogCaptureOsID
     [[ $type == up ]] || return 0
-    : > "$captureOsDone"
+    captureOsToken > "$captureOsDone"
     if [[ $fogcaptureos != 1 ]]; then
         [[ $fogcaptureauto != 1 ]] || handleError "Could not obtain an operating system detection contract for this capture."
         return 0

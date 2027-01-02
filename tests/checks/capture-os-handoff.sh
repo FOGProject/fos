@@ -96,7 +96,6 @@ bootFails() (
     resolveShutdown() { :; }
     reboot() { echo "reboot $*"; }
     poweroff() { echo poweroff; }
-    fog.debug() { echo debug; }
     fogcaptureauto=1 reply='##@FAIL No'
     eval "$1"
     captureOsAtBoot
@@ -104,11 +103,12 @@ bootFails() (
 )
 [[ $(bootFails :) == *'reboot -f' ]]
 [[ $(bootFails shutdown=1) == *poweroff ]]
-[[ $(bootFails isdebug=yes) == *debug ]]
+# A debug task starts its arrays, and its check-in runs the detection.
+[[ $(bootFails isdebug=yes) == 'goes on' ]]
 [[ $(bootFails "reply='##@OS 9'") == *'goes on' ]]
 # The check-in runs the detection only for a capture that has none.
 [[ -e $captureOsDone ]]
-readTaskInfo() { echo "$*" >> "$SANDBOX/asked"; }
+readTaskInfo() { echo "$*" >> "$SANDBOX/asked"; [[ -z $refused ]]; }
 contentUpWanted() { [[ -n $https ]]; }
 calls=0
 captureOsBeforeCheckin
@@ -127,6 +127,19 @@ https=1 captureOsBeforeCheckin > /dev/null
 unset taskinfo
 rm "$captureOsDone"
 ( type=down; captureOsBeforeCheckin; [[ ! -e $captureOsDone ]] )
+rc=0
+( taskinfo=1 refused=1; captureOsBeforeCheckin ) > /dev/null || rc=$?
+[[ $rc == 91 ]]
+# A debug shell, and a new report token, need a new result.
+captureOsBeforeCheckin > /dev/null
+calls=0
+captureOsBeforeCheckin
+[[ $calls == 0 ]]
+isdebug=yes captureOsBeforeCheckin > /dev/null
+[[ $calls == 1 ]]
+echo 'another token' > "$captureOsDone"
+captureOsBeforeCheckin > /dev/null
+[[ $calls == 2 ]]
 captureOsBeforeCheckin > /dev/null
 resolve=no
 prepareCaptureOS
