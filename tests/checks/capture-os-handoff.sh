@@ -126,7 +126,17 @@ https=1 captureOsBeforeCheckin > /dev/null
 [[ $(< "$SANDBOX/asked") == 'up &taskid=38' ]]
 unset taskinfo
 rm "$captureOsDone"
-( type=down; captureOsBeforeCheckin; [[ ! -e $captureOsDone ]] )
+# A deploy asks for nothing: a new request ends its content token.
+(
+    type=down taskinfo=1
+    rm -f "$SANDBOX/asked"
+    contentUpAskAgain() { echo again >> "$SANDBOX/asked"; }
+    captureOsBeforeCheckin
+    : > "$SANDBOX/fogcontentup.ended"
+    captureOsBeforeCheckin
+    rm "$SANDBOX/fogcontentup.ended"
+    [[ ! -e $captureOsDone && ! -e $SANDBOX/asked ]]
+)
 rc=0
 ( taskinfo=1 refused=1; captureOsBeforeCheckin ) > /dev/null || rc=$?
 [[ $rc == 91 ]]
