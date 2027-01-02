@@ -185,7 +185,9 @@ for a in "$@"; do
     prev="$a"
     url="$a"
 done
-echo "$url $data" >> "$SANDBOX/curl.log"
+logged=$data
+[[ $url == *service/Post_Wipe.php && $data == @* ]] && logged=$(cat "${data#@}")
+echo "$url $logged" >> "$SANDBOX/curl.log"
 echo "${*//$'\n'/ }" >> "$SANDBOX/curl.args"
 body="##" code=200 file=""
 case $url in
@@ -566,6 +568,38 @@ registered_checkout() {
         echo "wrong diagnostic: $text"
     fi
 }
+capsule_installs() { local n; n=$(grep -c "^install .* $CAPSULE_ID " "$SANDBOX/fwupdtool.calls" 2>/dev/null); echo "${n:-0}"; }
+registered_evidence_case() {
+    local why marker="$SANDBOX/devs/sda1.fs/EFI/fog/fwupdate-staged"
+    reset
+    registered_boot
+    host_windows
+    setcod
+    printf "export fogfirmwarev1='1'\n" >> "$SANDBOX/tmp/hinfo.continue"
+    run_fwu
+    why=""
+    local saved encoded form
+    saved=$(sed -n 's/^#components //p' "$marker" | base64 -d)
+    jq -e '.version == 1 and any(.components[]; .result == "updated")
+        and any(.components[]; .result == "pending")' <<< "$saved" >/dev/null ||
+        why="marker did not carry typed first-pass and staged results"
+    next_boot not
+    registered_boot 42 b
+    printf "export fogfirmwarev1='1'\n" >> "$SANDBOX/tmp/hinfo.continue"
+    run_fwu
+    form=$(grep 'service/Post_Wipe.php ' "$SANDBOX/curl.log" | tail -1)
+    encoded=${form#*&firmware_history=}
+    encoded=${encoded%%&*}
+    saved=$(printf '%b' "${encoded//%/\\x}" | base64 -d 2>/dev/null)
+    jq -e 'any(.components[]; .result == "updated" and .previous != .checked)
+        and any(.components[]; .result == "failed" and .checked != .target)' <<< "$saved" >/dev/null ||
+        why="${why:+$why; }terminal report lost a first-pass result or version readback"
+    [[ $(installs) -eq 0 && ! -e $marker ]] || why="${why:+$why; }verification reinstalled or left the marker"
+    if [[ -z $why && -n ${FOG_TEST_FIRMWARE_RESULT-} ]]; then
+        printf '%s\n' "$saved" > "$FOG_TEST_FIRMWARE_RESULT"
+    fi
+    note 'registered typed component results survive a partial capsule update' "$why"
+}
 registered_cases() {
     local why marker="$SANDBOX/devs/sda1.fs/EFI/fog/fwupdate-staged"
     reset
@@ -635,6 +669,8 @@ registered_cases() {
     [[ $(installs) -eq 0 && ! -e $marker ]] || why="${why:+$why; }verification reinstalled or left the marker"
     note 'registered mixed result survives the reboot and stays with the original task' \
         "$(join_why "$why" "$(registered_checkout warning 'did not apply the capsule' verified)")"
+
+    registered_evidence_case
 
     reset
     registered_boot
@@ -790,6 +826,11 @@ registered_cases() {
         "$(registered_checkout warning 'AGGA4104' 'System Firmware 1.2.3 -> 1.2.4: verified')"
 }
 
+if [[ ${1-} == --evidence-only ]]; then
+    registered_evidence_case
+    echo "$PASS passed, $FAIL failed"
+    exit "$((FAIL != 0))"
+fi
 if [[ ${1-} == --registered-only ]]; then
     registered_cases
     echo "$PASS passed, $FAIL failed"
@@ -1060,7 +1101,6 @@ note "dots: one dot after a long label, padding to 50 after a short one" "$why"
 # Phase 2b: BIOS/UEFI capsules.
 MARKER="$SANDBOX/devs/sda1.fs/EFI/fog/fwupdate-staged"
 ESPDIR="$SANDBOX/tmp/esp"
-capsule_installs() { local n; n=$(grep -c "^install .* $CAPSULE_ID " "$SANDBOX/fwupdtool.calls" 2>/dev/null); echo "${n:-0}"; }
 rebooted() { [[ -s $SANDBOX/reboot.calls ]]; }
 # A capsule case that must not reboot: the task completes, as phase 2 does,
 # and the ESP is not left mounted.

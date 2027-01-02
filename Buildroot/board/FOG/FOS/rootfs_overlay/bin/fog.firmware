@@ -35,7 +35,16 @@ done
 echo "Done"
 debugPause
 
-if [[ ${fwmaintenance-} == availability ]]; then
+if [[ -z ${fwmaintenance-} && ${fogfirmwarev1-} == 1 && -n $(reportTokenField) ]]; then
+    . /usr/share/fog/lib/fwupd-funcs.sh
+    fwInventoryDiscovery=1
+    if ! command -v fwupdtool >/dev/null 2>&1; then
+        fwDiscoveryResult=unsupported
+    elif ! fwLoadMetadata; then
+        fwDiscoveryResult=failed
+        echo " * Firmware availability could not be checked: $fwMetaWhy"
+    fi
+elif [[ ${fwmaintenance-} == availability ]]; then
     . /usr/share/fog/lib/fwupd-funcs.sh
     fwMaintenanceStatus=metadata-unavailable
     if fwLoadMetadata; then

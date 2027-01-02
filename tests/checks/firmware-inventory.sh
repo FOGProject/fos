@@ -70,6 +70,8 @@ echo 'echo "COMPLETE" >> "$SANDBOX/complete.marker"' > "$SANDBOX/nonimgcomplete.
 cat > "$SANDBOX/fwupd-funcs.sh" <<'EOF'
 fwLoadMetadata() {
     fwMetaWhy="the metadata could not be verified"
+    fwCatalogHash=$(printf '%064d' 1)
+    FWUPD_UEFI_ESP_PATH="$SANDBOX/unmounted-esp"
     [[ $FAKE_META == verified ]]
 }
 jqrelease='def fogrel: {Version, Url: .Locations[0], Sha: .Checksum[0]};'
@@ -360,6 +362,34 @@ for metadata in verified unavailable; do
     grep -qE -- '(^| )(-[a-zA-Z]*L[a-zA-Z]*|--location)( |$)' "$SANDBOX/curl.args" && why="${why:+$why; }a request follows redirects"
     why="${why:+$why; }$(needs_complete)"
     note "temporary availability with $metadata metadata reports through Inventory" "${why%; }"
+done
+
+# A negotiated registered Inventory sends explicit discovery evidence. The
+# tests exercise the task entry point and keep the system firmware conservative.
+for metadata in verified unavailable; do
+    reset
+    FAKE_FW_OUT=covered.json FAKE_META=$metadata
+    jq '.Devices[0].Releases = [{Version:"1.2.3", Flags: []}]' "$FIX/devices.json" > "$FIX/covered.json"
+    printf "export fogfirmwarev1='1'\nexport fogtaskid='42'\n" > "$SANDBOX/tmp/hinfo.continue"
+    printf "export fogreporttoken='%s'\n" "$REPORT_TOKEN" > "$SANDBOX/tmp/fogreport.vars"
+    run_fw
+    body=$(cat "$post" 2>/dev/null)
+    enc=${body#*firmware=}
+    enc=${enc%%&*}
+    dec=$(printf '%b' "${enc//%/\\x}" | base64 -d 2>/dev/null)
+    why=""
+    [[ $body == *"&fogreporttoken=$REPORT_TOKEN&taskid=42" ]] || why="report not bound to Inventory task"
+    if [[ $metadata == verified ]]; then
+        jq -e '.Discovery.result == "success" and (.Discovery.hash | length == 64)
+            and .Devices[0].FogCoverage == false' <<< "$dec" >/dev/null ||
+            why="${why:+$why; }missing discovery evidence or unsafe system firmware coverage"
+    else
+        jq -e '.Discovery.result == "failed" and .Devices[0].Version == "1.2.3"' <<< "$dec" >/dev/null ||
+            why="${why:+$why; }failed discovery lost the installed version"
+    fi
+    [[ $(cat "$SANDBOX/fwupdtool.calls") == "get-devices --json" ]] || why="${why:+$why; }called more than the scanner"
+    why="${why:+$why; }$(needs_complete)"
+    note "registered Inventory with $metadata metadata reports evidence and completes" "${why%; }"
 done
 
 # Final deployment observation uses the same scan and report credential.

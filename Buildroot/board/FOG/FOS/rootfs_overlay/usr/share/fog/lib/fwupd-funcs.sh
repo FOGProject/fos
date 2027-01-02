@@ -146,7 +146,15 @@ fwCacheGet() {
         dlfrom=" from the server"
         httpfrom=" from service/firmware-cache.php"
     fi
-    if [[ ${fwmaintenance-} == update ]]; then
+    if [[ ${fwInventoryDiscovery-} == 1 ]]; then
+        if [[ -n $src || -n $query || ( $name != firmware.xml.zst && $name != firmware.xml.zst.jcat ) ]]; then
+            fwGetWhy="Firmware Inventory can fetch only catalog metadata"
+            return 1
+        fi
+        code=$(printf 'mac=%s&action=inventory-metadata&file=%s%s%s' \
+            "$(urlEncode "$mac")" "$name" "$(taskIdField)" "$(reportTokenField)" |
+            fog.curl -s --data-binary @- -o "$lvfs/$name" -w '%{http_code}' "$url" 2>/dev/null)
+    elif [[ ${fwmaintenance-} == update ]]; then
         [[ -z $src ]] || return 1
         code=$(fwMaintenanceRequest "file=$(urlEncode "$name")$query" -o "$lvfs/$name")
     elif [[ -n ${fwmaintenance-} ]]; then
@@ -341,9 +349,10 @@ fwLoadCacheNode() {
 # the metadata files are removed then, so nothing reaches fwupd.
 fwLoadMetadata() {
     fwMetaWhy=""
+    fwCatalogHash=""
     # The storage node is found here, once per task. It serves CABs only: both
     # metadata files below come from the FOG server in every case.
-    [[ -n ${fwmaintenance-} ]] || fwLoadCacheNode
+    [[ -n ${fwmaintenance-} || ${fwInventoryDiscovery-} == 1 ]] || fwLoadCacheNode
     # A local remote is written only after the signature check passes, so no
     # metadata reaches fwupd before then.
     rm -f "$fogremote"
@@ -368,6 +377,10 @@ fwLoadMetadata() {
     fi
     echo "Done"
     debugPause
+    if [[ ${fogfirmwarev1-} == 1 ]]; then
+        fwCatalogHash=$(sha256sum "$lvfs/firmware.xml.zst")
+        fwCatalogHash=${fwCatalogHash%% *}
+    fi
     # A file:// MetadataURI makes this a local remote: fwupd reads the file
     # and never downloads (fu-remote.c in fwupd). lvfs.conf and
     # lvfs-testing.conf are off in this init.
@@ -970,6 +983,7 @@ fwRunUpdates() {
     local -a fwIds=() capsules=() staged=()
     local updates="" secondPass="" bitlocker="" espWhy="" nvramStaged=""
     fwRebootNow="" fwCapsuleStaged="" fwEspBusy="" fwReport=""
+    fwComponentHistory='{"version":1,"components":[]}'
     fwConfirmed="" fwPolicyReport="" fwAwaitingVerification="" fwResultEsp="" fwUnchecked=""
 
     # The ESP. With exactly one, it is mounted read-write at /tmp/esp, and
@@ -1053,6 +1067,15 @@ fwRunUpdates() {
                     '#report') priorReport=$(printf '%s' "$version" | base64 -d 2>/dev/null) || markerBad=1; continue ;;
                     '#confirmed') priorConfirmed=$(printf '%s' "$version" | base64 -d 2>/dev/null) || markerBad=1; continue ;;
                     '#policy') priorPolicy=$(printf '%s' "$version" | base64 -d 2>/dev/null) || markerBad=1; continue ;;
+                    '#components')
+                        if [[ ${fogfirmwarev1-} == 1 ]]; then
+                            fwComponentHistory=$(printf '%s' "$version" | base64 -d 2>/dev/null |
+                                jq -ce 'select(.version == 1 and (.components | type) == "array")') || {
+                                markerBad=1
+                                fwComponentHistory='{"version":1,"components":[]}'
+                            }
+                        fi
+                        continue ;;
                 esac
             fi
             [[ $id =~ ^[0-9a-f]{40}$ && -n $version ]] || continue
@@ -1078,6 +1101,9 @@ fwRunUpdates() {
     if ! fwLoadMetadata; then
         echo " * No firmware updates: $fwMetaWhy"
         fwReport+="No firmware updates: $fwMetaWhy"$'\n'
+        if [[ ${fogfirmwarev1-} == 1 && -n ${fwRegisteredResult-} ]]; then
+            firmwareDiscoveryPost failed "$fwMetaWhy" ""
+        fi
     else
         if [[ ${fwmaintenance-} == update ]]; then
             fwMaintenanceStatus=metadata-verified
@@ -1098,6 +1124,9 @@ fwRunUpdates() {
             debugPause
             echo " * No firmware updates: $fwScanWhy"
             fwReport+="No firmware updates: $fwScanWhy"$'\n'
+            if [[ ${fogfirmwarev1-} == 1 && -n ${fwRegisteredResult-} ]]; then
+                firmwareDiscoveryPost failed "$fwScanWhy" ""
+            fi
         else
             echo "Done"
             debugPause
@@ -1286,6 +1315,9 @@ fwRunUpdates() {
 
     echo
     firmwareScanPost
+    if [[ ${fogfirmwarev1-} == 1 && -n ${fwRegisteredResult-} && -n ${fwCatalogHash-} && -n $fwScanFile ]]; then
+        firmwareOfferPost
+    fi
 
     # The second pass judges each marked device from this scan, then removes the
     # marker. With no scan the marker stays, so the next run stages nothing and
@@ -1371,6 +1403,9 @@ fwRunUpdates() {
             else
                 printf '   %s  %s  %s\n' "${fwName[$id]}" "${fwOld[$id]}" "${fwResult[$id]}"
             fi
+            if [[ ${fogfirmwarev1-} == 1 && -n ${fwRegisteredResult-} && -n ${fwNew[$id]} ]]; then
+                fwRecordComponent "$id" "${fwName[$id]}" "${fwOld[$id]}" "${fwNew[$id]}" "${fwResult[$id]}"
+            fi
             # A skip counts when a release was chosen and not installed. No
             # approved release, or a dbx update, is not a problem to report.
             case ${fwResult[$id]} in
@@ -1403,6 +1438,9 @@ fwRunUpdates() {
                 printf '#report %s\n' "$(printf '%s' "$fwReport" | base64 -w0)"
                 printf '#confirmed %s\n' "$(printf '%s' "$fwConfirmed" | base64 -w0)"
                 printf '#policy %s\n' "$(printf '%s' "$fwPolicyReport" | base64 -w0)"
+                if [[ ${fogfirmwarev1-} == 1 ]]; then
+                    printf '#components %s\n' "$(printf '%s' "$fwComponentHistory" | base64 -w0)"
+                fi
                 for id in "${staged[@]}"; do
                     printf '%s %s %s\n' "$id" "$(printf '%s' "${fwNew[$id]}" | base64 -w0)" \
                         "$(printf '%s\t%s' "${fwOld[$id]}" "${fwName[$id]}" | base64 -w0)"
@@ -1417,6 +1455,9 @@ fwRunUpdates() {
             fwUnchecked=1
             for id in "${staged[@]}"; do
                 fwReport+="${fwName[$id]} ${fwOld[$id]} -> ${fwNew[$id]}: staged, not checked: it needs a restart, and FOS could not save a note on an EFI system partition. Run the task again after the restart to check it."$'\n'
+                if [[ ${fogfirmwarev1-} == 1 ]]; then
+                    fwRecordComponent "$id" "${fwName[$id]}" "${fwOld[$id]}" "${fwNew[$id]}" "staged, not checked: FOS could not save the reboot marker"
+                fi
             done
         fi
     fi
@@ -1437,4 +1478,37 @@ fwRunUpdates() {
         fi
     fi
     return 0
+}
+
+# Store the typed companion to the native result line. Version values come
+# from selection and the scan, including when a comparable readback differs.
+fwRecordComponent() {
+    local id="$1" name="$2" previous="$3" target="$4" reason="$5"
+    local result checked="" state format
+    case $reason in
+        Done) result=updated; reason="" ;;
+        "pending reboot"|"staged: "*) result=pending ;;
+        "not confirmed: "*|"staged, not checked: "*) result=unverified ;;
+        "skipped: uefi_dbx "*) return 0 ;;
+        "skipped: "*) result=refused ;;
+        *) result=failed ;;
+    esac
+    if [[ $result == updated || $result == failed ]] && state=$(fwScanState "$id"); then
+        IFS=$us read -r checked state format <<< "$state"
+    fi
+    if [[ $result == updated ]]; then
+        if [[ -z $checked || -z $previous || $previous == unknown ]]; then
+            result=unverified
+            reason="A comparable before and after version could not be recorded"
+        elif fwSameVersion "$previous" "$target" "$format"; then
+            result=unchanged
+        fi
+    fi
+    fwComponentHistory=$(printf '%s' "$fwComponentHistory" | jq -c \
+        --arg device "$id" --arg name "${name:0:128}" --arg previous "${previous:0:128}" \
+        --arg target "${target:0:128}" --arg checked "${checked:0:128}" \
+        --arg result "$result" --arg reason "${reason:0:255}" --argjson time "$(date +%s)" \
+        '.components |= (map(select(.device != $device)) + [
+            {$device, $name, $previous, $target, $checked, $result, $reason, $time}
+        ])')
 }
