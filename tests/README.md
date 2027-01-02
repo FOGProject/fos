@@ -59,9 +59,11 @@ are in FOGProject/fog-workflows, `fos-tests.yml`.
 `timings.txt` holds the CPU seconds of each long check. It decides only which
 part a check is in, and in which order the checks start: the longest first. A
 check that the file does not name counts as short, so a new check needs no line
-there. When one part takes much longer than the others, copy the numbers from
-the "slowest checks" lists at the end of the CI logs. A wrong number costs
-balance, never coverage.
+there. When one part takes much longer than the others, look at the "slowest
+checks" lists at the end of the CI logs, and measure those checks again with
+`bash -c 'time tests/checks/<name>.sh'` (user plus sys). The CI lists show the
+elapsed time, which neighbors make longer. A wrong number costs balance, never
+coverage.
 
 ### The nightly run
 
@@ -71,7 +73,7 @@ try more random cases:
 
 | Check | Pull request | Nightly |
 |---|---|---|
-| `all-disks-rules.sh` | `SEED=3`, `LAYOUTS=100` | a new `SEED`, `LAYOUTS=3000` |
+| `all-disks-rules.sh` | `SEED=3`, `LAYOUTS=300` | a new `SEED`, `LAYOUTS=3000` |
 | `deploy-size-before-erase.sh` | a random `SEED`, `SEEDS=2` | a new `SEED`, `SEEDS=20` |
 
 A failed check prints the seed. To repeat it, run the check with the same

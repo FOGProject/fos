@@ -1,8 +1,8 @@
-# How much CPU time a check takes, for tests/run-all.sh: the order of the run,
-# and the split in parts. CPU seconds (user + system), the check.
-# A check that is not here counts as short. To refresh the numbers, copy them
-# from the "slowest checks" lists at the end of the CI logs. Nothing fails on an
-# old one.
+# How long a check takes, for tests/run-all.sh: the order of the run, and the
+# split in parts. CPU seconds (user + system), the check.
+# A check that is not here counts as short. To measure one:
+#   bash -c 'time tests/checks/<name>.sh'
+# and add user and sys. Nothing fails on an old number.
 158 capture-layer.sh
 145 deploy-size-before-erase.sh
 137 restore-moved-table.sh

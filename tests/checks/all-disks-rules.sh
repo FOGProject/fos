@@ -20,7 +20,7 @@
 # The seed is fixed, so each run has the same layouts. Seed 3 has layouts
 # in which an earlier version of the code broke rules 2 and 3. Sizes are small numbers,
 # and the need of a disk is a double: all-disks-image.sh checks the real one.
-# A pull request tries 100 layouts. The nightly run sets a new SEED each night and
+# A pull request tries 300 layouts. The nightly run sets a new SEED each night and
 # LAYOUTS=3000. A failed run prints the two numbers that repeat it.
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -157,7 +157,7 @@ else:
     sys.exit(judge(*(open(f).read().splitlines() for f in sys.argv[2:4])) > 0)
 PY
 SEED=${SEED:-3}
-LAYOUTS=${LAYOUTS:-100}
+LAYOUTS=${LAYOUTS:-300}
 python3 "$SANDBOX/model.py" make "$SEED" "$LAYOUTS" > "$SANDBOX/layouts" || exit 2
 
 (

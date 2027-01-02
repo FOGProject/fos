@@ -206,7 +206,7 @@ awk '
         for (p = 2; p <= parts; p++) if (load[p] < load[best]) best = p
         load[best] += $1
         if (best == part) print $2
-    }' >"$results/run"
+    }' >"$results/run" || exit 1
 if [ "$list" = 1 ]; then
     cat "$results/run"
     exit 0
@@ -219,20 +219,17 @@ fi
 
 # The checks of this part, NUL-separated so a checkout under a path with a blank
 # or a quote in it still works (xargs otherwise splits on blanks and reads
-# quotes). Each one is marked, for the report.
-while IFS= read -r t; do
-    : >"$results/${t##*/}.sel"
-    printf '%s\000' "$t"
-done <"$results/run" | xargs -0 -n 1 -P "$jobs" sh "$self" --one "$results"
+# quotes).
+tr '\n' '\000' <"$results/run" | xargs -0 -n 1 -P "$jobs" sh "$self" --one "$results"
 
 # Report in name order, the glob's order, whatever order the checks finished
 # in. A check with no recorded status never finished -- a worker that died, or
 # a runner that was interrupted -- and counts as a failure rather than
-# vanishing from the totals.
+# vanishing from the totals. The list of the part decides, not what ran.
 for t in "$testdir"/checks/*.sh; do
     [ -f "$t" ] || continue
+    grep -Fx -e "$t" "$results/run" >/dev/null || continue
     name=$(basename "$t")
-    [ -f "$results/$name.sel" ] || continue
     status=$(cat "$results/$name.rc" 2>/dev/null)
     report "$name" "${status:-none}" "$(cat "$results/$name.out" 2>/dev/null)"
 done
@@ -262,7 +259,7 @@ fi
 # Where the time went, for tests/timings.txt. A check that waits on its neighbors
 # reads high here, so compare runs with the same number of jobs.
 printf '\nslowest checks, in seconds (%s jobs):\n' "$jobs"
-cat "$results"/*.ms 2>/dev/null | sort -rn | awk 'NR <= 15 { printf "  %.1f %s\n", $1 / 1000, $2 }'
+cat "$results"/*.ms 2>/dev/null | sort -rn | awk 'NR <= 30 { printf "  %.1f %s\n", $1 / 1000, $2 }'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 
