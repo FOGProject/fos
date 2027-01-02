@@ -27,7 +27,7 @@ osDetectLinux() {
         [[ $line =~ ^[[:blank:]]*(#.*)?$ ]] && continue
         [[ $line =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || return 2
         key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
-        case $key in ID|NAME|VERSION_ID|PRETTY_NAME) ;; *) continue ;; esac
+        case $key in ID|ID_LIKE|NAME|VERSION_ID|PRETTY_NAME) ;; *) continue ;; esac
         quote=${value:0:1}
         case $quote in
             "'"|'"')
@@ -57,10 +57,17 @@ osDetectLinux() {
         ${fields[VERSION_ID]:-} =~ ^[a-zA-Z0-9._-]*$ ]] || return 2
     # Other systems also publish os-release. Require an identified Linux
     # distribution and reject Debian ports whose metadata names another kernel.
-    case ${fields[ID]} in
-        almalinux|alpine|amzn|arch|centos|debian|fedora|gentoo|kali|linuxmint|manjaro|nixos|ol|opensuse*|pop|raspbian|rhel|rocky|sles|sled|ubuntu|void) ;;
-        *) return 3 ;;
-    esac
+    # A distribution that is not in the list counts when ID_LIKE names one that
+    # is, such as Zorin OS (ubuntu debian) or EndeavourOS (arch).
+    local id known=0
+    local -a ids=()
+    read -ra ids <<< "${fields[ID]} ${fields[ID_LIKE]:-}"
+    for id in "${ids[@]}"; do
+        case $id in
+            almalinux|alpine|amzn|arch|centos|debian|fedora|gentoo|kali|linuxmint|manjaro|nixos|ol|opensuse*|pop|raspbian|rhel|rocky|sles|sled|suse|ubuntu|void) known=1 ;;
+        esac
+    done
+    (( known )) || return 3
     case ${fields[NAME],,} in *hurd*|*freebsd*) return 3 ;; esac
     local version="${fields[VERSION_ID]:-}" name="${fields[NAME]}"
     jq -cn --arg id "${fields[ID]}" --arg name "$name" --arg version "$version" \
@@ -194,10 +201,9 @@ osDetectWindows() (
 # Only drivers/options that suppress on-disk recovery may be used here.
 osDetectVolume() {
     local volume="$1" fs options reader record rc
-    if fs=$(blkid -p -s TYPE -o value -- "$volume" 2>/dev/null); then
-        :
-    else
-        # Exit 2 also covers an unrecognized signature or inaccessible device.
+    # Exit 2 covers an unrecognized signature or inaccessible device. An empty
+    # partition gives exit 0 and no type, because blkid knows its table entry.
+    if ! fs=$(blkid -p -s TYPE -o value -- "$volume" 2>/dev/null) || [[ -z $fs ]]; then
         osDetectIssue "$volume" unrecognized_volume
         return
     fi
@@ -216,6 +222,9 @@ osDetectVolume() {
         ntfs) options+=,norecover; reader=osDetectWindows ;;
         ext2|ext3|ext4) fs=ext4; options+=,noload; reader=osDetectLinux ;;
         xfs) options+=,norecovery,nouuid; reader=osDetectLinux ;;
+        # Data, vendor tools or the boot files of a Raspberry Pi. Only a folder
+        # "Windows" can be an installation here, and then the reader decides.
+        vfat|exfat) reader=osDetectWindows ;;
         f2fs) options+=,norecovery; reader=osDetectLinux ;;
         *) osDetectIssue "$volume" unsupported_filesystem; return ;;
     esac

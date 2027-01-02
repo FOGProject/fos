@@ -23,6 +23,14 @@ osDetectLinux "$S/linux" | jq -e '.distribution=="Rocky Linux"' >/dev/null
 rm "$S/linux/etc/os-release"
 printf 'ID=arch\nNAME="Arch Linux"\n' > "$S/linux/etc/os-release"
 osDetectLinux "$S/linux" | jq -e '.version==null and .name=="Arch Linux"' >/dev/null
+printf 'ID=zorin\nID_LIKE="ubuntu debian"\nNAME="Zorin OS"\nVERSION_ID="17"\n' > "$S/linux/etc/os-release"
+osDetectLinux "$S/linux" | jq -e '.distribution_id=="zorin" and .name=="Zorin OS 17"' >/dev/null
+for like in '' 'ID_LIKE="bsd unix"'; do
+    printf 'ID=freebsd\n%s\nNAME=FreeBSD\n' "$like" > "$S/linux/etc/os-release"
+    rc=0
+    osDetectLinux "$S/linux" >/dev/null || rc=$?
+    [[ $rc == 3 ]]
+done
 printf 'ID=bad\nNAME="$(touch %s/executed)"\n' "$S" > "$S/linux/etc/os-release"
 rc=0
 osDetectLinux "$S/linux" >/dev/null || rc=$?
@@ -112,4 +120,24 @@ currentBuild=26100
 rc=0
 osDetectWindows "$S/windows" "$S" >/dev/null || rc=$?
 [[ $rc == 2 ]]
+
+# A volume with no Windows folder is not an issue, and one with no type is.
+blkid() { printf '%s' "$volumeType"; }
+mount() { :; }
+umount() { :; }
+work="$S/work" probeRoot="$S/volume" mounted=0 lvmPv=''
+mkdir -p "$work" "$probeRoot/HP_TOOLS"
+while IFS='|' read -r volumeType folder want; do
+    : > "$work/issues"
+    rm -rf -- "$probeRoot/Windows"
+    [[ -z $folder ]] || mkdir "$probeRoot/$folder"
+    osDetectVolume /dev/fixture1
+    [[ $(jq -r .reason "$work/issues") == "$want" ]]
+done <<'EOF'
+vfat||
+exfat||
+vfat|Windows|invalid_metadata
+||unrecognized_volume
+btrfs||unsupported_filesystem
+EOF
 echo "OS detection metadata checks passed"

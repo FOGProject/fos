@@ -73,8 +73,10 @@ builds and the listed Windows Server LTSC generations from 2008 R2 through
 BitLocker, LUKS, Btrfs, multi-PV and complex LVM layouts, active mappings,
 RAID and other multi-device layouts need an explicit fallback. The probe
 does not search other disks for an OS when the selected disk is unresolved.
-The probe skips known boot support partitions and swap. Other FAT and exFAT
-volumes are reported as unsupported.
+A distribution that is not in the list counts when its `ID_LIKE` names one that
+is. The probe skips known boot support partitions and swap. It looks at other
+FAT and exFAT volumes for a `Windows` folder. Without one, the volume holds only
+data and does not stop the detection.
 
 Core owns the allow-listed imaging OS ID, image persistence, and task
 authorization. A display name, volume path or a CaptureFacts value does not
