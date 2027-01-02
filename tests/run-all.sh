@@ -67,11 +67,14 @@ guarded() {
 }
 
 # The clock in milliseconds. A date without %N (BusyBox) counts whole seconds.
+# Not %3N: the date of Ubuntu 26.04 (uutils) drops the leading zeros before it
+# cuts to three digits, so 0.001 s reads as 0.100 s or more.
 millis() {
-    now=$(date +%s%3N)
+    now=$(date +%s%N)
     case $now in
         *[!0-9]*) echo "$(date +%s)000" ;;
-        *) echo "$now" ;;
+        ???????????????????) echo "${now%??????}" ;;
+        *) echo "$(date +%s)000" ;;
     esac
 }
 
