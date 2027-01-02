@@ -2,8 +2,10 @@
 
 FOS can inspect one selected physical disk by running `fog.osdetect /dev/sda`.
 Pass an explicit whole-disk device, or a device link that resolves to one.
-The command examines that disk and its partitions. An ordinary capture does
-not invoke this command yet.
+The command examines that disk and its partitions. A capture runs it at the
+start, before FOS assembles a RAID array, or else just before the check-in (a
+USB boot, or a second capture from a debug shell). `lib/capture-os.sh` holds
+those steps.
 
 Run the probe before opening an imaging writer, replaying any journal, removing
 Windows hibernation files or invoking partition tools that can repair the disk.

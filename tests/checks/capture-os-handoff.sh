@@ -3,11 +3,11 @@ set -eo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OVL="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
-. "$OVL/usr/share/fog/lib/capture-os.sh"
-
 SANDBOX=$(mktemp -d) || exit 1
 trap 'rm -rf "$SANDBOX"' EXIT
-captureOsDone="$SANDBOX/done"
+# Never the real /tmp of the computer that runs this check
+sed "s#/tmp/#$SANDBOX/#g" "$OVL/usr/share/fog/lib/capture-os.sh" > "$SANDBOX/capture-os.sh"
+. "$SANDBOX/capture-os.sh"
 getHardDisk() {
     [[ $1 == probe && ${resolve:-yes} == yes ]] || return 1
     hd=/dev/vda
@@ -109,6 +109,7 @@ bootFails() (
 # The check-in runs the detection only for a capture that has none.
 [[ -e $captureOsDone ]]
 readTaskInfo() { echo "$*" >> "$SANDBOX/asked"; }
+contentUpWanted() { [[ -n $https ]]; }
 calls=0
 captureOsBeforeCheckin
 [[ $calls == 0 && ! -e $SANDBOX/asked ]]
@@ -119,7 +120,10 @@ boottype=usb captureOsBeforeCheckin > /dev/null
 rm "$captureOsDone"
 taskinfo=1
 captureOsBeforeCheckin > /dev/null
-[[ $calls == 2 && -s $SANDBOX/asked ]]
+[[ $calls == 2 && $(< "$SANDBOX/asked") == ' &taskid=38' ]]
+rm "$captureOsDone" "$SANDBOX/asked"
+https=1 captureOsBeforeCheckin > /dev/null
+[[ $(< "$SANDBOX/asked") == 'up &taskid=38' ]]
 unset taskinfo
 rm "$captureOsDone"
 ( type=down; captureOsBeforeCheckin; [[ ! -e $captureOsDone ]] )

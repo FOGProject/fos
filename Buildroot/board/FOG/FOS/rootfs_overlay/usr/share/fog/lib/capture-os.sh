@@ -67,7 +67,10 @@ captureOsBeforeCheckin() {
     elif [[ -e $captureOsDone && ! ( $fogcaptureauto == 1 && -z $fogCaptureOsID ) ]]; then
         return 0
     elif [[ $taskinfo == 1 && $boottype != usb ]]; then
-        readTaskInfo "" "$(taskIdField up)"
+        # Without this, the upload token of the capture before this one is gone
+        local up=""
+        ! contentUpWanted || up=up
+        readTaskInfo "$up" "$(taskIdField up)"
     fi
     [[ ! -f /tmp/hinfo.continue ]] || . /tmp/hinfo.continue
     prepareCaptureOS

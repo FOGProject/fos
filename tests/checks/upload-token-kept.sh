@@ -44,6 +44,8 @@ note() {
 # goIsForThisTask        a wipe or a password reset only
 # readTaskInfo           sends contentup=1 for a capture: loadTaskInfo at the boot
 #                        and contentUpAskAgain before a second one
+# captureOsBeforeCheckin only after a capture of this boot completed, and it also
+#                        sends contentup=1 when the boot did, so no live token ends
 LIST="bin/fog - fetchHostInfo
 bin/fog.auto.reg - continueIntoTask
 bin/fog.download - contentRefetch
