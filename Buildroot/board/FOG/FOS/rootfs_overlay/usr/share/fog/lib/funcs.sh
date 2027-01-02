@@ -4268,6 +4268,11 @@ contentWipeFail() {
     wipefs -a "$1" >/dev/null 2>&1 || erased="erasing $1 (wipefs -a) failed, so it may still hold what was written"
     handleError "$2; $erased (${FUNCNAME[1]})$3"
 }
+# The transfer reporter follows this file. Reporting failures cannot fail imaging.
+transferHealthPhase() {
+    (printf '%s %s\n' "$1" "$2" > /tmp/fog-transfer-phase.new &&
+        mv -f /tmp/fog-transfer-phase.new /tmp/fog-transfer-phase) 2>/dev/null || :
+}
 writeImage()  {
     local file="$1"
     local target="$2"
@@ -4347,6 +4352,20 @@ writeImage()  {
     esac
     local format=$imgLegacy
     [[ -z $format ]] && format=$imgFormat
+    local healthSegment=0
+    # The reporter only reads this segment after the previous JSON is gone.
+    # Publish boundaries atomically, before opening and after closing the
+    # Partclone pipeline. Image verification and prompts run outside it.
+    if [[ -n $transferHealthAttempt && $format =~ ^[023456]$ ]]; then
+        local previousSegment=0
+        if [[ -f /tmp/fog-transfer-phase ]]; then
+            read -r previousSegment _ < /tmp/fog-transfer-phase || previousSegment=0
+        fi
+        [[ $previousSegment =~ ^[0-9]+$ ]] || previousSegment=0
+        healthSegment=$((previousSegment + 1))
+        rm -f /tmp/partclone.json
+        transferHealthPhase "$healthSegment" running
+    fi
     # imagePartNeeds makes the same choice before the erase. Change both
     set -o pipefail
     case $format in
@@ -4385,6 +4404,9 @@ writeImage()  {
     esac
     exitcode=$?
     set +o pipefail
+    if ((healthSegment > 0)); then
+        transferHealthPhase "$healthSegment" ended
+    fi
     if [[ ! $exitcode -eq 0 && -n $ctWriter ]]; then
         # The writer may be blocked on the FIFO. Do not leave it behind.
         kill "$ctWriter" 2>/dev/null

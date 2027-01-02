@@ -37,6 +37,7 @@ dots "Checking CPU Cores"
 cores=$(nproc)
 echo "$cores"
 blGo=0
+transferHealthAttempt=""
 nfsServerName=""
 checkin() {
     # +x: see contentRefetch() in funcs.sh.
@@ -89,6 +90,12 @@ checkin() {
             echo "Firmware verification required"
             return 0
         fi
+        # Core only adds this suffix when this client offered transfer health.
+        local healthReply='^(##@GO( nofirmware)?) health=([0-9a-f]{32})$'
+        if [[ $res =~ $healthReply ]]; then
+            transferHealthAttempt="${BASH_REMATCH[3]}"
+            res="${BASH_REMATCH[1]}"
+        fi
         if [[ $res == "##@GO nofirmware" ]]; then
             # The server took the firmware step away after this boot started
             # (fogproject#3147). Its task log has the reason.
@@ -127,6 +134,8 @@ poststring="${poststring}$(sbStateField)"
 # This boot has the firmware step. A server that took it away since then answers
 # "##@GO nofirmware" (fogproject#3147); an older server ignores the field.
 [[ $fwfirst == 1 ]] && poststring="${poststring}&fwfirst=1"
+# Only fog.download sets this phase. Older Core ignores the capability.
+[[ -n $fwVerifyPhase && -z $fogtoken ]] && poststring="${poststring}&transfer_health=1"
 case "$fwVerifyPhase" in
     prepare|admit)
         poststring="${poststring}&firmware_verification=$fwVerifyPhase$(reportTokenField)"

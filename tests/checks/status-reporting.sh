@@ -61,6 +61,7 @@ trap 'rm -rf "$SANDBOX"' EXIT
 JSONFILE="$SANDBOX/partclone.json"
 FIXTURES="$HERE/fixtures/partclone-json"
 REPORTFILE="$SANDBOX/fogreport.vars"
+PHASEFILE="$SANDBOX/fog-transfer-phase"
 POSTLOG="$SANDBOX/posts"
 STUBBIN="$SANDBOX/bin"
 mkdir -p "$STUBBIN"
@@ -148,6 +149,7 @@ VALID2='  2.94GB@00:00:03@00:00:08@140.00 MiB@8.000 GiB@ 26.39@8589934592.000000
 buildReporter() {
     sed -e "s#^jsonfile=.*#jsonfile=\"$JSONFILE\"#" \
         -e "s#^reportfile=.*#reportfile=\"$REPORTFILE\"#" \
+        -e "s#^phasefile=.*#phasefile=\"$PHASEFILE\"#" \
         -e "s#^minpostsecs=.*#minpostsecs=$1#" \
         -e "s#^keepalivesecs=.*#keepalivesecs=$2#" \
         "$REPORTER" > "$SANDBOX/fog.statusreporter"
@@ -157,7 +159,7 @@ REPORTER_PID=""
 startReporter() {
     local mac="${1-00:11:22:33:44:55}"
     : > "$POSTLOG"
-    PATH="$STUBBIN:$PATH" bash "$SANDBOX/fog.statusreporter" "$mac" "http://fog.example/fog/" &
+    PATH="$STUBBIN:$PATH" bash "$SANDBOX/fog.statusreporter" "$mac" "http://fog.example/fog/" "" "${2:-}" &
     REPORTER_PID=$!
 }
 stopReporter() {
@@ -486,14 +488,55 @@ stopReporter
 runApi 200
 touch "$SANDBOX/fail"
 startReporter
-sleep 2
+for ((waited=0; waited<12 && $(urlCount 'service/progress.php')<1; waited++)); do
+    sleep 1
+done
 cp "$DOC2" "$JSONFILE"
-sleep 2
+for ((waited=0; waited<12 && $(urlCount 'service/progress.php')<2; waited++)); do
+    sleep 1
+done
 stopReporter
 [[ $(urlCount 'fos/v1/task/progress') -ge 2 && $(urlCount 'service/progress.php') -ge 2 ]] \
     && note "11g. no answer at all asks the route again" "" \
     || note "11g. no answer at all asks the route again" "api=$(urlCount 'fos/v1/task/progress') legacy=$(urlCount 'service/progress.php')"
 rm -f "$SANDBOX/fail"
+
+# A negotiated attempt reports phase boundaries on the authenticated route.
+# Losing that route does not send an unordered legacy sample for the attempt.
+runApi 200
+ATTEMPT=12345678123456781234567812345678
+rm -f "$JSONFILE" "$PHASEFILE"
+startReporter "00:11:22:33:44:55" "$ATTEMPT"
+sleep 2
+[[ $(postCount) -eq 0 ]] && note "12a. preparation is silent" "" || note "12a. preparation is silent" "posted"
+printf '1 running\n' > "$PHASEFILE"
+sleep 2
+cp "$DOC1" "$JSONFILE"
+sleep 2
+touch "$SANDBOX/fail"
+cp "$DOC2" "$JSONFILE"
+sleep 2
+rm -f "$SANDBOX/fail"
+printf '1 ended\n' > "$PHASEFILE"
+sleep 2
+rm -f "$JSONFILE"
+printf '2 running\n' > "$PHASEFILE"
+sleep 2
+cp "$DOC2" "$JSONFILE"
+sleep 2
+stopReporter
+if grep '^{' "$POSTLOG" | jq -es --arg attempt "$ATTEMPT" '
+    all(.[]; .transfer.attempt == $attempt) and
+    (map(.transfer.sequence) as $seq | $seq == ($seq | unique)) and
+    any(.[]; .transfer.segment == 1 and (.transfer.ended | not) and (.bytes_done == null)) and
+    any(.[]; .transfer.segment == 1 and .bytes_done == 147849216) and
+    any(.[]; .transfer.segment == 1 and .transfer.ended and (.bytes_done == null)) and
+    any(.[]; .transfer.segment == 2 and .bytes_done > 0)
+' >/dev/null && [[ $(urlCount 'service/progress.php') -eq 0 ]]; then
+    note "12b. phase-only and measured reports keep attempt, partition and sequence through an outage" ""
+else
+    note "12b. phase-only and measured reports keep attempt, partition and sequence through an outage" "incorrect wire records"
+fi
 
 echo
 echo "passed: $PASS, failed: $FAIL"
