@@ -14,7 +14,7 @@
 #     from then on;
 #   * with no header (an older server, or the host of the cards) FOS asks with
 #     the MACs of the cards, as before;
-#   * a network boot sends no identity: the boot menu has decided its host.
+#   * a network boot sends task hardware without changing host resolution.
 #
 # fog.curl, dmidecode and the memory serials are doubles.
 
@@ -122,8 +122,9 @@ run usb
 check "$OUT $(grep -o 'mac=[0-9a-f:|]*' <<< "$INFO")" "$CARDS mac=$CARDS" '3. with no header, the MACs of the cards'
 
 run ""
-check "$KEY" "mac=$(echo "$CARDS" | base64)" '4. a network boot sends the key request as before'
-check "${INFO%%&mac=*}" 'sysuuid=45460000-0000-4000-8000-0000000000c3' '4b. and the settings request'
+hardware='&waiting_uuid=45460000-0000-4000-8000-0000000000C3&waiting_serial=SER%20%203'
+check "$KEY" "mac=$(echo "$CARDS" | base64)$hardware" '4. the key request includes task hardware without USB identity'
+check "${INFO%%&mac=*}" "sysuuid=45460000-0000-4000-8000-0000000000c3$hardware" '4b. and the settings request'
 
 # The inventory post of a deploy names the same host: its token is of that one.
 sed -n '/^origmac=\$mac$/,/^origmac=""$/p' "$OVERLAY/bin/fog.download" \

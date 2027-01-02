@@ -63,7 +63,7 @@ check "funcs.sh does not source secureboot-funcs.sh at the top" \
 # fog.checkin builds its poststring, adds the field, then sends it.
 field='poststring="${poststring}$(sbStateField)"'
 check "fog.checkin adds the field to the check-in post" "$(count "$field" "$BIN/fog.checkin")" "1"
-built=$(lineof 'poststring="sysuuid=${sysuuid}&mac=$mac&type=$type"' "$BIN/fog.checkin")
+built=$(lineof 'poststring="sysuuid=${sysuuid}&mac=$mac&type=$type$(taskHardwareIdentity)"' "$BIN/fog.checkin")
 added=$(lineof "$field" "$BIN/fog.checkin")
 sent=$(lineof 'checkin "$poststring" "$php_post"' "$BIN/fog.checkin")
 check "fog.checkin adds the field between building and sending the post" \

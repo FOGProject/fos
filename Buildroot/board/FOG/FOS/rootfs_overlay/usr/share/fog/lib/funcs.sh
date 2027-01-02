@@ -7181,7 +7181,13 @@ reportToServer() {
     # An unregistered or pending host has a hostless task that the server finds
     # by its boot token, so the report names the task the same way.
     # curl reads the token from the pipe below, so that it is no argument.
-    [[ -n $fogtoken ]] && tokenArg=(--data-urlencode fogtoken@-)
+    local +x credential="${fogtoken-}" reportField=""
+    if [[ -n $credential ]]; then
+        tokenArg=(--data-urlencode fogtoken@-)
+    elif reportField=$(reportTokenField) && [[ -n $reportField ]]; then
+        credential="${reportField#&fogreporttoken=}"
+        tokenArg=(--data-urlencode fogreporttoken@-)
+    fi
     local taskField=""
     taskField=$(taskIdField)
     [[ -n $taskField ]] && tokenArg+=(--data-urlencode "${taskField#&}")
@@ -7191,7 +7197,7 @@ reportToServer() {
     # real newline; the server flattens control characters back to spaces, and
     # would otherwise be handed the two literal characters.
     report=$(printf '%b' "$str" 2>/dev/null) || report="$str"
-    printf '%s' "${fogtoken-}" | fog.curl "${transport[@]}" --max-time 5 \
+    printf '%s' "$credential" | fog.curl "${transport[@]}" --max-time 5 \
         --data-urlencode "mac=$mac" \
         --data-urlencode "sysuuid=$sysuuid" \
         --data-urlencode "type=$type" \
@@ -8309,6 +8315,19 @@ usbIdentity() {
     done
     printf '%s&memserials=%s' "$out" "$(getMemSerials64)"
 }
+
+# Separate from usbIdentity: these values check a bound task without changing
+# how the server resolves a PXE client or a previously registered NIC.
+taskHardwareIdentity() {
+    local field value
+    for field in uuid serial; do
+        case "$field" in
+            uuid) value=$(dmidecode -s system-uuid 2>/dev/null) ;;
+            serial) value=$(dmidecode -s system-serial-number 2>/dev/null) ;;
+        esac
+        printf '&waiting_%s=%s' "$field" "$(urlEncode "$value")"
+    done
+}
 # Fetches this host's key and then its hostinfo reply into /tmp/hinfo.txt.
 #
 # A boot from USB sends usbIdentity() with both requests. When the server finds
@@ -8349,7 +8368,7 @@ fetchHostInfo() {
     local +x key="" lastkey=""
     local keyrc=0
     local up="" tries=1 try=0 rc=0 admission=0
-    local identity="" head=""
+    local identity="" head="" hardware=""
     [[ $2 == *'&firmwarecontent=1'* ]] && admission=1 tries=4
     hostInfoMac=$(hostMacs)
     if [[ $hostInfoMac == none ]]; then
@@ -8361,12 +8380,14 @@ fetchHostInfo() {
     sysuuid=$(dmidecode -s system-uuid)
     sysuuid=${sysuuid,,}
     identity=$(usbIdentity)
+    hardware=$(taskHardwareIdentity)
     head="sysuuid=${sysuuid}"
     [[ -z $identity ]] || head="${identity#&}"
+    head+="$hardware"
     while [[ $try -lt $tries ]]; do
         try=$((try + 1))
         [[ $try -gt 1 ]] && usleep 2000000
-        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)$identity" "${3-}"
+        callServer "${web}status/hostgetkey.php" "mac=$(echo $hostInfoMac | base64)$identity$hardware" "${3-}"
         keyrc=$?
         key="$serverBody"
         if [[ -n $identity && -n ${serverHostMac-} ]]; then
@@ -8580,6 +8601,8 @@ handleError() {
     # The report token (fogproject#2549) ends with the task too.
     rm -f /tmp/fogreport.vars
     [[ ${2-} == noreport ]] || reportToServer error "$str"
+    # Keep the report token until the terminal report has been sent.
+    rm -f /tmp/fogreport.vars
     echo "Kernel variables and settings:"
     # The boot token is a credential for one active task, so it is masked here.
     cat /proc/cmdline | sed -e 's/fogtoken=[^ ]*/fogtoken=[hidden]/' -e 's/ad.*=.* //g'

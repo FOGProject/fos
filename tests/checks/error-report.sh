@@ -40,6 +40,7 @@ cp "$REPO_LIB/partition-funcs.sh" "$SANDBOX/partition-funcs.sh"
 sed -e "s#^\. /usr/share/fog/lib/partition-funcs\.sh#. $SANDBOX/partition-funcs.sh#" \
     -e "s#/tmp/shutdown\.fog#$SANDBOX/shutdown.fog#g" \
     -e "s#/tmp/hinfo\.end#$SANDBOX/tmp-hinfo.end#g" \
+    -e "s#/tmp/fogreport\.vars#$SANDBOX/fogreport.vars#g" \
     "$REPO_LIB/funcs.sh" > "$SANDBOX/funcs.sh"
 
 STUBBIN="$SANDBOX/bin"
@@ -59,6 +60,9 @@ cat > "$STUBBIN/curl" <<'EOF'
 #!/bin/bash
 : > "$SANDBOX/curl.called"
 printf '%s\n' "$@" > "$SANDBOX/curl.argv"
+for arg in "$@"; do
+    [[ $arg != fogreporttoken@- ]] || cat > "$SANDBOX/curl.stdin"
+done
 echo "curl stdout must not reach the console"
 echo "curl stderr must not reach the console" >&2
 exit "${FAKE_CURL_RC:-0}"
@@ -138,6 +142,16 @@ arg_present "sysuuid=4c4c4544-0044-0000-8000-000000000000" || why="${why:+$why; 
 arg_present "text=Could not mount images folder (fog.mount)" || why="${why:+$why; }report text not sent as one argument"
 arg_present "type=error" || why="${why:+$why; }not tagged as an error, so the server cannot tell it from a warning"
 note "reports to service/taskerror.php with mac, sysuuid, type and the message" "$why"
+
+printf -v report_token '%064d' 1
+printf "export fogreporttoken='%s'\n" "$report_token" > "$SANDBOX/fogreport.vars"
+run_handle_error "Imaging failed after task admission"
+why=""
+arg_present "fogreporttoken@-" || why="report token not passed through stdin"
+[[ $(< "$SANDBOX/curl.stdin") == "$report_token" ]] || why="report token differs"
+[[ $OUT != *"$report_token"* ]] || why="report token reached the console"
+note "claimed task reports carry the report token without printing it" "$why"
+rm -f "$SANDBOX/fogreport.vars" "$SANDBOX/curl.stdin"
 
 # 2. Bounded, and encoded rather than concatenated into the body.
 why=""
