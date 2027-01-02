@@ -76,43 +76,54 @@ osDetectLinux() {
           version:($version | select(length > 0) // null), name:$display}' || return 2
 }
 
-# A Btrfs volume often holds the system in a subvolume, beside snapshots of it.
-# openSUSE makes the live one the default subvolume, so the mount shows it.
-# Otherwise look at the top level and at each subvolume there. The live one is
-# the subvolume that its own fstab names for "/": a snapshot names another one.
+# A Btrfs volume often holds the system in a subvolume, beside snapshots of it
+# and container layers. The volume is mounted at its top level.
+#
+# A system counts when it is in the default subvolume (openSUSE), or when its
+# own fstab names its subvolume for "/" (Fedora, Ubuntu). At the top level it
+# also counts when its fstab names none. One that names another subvolume is a
+# snapshot when the same distribution is there. Otherwise the result is unclear.
 osDetectBtrfs() {
-    local root="$1" dir name wanted rc found=0 systems=0
-    [[ $(findmnt -n -o FSROOT -M "$root") == / ]] || {
-        osDetectLinux "$root"
-        return
-    }
-    for dir in "$root" "$root"/* "$root"/.[!.]*; do
-        name="${dir#"$root"}"
-        name="${name#/}"
-        # Inode 256 is the root of a subvolume.
-        [[ -d $dir && ! -L $dir && $(stat -c %i -- "$dir") == 256 ]] || continue
+    local root="$1" list default path wanted id rc
+    local -a paths=('')
+    default=$(btrfs subvolume get-default "$root") || return 2
+    if [[ $default == *' path '* ]]; then default="${default#* path }"; else default=''; fi
+    list=$(btrfs subvolume list "$root") || return 2
+    while IFS= read -r path; do
+        [[ $path != *' path '* ]] || paths+=("${path#* path }")
+    done <<< "$list"
+    : > "$2/btrfs" || return 2
+    for path in "${paths[@]}"; do
         rc=0
-        osDetectLinux "$dir" > "$2/btrfs" || rc=$?
+        osDetectLinux "$root${path:+/$path}" > "$2/btrfs.one" || rc=$?
         (( rc != 1 )) || continue
-        systems=1
-        wanted=$(osDetectFstabSubvolume "$dir")
-        [[ -z $wanted || $wanted == "$name" ]] || continue
+        if [[ -z $default || $path != "$default" ]]; then
+            wanted=$(osDetectFstabSubvolume "$root${path:+/$path}")
+            if [[ $path == */* ]]; then
+                [[ $wanted == "$path" ]] || continue
+            elif [[ -n $wanted && $wanted != "$path" ]]; then
+                (( rc == 0 )) || return 2
+                id=$(osDetectLinux "$root/$wanted" | jq -r .distribution_id) || return 2
+                [[ -n $id && $id == "$(jq -r .distribution_id "$2/btrfs.one")" ]] || return 2
+                continue
+            fi
+        fi
         (( rc == 0 )) || return "$rc"
-        cat -- "$2/btrfs"
-        found=1
+        cat -- "$2/btrfs.one" >> "$2/btrfs" || return 2
     done
-    (( found )) && return 0
-    # Systems are there, and none says that it is the live one.
-    return $(( systems ? 2 : 1 ))
+    [[ -s $2/btrfs ]] || return 1
+    cat -- "$2/btrfs"
 }
 
 # Prints the subvolume that the fstab of an installation names for "/".
 osDetectFstabSubvolume() {
     local file="$1/etc/fstab" device target type options _ option
+    local -a list=()
     [[ -f $file && ! -L $file ]] || return 0
     while read -r device target type options _; do
         [[ $device != '#'* && $target == / && $type == btrfs ]] || continue
-        for option in ${options//,/ }; do
+        IFS=, read -ra list <<< "$options"
+        for option in "${list[@]}"; do
             [[ $option == subvol=* ]] || continue
             option=${option#subvol=}
             printf '%s' "${option#/}"
@@ -270,7 +281,7 @@ osDetectVolume() {
         # Data, vendor tools or the boot files of a Raspberry Pi. Only a folder
         # "Windows" can be an installation here, and then the reader decides.
         vfat|exfat) reader=osDetectWindows ;;
-        btrfs) options+=,rescue=nologreplay; reader=osDetectBtrfs ;;
+        btrfs) options+=,rescue=nologreplay,subvolid=5; reader=osDetectBtrfs ;;
         f2fs) options+=,norecovery; reader=osDetectLinux ;;
         *) osDetectIssue "$volume" unsupported_filesystem; return ;;
     esac
@@ -288,8 +299,9 @@ osDetectVolume() {
     if [[ $fs == btrfs ]]; then
         # The other disks of this file system were not selected.
         local -a members=("/sys/fs/btrfs"/*/"devices/$(basename -- "$(readlink -f -- "$volume")")")
-        members=("${members[0]%/*}"/*)
-        if (( ${#members[@]} != 1 )); then
+        # A name with no match stays as the pattern, which does not exist.
+        [[ ! -e ${members[0]} ]] || members=("${members[0]%/*}"/*)
+        if [[ ! -e ${members[0]} ]] || (( ${#members[@]} != 1 )); then
             umount -- "$probeRoot" >/dev/null 2>&1 || return 1
             mounted=0
             osDetectIssue "$volume" unsupported_filesystem
@@ -381,7 +393,7 @@ detectInstalledOS() (
         if [[ -n $lvmSelector ]]; then
             lvchange --devices "$lvmPv" -an -S "$lvmSelector" >/dev/null 2>&1 || exit 1
         fi
-        rm -f -- "$work/candidates" "$work/issues" "$work/SOFTWARE" "$work/btrfs" || exit 1
+        rm -f -- "$work/candidates" "$work/issues" "$work/SOFTWARE" "$work/btrfs" "$work/btrfs.one" || exit 1
         rmdir -- "$probeRoot" "$work" || exit 1
     ' EXIT
     trap 'exit 1' HUP INT TERM

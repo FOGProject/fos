@@ -149,6 +149,7 @@ done <<'EOF'
 UUID=1 / btrfs subvol=root,compress=zstd:1 0 0|root
 UUID=1 / btrfs defaults,subvol=/@ 0 1|@
 UUID=1 / btrfs defaults 0 0|
+UUID=1 / btrfs subvol=*,ro 0 0|*
 UUID=1 /home btrfs subvol=home 0 0|
 UUID=1 / ext4 defaults 0 1|
 EOF
