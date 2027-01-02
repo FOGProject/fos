@@ -32,6 +32,14 @@ captureOsUnavailable() {
     [[ $fogcaptureauto != 1 ]] || handleError "$1"
 }
 
+# Whether the detection runs before the arrays start. An image that has a system
+# is captured from the disk that getHardDisk() picks with the arrays started, so
+# its check waits for the check-in. So does a debug task: an error there returns
+# to the debug shell with the arrays started.
+captureOsFirst() {
+    [[ $type == up && $fogcaptureauto == 1 && $isdebug != [Yy]?([Ee][Ss]) ]]
+}
+
 # The result belongs to the report token that sent it, so the marker names it.
 captureOsToken() {
     reportTokenField | sha256sum
@@ -39,11 +47,10 @@ captureOsToken() {
 
 # S99fog runs this. handleError() ends the script that calls it, and when S99fog
 # ends, init opens a root shell. So an error here still ends as it does in fog: a
-# restart or a power-off. A debug task has no detection here: its check-in runs
-# it, and an error there returns to the debug shell with the arrays started.
+# restart or a power-off.
 captureOsAtBoot() {
-    if [[ $isdebug == [Yy]?([Ee][Ss]) ]]; then
-        [[ $type != up ]] || echo "debug" > "$captureOsDone"
+    if ! captureOsFirst; then
+        [[ $type != up ]] || echo "at the check-in" > "$captureOsDone"
         return 0
     fi
     export endShutdown="${shutdown:-0}" endForced="${shutdownforced:-0}"

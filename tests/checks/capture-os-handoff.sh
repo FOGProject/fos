@@ -105,6 +105,10 @@ bootFails() (
 [[ $(bootFails shutdown=1) == *poweroff ]]
 # A debug task starts its arrays, and its check-in runs the detection.
 [[ $(bootFails isdebug=yes) == 'goes on' ]]
+# So does an image that has a system: an array can change which disk is captured.
+[[ $(bootFails fogcaptureauto=0) == 'goes on' ]]
+[[ $(< "$captureOsDone") == 'at the check-in' ]]
+captureOsToken > "$captureOsDone"
 [[ $(bootFails "reply='##@OS 9'") == *'goes on' ]]
 # The check-in runs the detection only for a capture that has none.
 [[ -e $captureOsDone ]]
