@@ -34,9 +34,9 @@ loadTaskInfo
 # The reply can hold a mac= of an administrator (fos#377)
 setTaskMac
 . /usr/share/fog/lib/capture-os.sh
-[[ -e /tmp/fog.nohost ]] || prepareCaptureOS
+[[ -e /tmp/fog.nohost ]] || captureOsAtBoot
 if [[ $type == up && $fogcaptureauto == 1 ]]; then
-    captureOsAssertSource "$hd"
+    : # One disk, and the detection refused a member of an array
 elif [[ $mdraid == true ]]; then
     mdadm --auto-detect
     mdadm --assemble --scan

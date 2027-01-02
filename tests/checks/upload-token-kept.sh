@@ -50,6 +50,7 @@ bin/fog.download - contentRefetch
 bin/fog.man.reg - continueIntoTask
 bin/fog.replacehost - continueIntoTask
 etc/init.d/S99fog - continueIntoFirmware
+usr/share/fog/lib/capture-os.sh captureOsBeforeCheckin readTaskInfo
 usr/share/fog/lib/funcs.sh confirmHostByCards hostinfo.php
 usr/share/fog/lib/funcs.sh contentRefetch fetchHostInfo
 usr/share/fog/lib/funcs.sh contentUpAskAgain readTaskInfo

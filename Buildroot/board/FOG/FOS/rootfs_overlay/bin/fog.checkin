@@ -31,6 +31,7 @@ arch=$(uname -m)
 [[ $chkdsk -eq 1 ]] && RUN_CHKDSK="-x"
 debugPause
 verifyNetworkConnection
+captureOsBeforeCheckin
 dots "Checking Operating System"
 if [[ $type == up && $fogcaptureauto == 1 && -n $fogCaptureOsID ]]; then
     osid="$fogCaptureOsID"

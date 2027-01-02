@@ -5,12 +5,17 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 OVL="$HERE/../../Buildroot/board/FOG/FOS/rootfs_overlay"
 . "$OVL/usr/share/fog/lib/capture-os.sh"
 
+SANDBOX=$(mktemp -d) || exit 1
+trap 'rm -rf "$SANDBOX"' EXIT
+captureOsDone="$SANDBOX/done"
 getHardDisk() {
     [[ $1 == probe && ${resolve:-yes} == yes ]] || return 1
     hd=/dev/vda
     allDisks="$sources"
     matchedDisks="$hd"
 }
+blkid() { printf '%s' "${member:-}"; }
+sleep() { :; }
 captureOsDiskSequence() { printf '%s\n' "$sequence"; }
 readlink() { printf '%s\n' "${*: -1}"; }
 fog.osdetect() {
@@ -31,7 +36,9 @@ callServer() {
     [[ $1 == */service/Pre_Stage1.php &&
         $2 == *'&captureos=prepare&capturetask=38&capturesource=/dev/vda&capturediskseq=17'* &&
         $2 == *'&fogreporttoken=fixture&capturereport='*'&taskid=38&sbstate=enforcing' ]] || exit 92
+    calls=$((calls + 1))
     serverBody="$reply"
+    [[ $calls -gt ${silent:-0} ]] || serverBody=''
 }
 
 type=up imgType=n mdraid=false fdrive='' sources=/dev/vda sequence=17
@@ -66,6 +73,57 @@ status=detected
 ( prepareCaptureOS ) | grep -Fxq 'Detected on the selected disk: Debian GNU/Linux 12'
 prepareCaptureOS
 [[ $fogCaptureSource == /dev/vda ]]
+# An image that has a system: nothing here may stop its capture.
+for case in "reply='##@FAIL No'" "reply=''" "silent=9" "member=isw_raid_member"; do
+    calls=0 reply='##@OS 9' silent=0 member=''
+    eval "$case"
+    prepareCaptureOS > /dev/null
+    [[ -z $fogCaptureSource && -z $(captureOsFields admit) ]]
+done
+# A server that answers late is asked again, for every image.
+calls=0 reply='##@OS 9' silent=3 member=''
+prepareCaptureOS > /dev/null
+[[ $fogCaptureOsID == 9 && $calls == 4 ]]
+# One disk of an array is never captured as the system (fogproject#4496).
+for member in isw_raid_member ddf_raid_member linux_raid_member; do
+    rc=0
+    output=$(fogcaptureauto=1; prepareCaptureOS) || rc=$?
+    [[ $rc == 91 && $output == *'belongs to a RAID array'* ]]
+done
+member='' silent=0
+# An error in S99fog must not leave the computer at the root shell of init.
+bootFails() (
+    resolveShutdown() { :; }
+    reboot() { echo "reboot $*"; }
+    poweroff() { echo poweroff; }
+    fog.debug() { echo debug; }
+    fogcaptureauto=1 reply='##@FAIL No'
+    eval "$1"
+    captureOsAtBoot
+    echo "goes on"
+)
+[[ $(bootFails :) == *'reboot -f' ]]
+[[ $(bootFails shutdown=1) == *poweroff ]]
+[[ $(bootFails isdebug=yes) == *debug ]]
+[[ $(bootFails "reply='##@OS 9'") == *'goes on' ]]
+# The check-in runs the detection only for a capture that has none.
+[[ -e $captureOsDone ]]
+readTaskInfo() { echo "$*" >> "$SANDBOX/asked"; }
+calls=0
+captureOsBeforeCheckin
+[[ $calls == 0 && ! -e $SANDBOX/asked ]]
+rm "$captureOsDone"
+unset fogCaptureOsID
+boottype=usb captureOsBeforeCheckin > /dev/null
+[[ $calls == 1 && $fogCaptureOsID == 9 && ! -e $SANDBOX/asked ]]
+rm "$captureOsDone"
+taskinfo=1
+captureOsBeforeCheckin > /dev/null
+[[ $calls == 2 && -s $SANDBOX/asked ]]
+unset taskinfo
+rm "$captureOsDone"
+( type=down; captureOsBeforeCheckin; [[ ! -e $captureOsDone ]] )
+captureOsBeforeCheckin > /dev/null
 resolve=no
 prepareCaptureOS
 [[ -z $fogCaptureSource ]]
