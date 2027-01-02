@@ -69,8 +69,10 @@ Consumers must check both the exit status and the result status.
 
 Windows classification covers recognized Windows 7, 8, 8.1, 10 and 11 client
 builds and the listed Windows Server LTSC generations from 2008 R2 through
-2025. Linux recognition covers common distribution IDs on ext, XFS and F2FS.
-BitLocker, LUKS, Btrfs, multi-PV and complex LVM layouts, active mappings,
+2025. Linux recognition covers common distribution IDs on ext, XFS, F2FS and
+Btrfs on one device. On Btrfs, the system is the default subvolume, or the one
+that its own `/etc/fstab` names for `/`. So a snapshot is not a second system.
+BitLocker, LUKS, multi-device Btrfs, multi-PV and complex LVM layouts, active mappings,
 RAID and other multi-device layouts need an explicit fallback. The probe
 does not search other disks for an OS when the selected disk is unresolved.
 A distribution that is not in the list counts when its `ID_LIKE` names one that

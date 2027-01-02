@@ -76,6 +76,51 @@ osDetectLinux() {
           version:($version | select(length > 0) // null), name:$display}' || return 2
 }
 
+# A Btrfs volume often holds the system in a subvolume, beside snapshots of it.
+# openSUSE makes the live one the default subvolume, so the mount shows it.
+# Otherwise look at the top level and at each subvolume there. The live one is
+# the subvolume that its own fstab names for "/": a snapshot names another one.
+osDetectBtrfs() {
+    local root="$1" dir name wanted rc found=0 systems=0
+    [[ $(findmnt -n -o FSROOT -M "$root") == / ]] || {
+        osDetectLinux "$root"
+        return
+    }
+    for dir in "$root" "$root"/* "$root"/.[!.]*; do
+        name="${dir#"$root"}"
+        name="${name#/}"
+        # Inode 256 is the root of a subvolume.
+        [[ -d $dir && ! -L $dir && $(stat -c %i -- "$dir") == 256 ]] || continue
+        rc=0
+        osDetectLinux "$dir" > "$2/btrfs" || rc=$?
+        (( rc != 1 )) || continue
+        systems=1
+        wanted=$(osDetectFstabSubvolume "$dir")
+        [[ -z $wanted || $wanted == "$name" ]] || continue
+        (( rc == 0 )) || return "$rc"
+        cat -- "$2/btrfs"
+        found=1
+    done
+    (( found )) && return 0
+    # Systems are there, and none says that it is the live one.
+    return $(( systems ? 2 : 1 ))
+}
+
+# Prints the subvolume that the fstab of an installation names for "/".
+osDetectFstabSubvolume() {
+    local file="$1/etc/fstab" device target type options _ option
+    [[ -f $file && ! -L $file ]] || return 0
+    while read -r device target type options _; do
+        [[ $device != '#'* && $target == / && $type == btrfs ]] || continue
+        for option in ${options//,/ }; do
+            [[ $option == subvol=* ]] || continue
+            option=${option#subvol=}
+            printf '%s' "${option#/}"
+            return 0
+        done
+    done < "$file"
+}
+
 # regedString provides the hive's UTF-16LE bytes. Reject malformed strings and
 # control characters before including a value in the capture result.
 osDetectRegistryString() {
@@ -225,6 +270,7 @@ osDetectVolume() {
         # Data, vendor tools or the boot files of a Raspberry Pi. Only a folder
         # "Windows" can be an installation here, and then the reader decides.
         vfat|exfat) reader=osDetectWindows ;;
+        btrfs) options+=,rescue=nologreplay; reader=osDetectBtrfs ;;
         f2fs) options+=,norecovery; reader=osDetectLinux ;;
         *) osDetectIssue "$volume" unsupported_filesystem; return ;;
     esac
@@ -239,6 +285,17 @@ osDetectVolume() {
         return
     fi
     mounted=1
+    if [[ $fs == btrfs ]]; then
+        # The other disks of this file system were not selected.
+        local -a members=("/sys/fs/btrfs"/*/"devices/$(basename -- "$(readlink -f -- "$volume")")")
+        members=("${members[0]%/*}"/*)
+        if (( ${#members[@]} != 1 )); then
+            umount -- "$probeRoot" >/dev/null 2>&1 || return 1
+            mounted=0
+            osDetectIssue "$volume" unsupported_filesystem
+            return
+        fi
+    fi
     rc=0
     record=$("$reader" "$probeRoot" "$work" 2>/dev/null) || rc=$?
     umount -- "$probeRoot" >/dev/null 2>&1 || return 1
@@ -324,7 +381,7 @@ detectInstalledOS() (
         if [[ -n $lvmSelector ]]; then
             lvchange --devices "$lvmPv" -an -S "$lvmSelector" >/dev/null 2>&1 || exit 1
         fi
-        rm -f -- "$work/candidates" "$work/issues" "$work/SOFTWARE" || exit 1
+        rm -f -- "$work/candidates" "$work/issues" "$work/SOFTWARE" "$work/btrfs" || exit 1
         rmdir -- "$probeRoot" "$work" || exit 1
     ' EXIT
     trap 'exit 1' HUP INT TERM

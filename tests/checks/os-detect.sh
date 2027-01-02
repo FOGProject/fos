@@ -138,6 +138,18 @@ vfat||
 exfat||
 vfat|Windows|invalid_metadata
 ||unrecognized_volume
-btrfs||unsupported_filesystem
+zfs_member||unsupported_filesystem
+EOF
+
+# The subvolume that the fstab names for "/".
+while IFS='|' read -r line want; do
+    printf '# / btrfs subvol=comment\n%s\n' "$line" > "$S/linux/etc/fstab"
+    [[ $(osDetectFstabSubvolume "$S/linux") == "$want" ]]
+done <<'EOF'
+UUID=1 / btrfs subvol=root,compress=zstd:1 0 0|root
+UUID=1 / btrfs defaults,subvol=/@ 0 1|@
+UUID=1 / btrfs defaults 0 0|
+UUID=1 /home btrfs subvol=home 0 0|
+UUID=1 / ext4 defaults 0 1|
 EOF
 echo "OS detection metadata checks passed"
