@@ -33,7 +33,18 @@ loadTaskInfo
 [[ -f /tmp/hinfo.continue ]] && . /tmp/hinfo.continue
 # The reply can hold a mac= of an administrator (fos#377)
 setTaskMac
-if [[ $mdraid == true ]]; then
+# Before the first question to a person
+[[ -n $keymap ]] && loadkeys $keymap
+if [[ -n ${clientcapture-} ]]; then
+    if [[ $type != up || ! $clientcapture =~ ^[1-9][0-9]*$ || ${fogtaskid-} != "$clientcapture" ]]; then
+        captureFailureHold "FOG did not identify an active capture task for this boot."
+    fi
+fi
+. /usr/share/fog/lib/capture-os.sh
+[[ -e /tmp/fog.nohost ]] || captureOsAtBoot
+if captureOsFirst; then
+    : # One disk, and the detection refused a member of an array
+elif [[ $mdraid == true ]]; then
     mdadm --auto-detect
     mdadm --assemble --scan
     mdadm --incremental --run --scan
@@ -48,7 +59,6 @@ else
     # cannot carry that argument (fogproject#2269). mdraid=false opts out.
     [[ $mdraid != false ]] && assembleFirmwareRaid
 fi
-[[ -n $keymap ]] && loadkeys $keymap
 case $isdebug in
     [Yy][Ee][Ss]|[Yy])
         fog.debug
@@ -59,7 +69,15 @@ case $isdebug in
         rm -f /tmp/hinfo.end
         # The task list shows this screen (fogproject#4012)
         [[ $mode == *debug* ]] || fog.screenreporter "$mac" "$web" >/dev/null 2>&1 </dev/null & disown
+        # Only a server-confirmed capture of the boot menu may reach the final boot
+        # action. A USB boot reads its task in fog, which then leaves the second file.
+        rm -f /tmp/fog.capture-complete /tmp/fog.clientcapture
         fog
+        fogStatus=$?
+        if [[ -n ${clientcapture-} || -e /tmp/fog.clientcapture ]] &&
+            [[ $fogStatus -ne 0 || ! -e /tmp/fog.capture-complete ]]; then
+            captureFailureHold "FOG could not confirm that the capture completed."
+        fi
         # A USB boot, and a deploy after a registration, read their task in fog. It
         # left the shutdown and debug settings in /tmp/hinfo.end (fos#388).
         if usbDebugTask; then

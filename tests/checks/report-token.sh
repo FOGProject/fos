@@ -143,7 +143,7 @@ for extra in "" "&content=1" "&taskinfo=1&content=1"; do
     export EXTRA="$extra"
     # The USB path passes nothing; the others pass strict and their data.
     sh_run "$(reply "$TOK")" 'if [[ -z $EXTRA ]]; then fetchHostInfo; else fetchHostInfo strict "$EXTRA"; fi'
-    [[ $(cat "$SANDBOX/hostinfo.calls" 2>/dev/null) == "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY$extra&report=1" ]] \
+    [[ $(cat "$SANDBOX/hostinfo.calls" 2>/dev/null) == "sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY$extra&report=1&captureos=1" ]] \
         || why="${why:+$why; }fetchHostInfo '$extra' sent '$(cat "$SANDBOX/hostinfo.calls" 2>/dev/null)'"
 done
 unset EXTRA
@@ -154,7 +154,7 @@ for caller in "taskinfo=1; loadTaskInfo" continueIntoTask contentRefetch; do
     clean
     sh_run "$(reply "$TOK")" "$caller"
     n=$(grep -c . "$SANDBOX/hostinfo.calls" 2>/dev/null)
-    r=$(grep -c '&report=1$' "$SANDBOX/hostinfo.calls" 2>/dev/null)
+    r=$(grep -c '&report=1&captureos=1$' "$SANDBOX/hostinfo.calls" 2>/dev/null)
     [[ $n -eq 1 && $r -eq 1 ]] || why="${why:+$why; }$caller: $r of $n requests carry report=1"
 done
 note "1b. loadTaskInfo, continueIntoTask and contentRefetch each send report=1" "$why"
@@ -388,7 +388,7 @@ admit() { # $1 = the exit codes
         contentRefetch; echo "rc=$? file=[$(cat "$SANDBOX/tmp/fogreport.vars" 2>/dev/null)]"'
     CALLS=$(grep -c . "$SANDBOX/hostinfo.calls" 2>/dev/null)
 }
-want="sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY&taskinfo=1&content=1&firmwarecontent=1&fogreporttoken=$TOK&report=1"
+want="sysuuid=44454c4c-4c00-1034-8044-c4c04f435431&mac=$MAC&hosttoken=$KEY&taskinfo=1&content=1&firmwarecontent=1&fogreporttoken=$TOK&report=1&captureos=1"
 admit "7 18 0"
 why=""
 [[ $CALLS -eq 3 && $(sort -u "$SANDBOX/hostinfo.calls") == "$want" ]] || why="$CALLS request(s): $(sort -u "$SANDBOX/hostinfo.calls")"

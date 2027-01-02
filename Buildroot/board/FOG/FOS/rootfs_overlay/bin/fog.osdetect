@@ -1,0 +1,4 @@
+#!/bin/bash
+. /usr/share/fog/lib/funcs.sh
+. /usr/share/fog/lib/os-detect.sh
+detectInstalledOS "$@"

@@ -1,8 +1,8 @@
 # Made by kernel-lists.py. Do not edit.
 # kernel 7.3.11
-# config x64 f061302b5f9b9d21
-# config x86 743f2280ced66d69
-# config arm64 7576bd1d9ac94777
+# config x64 2208ac167880657c
+# config x86 39af4f57c6536ecd
+# config arm64 0a85adef4c2d11bc
 arch/x86/kernel/cpu/microcode/amd.c	?	x64,x86
 arch/x86/kernel/cpu/microcode/intel.c	?	x64,x86
 drivers/base/firmware_loader/builtin/main.c	?	x64,x86,arm64

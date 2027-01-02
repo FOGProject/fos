@@ -616,7 +616,9 @@ and add a new ADR for any similarly hard-to-reverse decision:
   `continueIntoFirmware()` makes one more after a deploy completed, for the
   Firmware Update task that the server queued behind it (fogproject#3147).
   `contentUpAskAgain()` makes one more before a capture that needs a new upload
-  token (see below).
+  token (see below). `captureOsBeforeCheckin()` makes one more before a second
+  capture of the same boot, after the first one completed, and it asks for an
+  upload token as the boot did (fogproject#4496).
   Every other call ends the task's token on the server, so do not add a caller. A
   failed HTTPS stream or restore runs
   `wipefs -a` on its target before `handleError`; NFS is unchanged. Do not read
