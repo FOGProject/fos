@@ -16,20 +16,28 @@
 #
 # PARALLEL, REPORTED IN NAME ORDER (fos#267)
 #
-# Each check is its own bash process, and most of a check's time is that
-# process and its sandbox starting up. Run one at a time, the CI job took 3 to
-# 3.6 minutes; the longest single check takes about 24 s. So the checks run
-# $(nproc) at a time, through the same self-call as fogproject's runner:
-# xargs -P starts `sh run-all.sh --one <results> <check>` per check.
+# Each check is its own bash process, and they spend most of their time in the
+# CPU. So the checks run $(nproc) at a time, through the same self-call as
+# fogproject's runner: xargs -P starts
+# `sh run-all.sh --one <results> <check>` per check.
 #
 # Unlike fogproject's workers, these print nothing. Each writes the check's exit
 # status and output to the results directory, and the parent prints every line
-# afterward, in name order. So the output is identical from run to run and
-# identical to the serial runner's, and the CI summary step in fog-workflows'
-# fos-tests.yml, which reads the last 20 lines, sees what it always saw.
+# afterward, in name order. So the lines of the checks are identical from run to
+# run. Only the list of the slowest checks, before the totals, changes.
 #
 # FOG_TEST_JOBS=1 runs the checks one at a time, for when a failure looks like
 # two checks interfering with each other.
+#
+# FOG_TEST_PART=2/4 runs the second of four parts, for a CI that splits the
+# suite over several machines. Every check is in exactly one part, whatever the
+# number of parts is. tests/timings.txt only decides WHICH part and in which
+# order the checks start: the longest start first, and the parts get about the
+# same work. A check that the file does not name counts as short, so a new check
+# needs no edit there, and an old number costs balance, never coverage.
+# golden/run.sh check runs in part 1. tests/checks/run-all-parts.sh pins this.
+# FOG_TEST_LIST=1 prints the checks of the run, one path on each line, and runs
+# nothing.
 #
 # NO CHECK REACHES THIS COMPUTER
 #
@@ -41,8 +49,8 @@
 #
 # Usage: sh tests/run-all.sh
 # Exit status 0 = every test passed, 1 = at least one failed or reached one of
-# the four commands, 2 = awk is not gawk, or FOG_TEST_JOBS is not a positive
-# integer.
+# the four commands, FOG_TEST_PART is wrong or its part has no checks,
+# 2 = awk is not gawk, or FOG_TEST_JOBS is not a positive integer.
 
 # Runs a command with the four commands guarded.
 # $1 is the results directory, $2 the name of the check, the rest is the command.
@@ -58,9 +66,22 @@ guarded() {
     PATH="$guard:$PATH" "$@"
 }
 
+# The clock in milliseconds. A date without %N (BusyBox) counts whole seconds.
+# Not %3N: the date of Ubuntu 26.04 (uutils) drops the leading zeros before it
+# cuts to three digits, so 0.001 s reads as 0.100 s or more.
+millis() {
+    now=$(date +%s%N)
+    case $now in
+        *[!0-9]*) echo "$(date +%s)000" ;;
+        ???????????????????) echo "${now%??????}" ;;
+        *) echo "$(date +%s)000" ;;
+    esac
+}
+
 # Internal: one check, run by a worker. Writes the check's exit status to
-# <results>/<name>.rc and its output to <results>/<name>.out, and prints
-# nothing. The check path comes LAST because xargs appends it.
+# <results>/<name>.rc, its output to <results>/<name>.out and its time to
+# <results>/<name>.ms, and prints nothing. The check path comes LAST because
+# xargs appends it.
 if [ "$1" = '--one' ]; then
     results=$2
     t=$3
@@ -82,8 +103,10 @@ if [ "$1" = '--one' ]; then
     # replayed in full by the parent, which is when it is actually wanted.
     # </dev/null: a check that reads stdin gets end of file, not the input of
     # another worker.
+    began=$(millis)
     guarded "$results" "$name" bash "$t" >"$results/$name.out" 2>&1 </dev/null
     echo "$?" >"$results/$name.rc"
+    echo "$(($(millis) - began)) $name" >"$results/$name.ms"
     exit 0
 fi
 
@@ -151,19 +174,61 @@ report() {
     fi
 }
 
-# Every check, NUL-separated so a checkout under a path with a blank or a quote
-# in it still works (xargs otherwise splits on blanks and reads quotes).
+# The order and the part. Longest first, by tests/timings.txt. A part takes each
+# check where its total is the smallest. Every run of the same tree gives the
+# same parts.
+part=${FOG_TEST_PART:-1/1}
+case $part in
+    *[!0-9/]* | */*/* | /* | */ | 0*/* | */0*) part='' ;;
+    */*) [ "${part%/*}" -le "${part#*/}" ] || part='' ;;
+    *) part='' ;;
+esac
+if [ -z "$part" ]; then
+    echo "run-all: FOG_TEST_PART is not <part>/<parts>: $FOG_TEST_PART" >&2
+    exit 1
+fi
+list=${FOG_TEST_LIST:-}
+# A check can run a copy of this runner. That copy must not take these.
+unset FOG_TEST_PART FOG_TEST_LIST
+timings="$testdir/timings.txt"
+[ -r "$timings" ] || timings=/dev/null
 for t in "$testdir"/checks/*.sh; do
     [ -f "$t" ] || continue
-    printf '%s\000' "$t"
-done | xargs -0 -n 1 -P "$jobs" sh "$self" --one "$results"
+    printf '%s\n' "$t"
+done >"$results/all"
+awk '
+    FILENAME == ARGV[1] { if ($0 !~ /^#/ && NF == 2) time[$2] = $1; next }
+    { n = split($0, dir, "/"); print ((dir[n] in time) ? time[dir[n]] : 0.5) "\t" $0 }
+' "$timings" "$results/all" | LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2 |
+    awk -F '\t' -v part="${part%/*}" -v parts="${part#*/}" '
+    {
+        best = 1
+        for (p = 2; p <= parts; p++) if (load[p] < load[best]) best = p
+        load[best] += $1
+        if (best == part) print $2
+    }' >"$results/run" || exit 1
+if [ "$list" = 1 ]; then
+    cat "$results/run"
+    exit 0
+fi
+# No check at all is a wrong split or a broken list, not a pass.
+if [ ! -s "$results/run" ]; then
+    echo "run-all: part $part has no checks" >&2
+    exit 1
+fi
+
+# The checks of this part, NUL-separated so a checkout under a path with a blank
+# or a quote in it still works (xargs otherwise splits on blanks and reads
+# quotes).
+tr '\n' '\000' <"$results/run" | xargs -0 -n 1 -P "$jobs" sh "$self" --one "$results"
 
 # Report in name order, the glob's order, whatever order the checks finished
 # in. A check with no recorded status never finished -- a worker that died, or
 # a runner that was interrupted -- and counts as a failure rather than
-# vanishing from the totals.
+# vanishing from the totals. The list of the part decides, not what ran.
 for t in "$testdir"/checks/*.sh; do
     [ -f "$t" ] || continue
+    grep -Fx -e "$t" "$results/run" >/dev/null || continue
     name=$(basename "$t")
     status=$(cat "$results/$name.rc" 2>/dev/null)
     report "$name" "${status:-none}" "$(cat "$results/$name.out" 2>/dev/null)"
@@ -173,8 +238,8 @@ done
 # `check` is the only one that asserts anything. `capture` overwrites the
 # fixture, which would make the suite unconditionally green, so it is never what
 # a runner calls. It takes a fraction of a second, so it runs after the pool,
-# on its own.
-if [ -x "$testdir/golden/run.sh" ]; then
+# on its own. Only part 1 runs it.
+if [ "${part%/*}" = 1 ] && [ -x "$testdir/golden/run.sh" ]; then
     out=$(guarded "$results" golden "$testdir/golden/run.sh" check 2>&1)
     report 'golden/run.sh check' "$?" "$out"
 fi
@@ -190,6 +255,11 @@ if [ -n "$calls" ]; then
 Put a double of the command on PATH in each check (tests/README.md):
 $calls"
 fi
+
+# Where the time went, for tests/timings.txt. A check that waits on its neighbors
+# reads high here, so compare runs with the same number of jobs.
+printf '\nslowest checks, in seconds (%s jobs):\n' "$jobs"
+cat "$results"/*.ms 2>/dev/null | sort -rn | awk 'NR <= 30 { printf "  %.1f %s\n", $1 / 1000, $2 }'
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 

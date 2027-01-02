@@ -330,9 +330,10 @@ tests/checks/network-discovery.sh        # fog.netdiscovery: LLDP listen on ever
 tests/checks/lldpd-no-boot.sh            # lldpd never starts at boot: the post-build script removes S60lldpd; -b <rootfs>: absent from a built rootfs (fogproject#2477)
 
 tests/checks/package-mirrors.sh     # build.sh's package mirror fallback and hash enforcement
+tests/checks/run-all-parts.sh       # the parts of tests/run-all.sh (FOG_TEST_PART): every check is in exactly one
 tests/checks/run-all-runner.sh      # tests/run-all.sh runs checks in parallel and reports them in name order (fos#267), and fails when a check reaches the umount, mount, reboot or poweroff of this computer
 
-sh tests/run-all.sh                 # every check, FOG_TEST_JOBS (default nproc) at a time, then golden check; see tests/README.md
+sh tests/run-all.sh                 # every check, FOG_TEST_JOBS (default nproc) at a time, then golden check; FOG_TEST_PART=2/4 runs the second of four parts, as CI does; see tests/README.md
 ```
 
 The four config harnesses (`*-config.sh` and `initrd-format.sh`) assert on

@@ -1,4 +1,6 @@
 # FOG Operating System (FOS)
+![FOS nightly tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/FOGProject/fos/ci-badges/nightly.json)
+
 This is the operating system environment used for imaging with FOG. This is a linux based operating system with all the scripts and programs required for perform imaging tasks.
 
 # What does this repository do?
